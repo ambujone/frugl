@@ -306,30 +306,58 @@ pub struct Trainer {
     dir: PathBuf,
 }
 
-/// The `idx` and `pos` of each call of a prefill graph on rows that reads
+/// What a call of a prefill graph on rows reads: the tokens of each row and the
+/// positions of the first and the last of them.
+pub(crate) struct RowsRead {
+    pub idx: Vec<i32>,
+    pub from: Vec<i32>,
+    pub pos: Vec<i32>,
+}
+
+/// What each call of a prefill graph on rows reads that reads
 /// `width` tokens of each row at once and reads the windows `w`, one for
 /// each row, after the tokens that the row's cache holds. Each row reads
 /// its window in chunks, as one row does (see [`Kv::reads`]), with zeros
 /// after the tokens of a short chunk. A row with fewer chunks than
 /// another reads its last one again, which writes the same values into
 /// the same slots of its cache and gives the same logits.
-pub(crate) fn row_chunks(width: usize, w: &[(&[u32], usize)]) -> Vec<(Vec<i32>, Vec<i32>)> {
+///
+/// A `recurrent` model reads no token twice after position 0, where its state
+/// starts anew. So the first chunk of its windows, which start there, is the
+/// short one, and a row reads that again until the others have as many left.
+pub(crate) fn row_chunks(width: usize, recurrent: bool, w: &[(&[u32], usize)]) -> Vec<RowsRead> {
     let chunks: Vec<Vec<_>> = (w.iter())
-        .map(|&(w, from)| Kv::reads(width, None, None, from, w.len()))
+        .map(|&(w, from)| match recurrent {
+            false => Kv::reads(width, None, None, from, w.len()),
+            true => {
+                let n = w.len();
+                let first = n - (n.div_ceil(width) - 1) * width;
+                let ends = (first..=n).step_by(width);
+                ends.map(|end| (width, end.saturating_sub(width), end - 1))
+                    .collect()
+            }
+        })
         .collect();
     let calls = chunks.iter().map(Vec::len).max().unwrap_or(0);
     (0..calls)
         .map(|k| {
-            let mut idx = vec![0; w.len() * width];
-            let mut pos = Vec::new();
-            for ((row, (w, _)), c) in idx.chunks_mut(width).zip(w).zip(&chunks) {
-                let (_, start, end) = c[k.min(c.len() - 1)];
-                for (d, &t) in row.iter_mut().zip(&w[start..]) {
+            let mut read = RowsRead {
+                idx: vec![0; w.len() * width],
+                from: Vec::new(),
+                pos: Vec::new(),
+            };
+            for ((row, (w, _)), c) in read.idx.chunks_mut(width).zip(w).zip(&chunks) {
+                let (_, start, end) = match recurrent {
+                    false => c[k.min(c.len() - 1)],
+                    true => c[(k + c.len()).saturating_sub(calls)],
+                };
+                for (d, &t) in row.iter_mut().zip(&w[start..=end]) {
                     *d = t as i32;
                 }
-                pos.push(end as i32);
+                read.from.push(start as i32);
+                read.pos.push(end as i32);
             }
-            (idx, pos)
+            read
         })
         .collect()
 }
@@ -2795,11 +2823,14 @@ impl Trainer {
         kenv.states = (kv.step.states.iter())
             .map(|st| Tensor::full(st.ty.shape.clone(), zero))
             .collect();
-        let mut run = |g: &Graph, idx: &[i32], pos: &[i32]| {
+        let mut run = |g: &Graph, idx: &[i32], from: &[i32], pos: &[i32]| {
             let f64s = |v: &[i32]| v.iter().map(|&x| x as f64).collect::<Vec<_>>();
             let width = idx.len() / rows;
             set(g, &mut kenv, "idx", vec![rows, 1, width], &f64s(idx))?;
             set(g, &mut kenv, "pos", vec![rows, 1], &f64s(pos))?;
+            if g.lookup("from").is_some() {
+                set(g, &mut kenv, "from", vec![rows, 1], &f64s(from))?;
+            }
             if g.lookup(crate::rows::LAST).is_some() {
                 let last = pos.iter().copied().max().unwrap_or(0);
                 set(g, &mut kenv, crate::rows::LAST, vec![1], &[last as f64])?;
@@ -2810,22 +2841,22 @@ impl Trainer {
         let mut logits = |feeds: Feeds| match feeds {
             Feeds::Windows(w) => {
                 let mut out = Vec::new();
-                for (idx, pos) in row_chunks(kv.chunk, w) {
-                    out = run(&kv.prefill, &idx, &pos)?;
+                for r in row_chunks(kv.chunk, kv.recurrent, w) {
+                    out = run(&kv.prefill, &r.idx, &r.from, &r.pos)?;
                 }
                 Ok(out)
             }
             Feeds::Next(n) => {
                 let idx: Vec<i32> = n.iter().map(|x| x.0 as i32).collect();
                 let pos: Vec<i32> = n.iter().map(|x| x.1 as i32).collect();
-                run(&kv.step, &idx, &pos)
+                run(&kv.step, &idx, &pos, &pos)
             }
             Feeds::Live(l) => {
                 let (mut idx, mut pos) = (vec![0; rows], vec![0; rows]);
                 for &(r, token, at) in l {
                     (idx[r], pos[r]) = (token as i32, at as i32);
                 }
-                let out = run(&kv.step, &idx, &pos)?;
+                let out = run(&kv.step, &idx, &pos, &pos)?;
                 let width = out.len() / rows;
                 let of = |&(r, ..): &(usize, u32, usize)| &out[r * width..][..width];
                 Ok(l.iter().flat_map(of).copied().collect())

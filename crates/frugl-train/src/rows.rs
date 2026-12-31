@@ -194,6 +194,10 @@ impl Rows {
                     _ => v,
                 }
             }
+            Op::DecayMul { .. } | Op::DecaySolve { .. } => {
+                let args = lifted(self)?;
+                self.push(n.op.clone(), &args, None, o)?
+            }
             Op::Unary(_) | Op::Binary(_) | Op::Softmax | Op::CausalMask { .. } => {
                 let args = lifted(self)?;
                 self.push(n.op.clone(), &args, None, o)?
@@ -239,11 +243,16 @@ impl Rows {
                 };
                 self.push(op, &[arg(self, 0).0], None, o)?
             }
-            Op::MatMul { .. } => {
+            Op::MatMul { .. } | Op::MatMulAdd { .. } => {
                 let batch = &n.ty.shape[..n.ty.rank() - 2];
                 let mut args = Vec::new();
                 for (k, &a) in n.args.iter().enumerate() {
                     let ((v, wide), ty) = (arg(self, k), g.ty(a));
+                    if k == 2 {
+                        // What the product is added to.
+                        args.push(self.lift(a, o)?);
+                        continue;
+                    }
                     args.push(match (wide, ty.rank()) {
                         // A matrix that every row and batch shares.
                         (false, 2) => v,
