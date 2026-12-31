@@ -1981,12 +1981,13 @@ fn a_ternary_run_goes_on_with_the_weights_that_are_stored() {
             came: Default::default(),
         });
         t.files = Some(files.clone());
-        let stop = std::sync::atomic::AtomicBool::new(stop);
+        let stopped = std::sync::atomic::AtomicBool::new(false);
         let o = RunOptions {
-            stop: Some(&stop),
+            stop: Some(&stopped),
             ..RunOptions::new(3, 3)
         };
-        let run = t.train_from(&c, t.open_from(&index).unwrap(), o, |_| {});
+        let after = |_: &frugl_train::Log| stopped.store(stop, std::sync::atomic::Ordering::SeqCst);
+        let run = t.train_from(&c, t.open_from(&index).unwrap(), o, after);
         let run = run.unwrap().into_run();
         let came = files.came.lock().unwrap().len();
         (came, (run.losses, run.env.params))
@@ -2053,8 +2054,8 @@ fn a_run_goes_on_with_the_weights_that_are_stored() {
         .fit_for(Some(least + least / 8), Target::Cuda)
         .unwrap();
     let c = t.build_native(&portable(), device(), || {}).unwrap();
-    // The files that came and what the run learned, with `stop` after a step.
-    let of = |t: &mut Trainer, start: &std::path::Path, fails, stop: bool| {
+    // The files that came and what the run learned, with a stop after `stop` steps.
+    let of = |t: &mut Trainer, start: &std::path::Path, fails, stop: Option<usize>| {
         let from = Elsewhere(dir.join("parts"));
         let files = Arc::new(Counted {
             from,
@@ -2066,34 +2067,45 @@ fn a_run_goes_on_with_the_weights_that_are_stored() {
         // What the run before left makes room for the largest file.
         let params = t.open_from(start).unwrap();
         assert_eq!(params.room(), params.downloads().1 - 1000);
-        let stop = std::sync::atomic::AtomicBool::new(stop);
+        let stopped = std::sync::atomic::AtomicBool::new(stop == Some(0));
         let o = RunOptions {
-            stop: Some(&stop),
+            stop: Some(&stopped),
             ..RunOptions::new(3, 3)
         };
-        let run = t
-            .open_from(start)
-            .and_then(|f| t.train_from(&c, f, o, |_| {}));
+        let run = t.open_from(start).and_then(|f| {
+            let after = |_: &frugl_train::Log| {
+                stopped.store(stop.is_some(), std::sync::atomic::Ordering::SeqCst)
+            };
+            t.train_from(&c, f, o, after)
+        });
         let run = run.map(|r| r.into_run()).map(|r| (r.losses, r.env.params));
         (files.came.lock().unwrap().clone(), run)
     };
     let mut run = |fails, stop| of(&mut t, &index, fails, stop);
     // The index names the third file first.
     let all = ["2.safetensors", "1.safetensors", "0.safetensors"];
-    let (came, want) = run(None, false);
+    let (came, want) = run(None, None);
     assert_eq!(
         (&came[..], want.is_ok()),
         (&all.map(String::from)[..], true)
     );
     // It deleted them after the last step.
-    let (came, failed) = run(Some(all[2]), false);
+    let (came, failed) = run(Some(all[2]), None);
     assert_eq!(came, all[..2]);
     assert_eq!(failed.unwrap_err(), "0.safetensors does not come");
+    // It does not wait for the rest of the download.
+    let (came, early) = run(None, Some(0));
+    assert_eq!(came, all[..1]);
+    assert!(
+        early
+            .unwrap_err()
+            .starts_with("stopped before the first step")
+    );
     // The third file has weights that are on the GPU.
-    let (came, stopped) = run(None, true);
+    let (came, stopped) = run(None, Some(1));
     assert_eq!(came, [all[0], all[2]]);
     assert_eq!(stopped.unwrap().0, want.as_ref().unwrap().0[..1]);
-    let (came, got) = run(None, false);
+    let (came, got) = run(None, None);
     assert_eq!(came, all[..1]);
     assert!(got == want);
     // A checkpoint that had the same weights in 8 bits, which round to others in 4.
@@ -2117,12 +2129,12 @@ fn a_run_goes_on_with_the_weights_that_are_stored() {
         .unwrap();
     // Another run in between neither takes what the first one stored nor changes it.
     for (other, start) in [(&mut swapped, &index), (&mut twice, &ck)] {
-        assert_eq!(of(&mut t, &index, None, true).0, all);
-        assert_eq!(of(other, start, None, true).0, all);
-        let (came, got) = of(&mut t, &index, None, false);
+        assert_eq!(of(&mut t, &index, None, Some(1)).0, all);
+        assert_eq!(of(other, start, None, Some(1)).0, all);
+        let (came, got) = of(&mut t, &index, None, None);
         assert_eq!(came, all[..1]);
         assert!(got == want);
-        assert_eq!(of(other, start, None, false).0, all[..1]);
+        assert_eq!(of(other, start, None, None).0, all[..1]);
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }

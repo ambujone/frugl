@@ -1,0 +1,1 @@
+- Press Ctrl-C while `frugl train` downloads the files of a model one at a time and it stops there, with the files that it stored kept for the next run.

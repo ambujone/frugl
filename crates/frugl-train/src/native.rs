@@ -2049,6 +2049,12 @@ impl Trainer {
                 }
             }
             let brought = start.params.bring(stored.as_mut(), piece, |name, range, last, read| {
+                // The rest of a download can take an hour.
+                if (o.stop).is_some_and(|s| s.load(std::sync::atomic::Ordering::Relaxed)) {
+                    return Err("stopped before the first step. Run the same command again to go \
+                                on with the download"
+                        .into());
+                }
                 let mut all = persistents(&self.step).enumerate();
                 let is = |p| matches!(p, Persistent::Param(k) if self.step.params[k as usize].name == name);
                 let (i, (_, ty, _)) = (all.find(|(_, p)| is(p.0)))
