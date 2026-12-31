@@ -11,7 +11,8 @@ frugl fit microsoft/Sico-GUI-4B --task lora --weights q4 --budget 6.5GiB
 microsoft/Sico-GUI-4B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens fits in 6.50 GiB: planned 6.47 GiB, 30.97 MiB to spare
 ```
 
-The training step learns from one text of 1,024 tokens. A token is a word or a part of one.
+The training step learns from one text of 1,024 tokens. A token is a word or a part of one. No model in mind? `frugl fit`
+alone lists [what your computer can teach](check-the-memory.md#frugl-fit), also without a graphics card.
 
 You need [frugl](install.md) and no graphics card. The command downloads only the config of the model, a few kB.
 Write the id of any model that [frugl runs](use-a-model-from-hugging-face.md#limits), such as `Qwen/Qwen3-4B`. If

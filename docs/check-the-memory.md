@@ -16,6 +16,17 @@ The biggest AI that it can teach is Qwen/Qwen3-14B with 14.8 billion parameters.
 
 With an NVIDIA card it also says how much memory of the card (VRAM) the job needs.
 
+Do you ask for another computer? [Install frugl](install.md) on the one in front of you. For a computer with 8 GB of memory write
+`frugl fit --budget 6GiB`, for one with 16 GB `frugl fit --budget 13GiB`. The rest is for the system and your other programs. The
+first line still describes the computer in front of you. The list below it is for the budget.
+
+To chat takes less memory than to teach. On 8 GB the biggest model of the list that you can chat with is Qwen3.5-9B. This checks it,
+and other models in the same way:
+
+```
+frugl fit Qwen/Qwen3.5-9B --task infer --weights q4 --budget 6GiB
+```
+
 <a id="will-training-fit"></a>
 ## How much memory does a training step take?
 
