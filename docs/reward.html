@@ -30,7 +30,7 @@ try { look(localStorage.getItem("guides-look")); } catch {}</script>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="guides.css">
 <script src="guides.js" defer></script>
-<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Train an LLM with a reward (GRPO)", "description": "Train an LLM with GRPO on your own computer. Your model writes replies, your test scores them and the model learns. The example takes minutes on a MacBook Air.", "url": "https://ambujone.github.io/frugl/reward.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/reward.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T15:45:37+07:00", "dateModified": "2026-12-31T08:42:08Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Train an LLM with a reward (GRPO)", "item": "https://ambujone.github.io/frugl/reward.html"}]}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Train an LLM with a reward (GRPO)", "description": "Train an LLM with GRPO on your own computer. Your model writes replies, your test scores them and the model learns. The example takes minutes on a MacBook Air.", "url": "https://ambujone.github.io/frugl/reward.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/reward.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T15:45:37+07:00", "dateModified": "2027-01-01T02:19:53+07:00", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Train an LLM with a reward (GRPO)", "item": "https://ambujone.github.io/frugl/reward.html"}]}]}</script>
 </head>
 <body>
 <a class="skip" href="#text">Go to the text</a>
@@ -128,7 +128,8 @@ count of its targets, such as <code>max(batch.adv)</code>, keeps each group by i
 whose replies all score the same teaches nothing and the log counts these
 groups. With <code>accumulate</code> above 1 the step skips the work on them, except on the
 last group if all of them tie. A program with dropout or with a term in its loss
-that <code>batch.adv</code> does not multiply trains on them in full. The evaluation is the
+that <code>batch.adv</code> does not multiply trains on them in full. To train on the reward
+itself, read <a href="https://github.com/ambujone/frugl/blob/main/docs/language.md#the-train-block"><code>batch.reward</code></a> in place of the advantage, with <a href="install.html#the-newest-code">the newest code</a>. The evaluation is the
 mean reward of a group of replies to each prompt of <code>val.jsonl</code>.</p>
 <p>Every token of a reply weighs the same in a step, as in TRL's <code>GRPOTrainer</code>
 with its default loss. From the same weights and replies, 50 steps of a small
@@ -306,7 +307,7 @@ different answers.</p>
 <a href="lora.html"><span>Guide before</span><strong>LoRA and QLoRA</strong></a>
 </nav>
 <footer>
-<p>Last change on <time datetime="2026-12-31T08:42:08Z">31 December 2026</time>. <a href="reward.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/reward.md">correct it on GitHub</a>.</p>
+<p>Last change on <time datetime="2027-01-01T02:19:53+07:00">1 January 2027</time>. <a href="reward.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/reward.md">correct it on GitHub</a>.</p>
 <p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
 </main>
