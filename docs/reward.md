@@ -1,10 +1,23 @@
 # Train an LLM with a reward (GRPO)
 
 <a id="train-with-a-reward"></a>
-Your model writes replies, your test scores them and the model learns from the score.
+**Your model writes replies, your test scores them and the model learns from the score.** In this example
+SmolLM2-135M-Instruct learns to add. Before training it got none of 20 new sums right at temperature 0. After 50 steps on a
+4-core Linux server it got 18, 10 and 14 right with three seeds. You need Python 3.
 Run the commands in the folder that [holds `examples`](install.md#get-the-examples).
+Download the model and train it:
 
-## Training with a reward (GRPO)
+```
+curl -fL --retry 5 --retry-all-errors --fail-early -C - -o "examples/grpo/#1" \
+  "https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct/resolve/main/{model.safetensors,tokenizer.json,tokenizer_config.json}" &&
+frugl train examples/grpo/grpo.frugl --tokenizer examples/grpo/tokenizer.json --save sums.ck
+```
+
+The log shows the mean reward of each step. On that server the mean reward on the 20 new sums went from 0.0563 to
+0.7625 with seed 0.
+
+<a id="training-with-a-reward-grpo"></a>
+## A GRPO training example
 
 <picture>
   <source media="(max-width: 600px)" srcset="../assets/frugl-grpo-phone.svg">
@@ -13,7 +26,7 @@ Run the commands in the folder that [holds `examples`](install.md#get-the-exampl
 
 *The example below at a learning rate of 1e-3, recorded with frugl 0.5.6. It takes about 6 minutes on a fanless MacBook Air after the download. Training is sped up 60x and the waits for compiling are cut short. The question was picked from the 10 test prompts that the trained model answers right at temperature 0. Before training it answered none of the 20 right.*
 
-GRPO trains a model on scores instead of example answers. For each
+With GRPO frugl trains a model on scores instead of example answers. For each
 prompt, frugl draws a group of replies with the weights being trained, a
 command you write scores them, and the step pushes up the replies that
 scored above their group and pushes down the others. The scores can come
@@ -72,13 +85,7 @@ Every token of a reply weighs the same in a step, as in TRL's `GRPOTrainer`
 with its default loss. From the same weights and replies, 50 steps of a small
 Qwen3 end within 1e-4 of TRL's weights.
 
-Download the model's files to `examples/grpo` and train:
-
-```
-curl -fL --retry 5 --retry-all-errors --fail-early -C - -o "examples/grpo/#1" \
-  "https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct/resolve/main/{model.safetensors,tokenizer.json,tokenizer_config.json}" &&
-frugl train examples/grpo/grpo.frugl --tokenizer examples/grpo/tokenizer.json --save sums.ck
-```
+The commands [at the top](#train-with-a-reward) download the model's files to `examples/grpo` and train.
 
 The replies come from the weights that train, in the memory that the step works
 in, so there is one copy of the weights and here the replies need no memory of
@@ -189,9 +196,11 @@ model wrote on the way. [examples/agent](../examples/agent/README.md) has the
 program and the results. [The language reference](language.md#the-train-block)
 describes the line.
 
-### What a GRPO run tells you
+<a id="what-a-grpo-run-tells-you"></a>
+### Why does the reward not go up?
 
-When the run ends it reads its own numbers back to you.
+At the end of a GRPO run frugl says if every group of replies tied, if almost
+no reply scored or if the last evaluation came in below the highest of the run.
 
 A run whose every group tied says so in one line, with the reward the
 groups tied at. Three runs end that way and the line names them: a reward

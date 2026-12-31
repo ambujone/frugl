@@ -1,20 +1,24 @@
 # Fine-tune with LoRA and QLoRA
 
-You train a small add-on and need less than half of the memory.
-Run the commands in the folder that [holds `examples`](install.md#get-the-examples).
-
-## LoRA
-
-**You train a small add-on and keep the model as it is, in less than half of the memory.** LoRA adds two
-small matrices to a large one and trains only those. It works for any model that `frugl new` takes:
+**A full fine-tune trains every weight of a model. LoRA trains a small add-on and keeps the model as it is. QLoRA is
+LoRA with that model stored in 8 or 4 bits.** For a rank-16 LoRA of Llama 3.1 8B at batch 1x1024 the
+smallest plan is 16.56 GiB. With QLoRA in 4 bits it is 5.81 GiB. Plan a LoRA of a small model:
 
 ```
 frugl new HuggingFaceTB/SmolLM2-135M --lora 16 -o lora16.frugl
 frugl plan lora16.frugl
 ```
 
-This step plans 1.04 GiB and one that trains every weight 2.34 GiB. The number is the rank, the size of the
-add-on. By default LoRA adapts all seven matrices of each layer: `q`, `k`, `v` and `o` of the attention and `gate`,
+This step plans 1.04 GiB and one that trains every weight 2.34 GiB. Run the commands below that name `examples/` in the
+folder that [holds it](install.md#get-the-examples).
+
+<a id="lora"></a>
+## How to fine-tune an LLM with LoRA
+
+**A step of SmolLM2-135M plans 1.04 GiB with a rank-16 LoRA and 2.34 GiB if you train every weight.** LoRA adds two
+small matrices to a large one and trains those. The model itself stays as it is. It works for any model that
+`frugl new` takes. The number after `--lora` is the rank, the size of the add-on. By
+default LoRA adapts all seven matrices of each layer: `q`, `k`, `v` and `o` of the attention and `gate`,
 `up` and `down` of the MLP. In a [mixture of experts](run-qwen.md#lora-on-the-attention) it adapts the four of the
 attention. `--lora-targets` picks fewer, such as `q,v`, and `--lora-alpha` sets alpha, twice the rank by
 default. For Qwen 3.5 and Qwen 4 `--lora-targets q,k,v,o,z` adapts the same layers as Unsloth's notebook
@@ -111,6 +115,7 @@ reference model of a [DPO loss](preferences.md#training-on-preferences-dpo) can 
 ## Save only what trained
 
 LoRA changes only a small part of a model, so frugl saves only that part.
+For a rank-16 LoRA of Qwen3-8B the `.safetensors` file takes 175 MB and the whole model in f32 33 GB.
 There are two kinds of files. A checkpoint lets the run go on later:
 
 ```
@@ -178,7 +183,8 @@ of 8 prompts. For tiny Llama, Qwen2, Qwen3 and Gemma 3 models with random
 weights they were within 1e-7. Not checked yet: the files in vLLM or
 llama.cpp.
 
-## Several adapters in one step
+<a id="several-adapters-in-one-step"></a>
+## Train several LoRA adapters in one step
 
 [adapters.frugl](../crates/frugl-train/tests/models/adapters.frugl) trains
 four LoRA adapters of SmolLM2-135M at the same time, such as one for each
@@ -257,11 +263,11 @@ number, so each adapter would depend on the others.
 
 ## QLoRA
 
-QLoRA trains LoRA on a model whose frozen weights are stored in q8 or q4,
-the formats that [`--weights`](run-in-4-bits.md) gives sampling. With
+QLoRA trains LoRA on a model whose frozen weights frugl stores in 8 or 4 bits.
+These are q8 and q4, the formats that [`--weights`](run-in-4-bits.md) gives sampling. With
 `--weights q4`, `frugl new --lora` writes this line under `freeze`:
 
-```
+```frugl
   store     q4 for frozen;              // keep the frozen params in 4 bits (QLoRA)
 ```
 
@@ -285,6 +291,10 @@ interpreter and the C step give the same losses and params, bit for bit,
 as a run with f32 weights that starts from the quantized values. Metal
 and the CUDA step compiled as C stay within 1e-4 of them.
 
+### How much memory does QLoRA need?
+
+At batch 1x1024 the smallest plan of a rank-16 QLoRA in 4 bits is 1.31 GiB for
+Llama 3.2 1B and 5.81 GiB for Llama 3.1 8B.
 `frugl fit` plans rank-16 LoRA on all seven linear layers at batch
 1x1024 from a model's config.json. These are the smallest plans it finds,
 with `--budget 1GiB`:
@@ -430,7 +440,8 @@ to 400 chats kept back that are right as a whole:
 A difference of 4 points between two rows is inside the noise of 400
 chats.
 
-## You come from Unsloth, TRL or PEFT
+<a id="you-come-from-unsloth-trl-or-peft"></a>
+## Your Unsloth, TRL or PEFT settings in frugl
 
 Your file may be in the ShareGPT, Alpaca or prompt and completion format. `frugl new
 chats.jsonl --job answers -o my-ai` then prints a command for `jq`, a tool that edits

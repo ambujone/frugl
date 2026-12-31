@@ -14,8 +14,8 @@ A token is a word, a part of one or a letter. `z` scores each possible next toke
 `ce` is the usual loss of each token. `B` is the number of texts, `T` their length and `V` the number of tokens.
 `Vp` is `V` plus some unused places.
 
-<a id="1-copy-a-program"></a><a id="2-write-the-loss"></a><a id="3-use-it"></a>
-## Train a tiny GPT with it
+<a id="1-copy-a-program"></a><a id="2-write-the-loss"></a><a id="3-use-it"></a><a id="train-a-tiny-gpt-with-it"></a>
+## Train a tiny GPT with your own loss
 
 You need [frugl](install.md) and the [folder `examples`](install.md#get-the-examples). Copy a program:
 
@@ -42,10 +42,10 @@ frugl train examples/tiny/focal.frugl
 You see the loss fall and then made-up words from a tiny model. Compare the loss only with runs that use the same
 one.
 
-<a id="fine-tune-an-llm-with-your-loss"></a>
-## Fine-tune an LLM with it
+<a id="fine-tune-an-llm-with-your-loss"></a><a id="fine-tune-an-llm-with-it"></a>
+## Fine-tune an LLM with your own loss
 
-This gets a small open model and a program for [your chats](fine-tune-on-your-chats.md#your-own-chats) or the
+`frugl new` gets a small open model and writes a program for [your chats](fine-tune-on-your-chats.md#your-own-chats) or the
 [pirate chats](fine-tune-on-your-chats.md) in `chats.jsonl`:
 
 ```

@@ -1,6 +1,7 @@
 # Train a small language model from scratch
 
-You train a small language model from scratch on a text of your own and let it write. You download no model.
+**You train a small language model from scratch on a text of your own and let it write. You download no model.** On the
+processor of a MacBook (Apple M4) a GPT with 7.6M params learned to write [short stories](#tinystories) in 85 minutes.
 The shortest way starts with a text of your own, here `book.txt`:
 
 ```
@@ -12,13 +13,14 @@ frugl sample book
 The first line writes a program for a tiny model and the last one lets it write. The programs on this page train
 larger ones. Run their commands in the folder that [holds `examples`](install.md#get-the-examples).
 
-## Shakespeare
+<a id="shakespeare"></a>
+## Train a small GPT on Shakespeare
 
-The Shakespeare example (0.8M params) trains in just under 2 minutes on
-one M4 core and learns the shape of a play, with speaker names such as
+frugl trains the Shakespeare example (0.8M params) in just under 2 minutes on
+one M4 core. The model learns the shape of a play, with speaker names such as
 `GLOUCESTER:` before each speech.
 
-`examples/shakespeare/shakespeare.frugl` is the same GPT with 4 layers,
+`examples/shakespeare/shakespeare.frugl` is a GPT with 4 layers,
 128 channels and 811,776 params. It learns tiny Shakespeare, 1.1 MB of
 plays, one character at a time. The text is not in the repository:
 `fetch.sh` downloads it with `curl` and keeps 90% for training and 10% for
@@ -106,7 +108,8 @@ frugl encode examples/shakespeare/shakespeare.txt --tokenizer smollm2/tokenizer.
 
 `smollm2` is the folder of the section on [SmolLM2](use-a-model-from-hugging-face.md#smollm2-135m-from-hugging-face).
 
-## TinyStories
+<a id="tinystories"></a>
+## Train a GPT on TinyStories
 
 <img src="../assets/frugl-tinystories.svg" width="860" alt="frugl training a 7.6M-parameter GPT on TinyStories: the training loss falls from 10.85 to 2.10 over 12,000 steps (2.13 on held-out stories) and the model writes a short story. Real log of an 85-minute run, sped up.">
 
@@ -175,7 +178,8 @@ frugl sample stories/stories.frugl --load stories.ck --tokenizer gpt2_tokenizer.
 The little dragon didn't want to eat the other fruits, but he wanted to eat them. He asked his mom for help, but she could not. ...
 ```
 
-## A small Llama
+<a id="a-small-llama"></a>
+## Train a small Llama from scratch
 
 [llama.frugl](../crates/frugl-train/tests/models/llama.frugl) is a small Llama
 with the sizes of `stories.frugl`: RMSNorm, rotary position embeddings (RoPE),
@@ -199,7 +203,8 @@ on 20 batches:
 Both took about 0.75 s per step. This only shows that the Llama learns. It
 has not had a full run.
 
-## GPT-2 124M
+<a id="gpt-2-124m"></a>
+## Fine-tune GPT-2 124M
 
 For GPT-2 124M at batch 4x64 with AdamW, `frugl plan` fits one training step
 in 1.80 GiB of planned memory. Planned memory counts the params, the

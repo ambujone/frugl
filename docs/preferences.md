@@ -1,21 +1,9 @@
 # Train an LLM on preferences (DPO)
 
 <a id="train-on-preferences"></a>
-You show pairs of replies and your model learns to write the better kind.
-Run the commands in the folder that [holds `examples`](install.md#get-the-examples).
-
-## Training on preferences (DPO)
-
-[Write your own loss function](write-your-own-loss.md) shows how to start with any loss.
-
-DPO teaches a model which of two replies people prefer. frugl trains it
-with LoRA from pairs of a chosen and a rejected reply, and the losses and
-weights match those of TRL's `DPOTrainer` ([compared below](#compared-with-trl)).
-
-[examples/dpo](../examples/dpo/dpo.frugl) does it for SmolLM2-135M-Instruct
-with 100 pairs that prefer a short answer to the same answer with talk
-around it. Download the model's files to `examples/dpo`, train and talk to
-the result:
+**You show pairs of replies and your model learns to write the better kind.** The example trains SmolLM2-135M-Instruct on
+100 pairs. The loss on 20 held-out pairs falls from 0.6931 to 0.0005 in 50 steps. Run the commands in the folder that [holds `examples`](install.md#get-the-examples).
+Download the model, train it and talk to it:
 
 ```
 curl -fL -o "examples/dpo/#1" "https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct/resolve/main/{model.safetensors,tokenizer.json,tokenizer_config.json}"
@@ -23,12 +11,27 @@ frugl train examples/dpo/dpo.frugl --tokenizer examples/dpo/tokenizer.json --sav
 frugl chat examples/dpo/dpo.frugl --load dpo.ck --tokenizer examples/dpo/tokenizer.json
 ```
 
+The pairs of the example prefer a short answer to the same answer with talk around it.
+
+## Training on preferences (DPO)
+
+DPO teaches a model which of two replies people prefer. frugl trains it
+with LoRA from pairs of a chosen and a rejected reply, and the losses and
+weights match those of TRL's `DPOTrainer` ([compared below](#compared-with-trl)).
+[Write your own loss function](write-your-own-loss.md) shows how to start with any loss.
+
+[examples/dpo](../examples/dpo/dpo.frugl) trains SmolLM2-135M-Instruct with DPO
+on 100 pairs that prefer a short answer to the same answer with talk
+around it. The commands [at the top](#train-on-preferences) download the
+model's files to `examples/dpo`, train and start a chat with the result.
+
 The loss on 20 held-out pairs falls from 0.6931 to 0.0005 in 50 steps, as
 [compare_trl.py](../examples/dpo/compare_trl.py) prints it.
 
-### Preference data
+<a id="preference-data"></a>
+### The format of a DPO dataset
 
-Each line of the data holds a prompt, a chosen reply and a rejected reply.
+Each line of a DPO dataset holds a prompt, a chosen reply and a rejected reply.
 frugl reads OpenAI's preference files and TRL's:
 
 ```
