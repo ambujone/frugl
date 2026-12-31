@@ -294,8 +294,8 @@ passes in this order:
    to keep for the backward pass by a minimum cut. If no such plan fits,
    `stops` in `cut.rs` finds where to cut a layer into short stretches that
    the backward pass recomputes one at a time. If that does not fit either,
-   `rows.rs` computes attention for some rows of queries at a time and, on
-   CUDA, `host.rs` keeps the values for the backward pass in host memory.
+   `rows.rs` computes large attention for some rows of queries at a time and,
+   on CUDA, `host.rs` keeps the values for the backward pass in host memory.
 2. `remat.rs` rewrites the graph with those recomputations and moves each
    optimizer update up to just after its gradient is complete. For CUDA it
    waits for the gradients that one GEMM computes together with its own.

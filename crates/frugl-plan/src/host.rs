@@ -25,6 +25,7 @@
 //! reads the part that a copy takes into one of [`STAGES`] buffers in host
 //! memory, ahead of the GPU, and copies it from there.
 
+use crate::Plan;
 use crate::fit::Fit;
 use crate::live::{aligned, liveness};
 use crate::report::fmt_bytes;
@@ -303,6 +304,19 @@ pub fn waiting(p: &KernelProgram) -> Waiting {
 /// Whether `b` holds a value of the forward pass or a copy of one.
 fn is_value(b: &Buffer) -> bool {
     b.kind == BufKind::Temp && b.origin.phase == Phase::Forward
+}
+
+/// The bytes that the values of the forward pass take at the peak of `p` that
+/// would wait in host memory with [`VALUES`].
+pub(crate) fn values_at_peak(p: &KernelProgram, plan: &Plan) -> u64 {
+    let rests = |b: &BufferId| {
+        let iv = plan.liveness.live[b.index()];
+        iv.is_some_and(|iv| iv.last - iv.first > LONG)
+    };
+    let live = plan.liveness.peak(p).live.into_iter();
+    let live = live.filter(rests).map(|b| p.buffer(b));
+    let waits = live.filter(|b| is_value(b) && b.bytes() >= LARGE);
+    waits.map(Buffer::bytes).sum()
 }
 
 /// The params of `p` on the disk.

@@ -991,27 +991,56 @@ fn tiny_with(layers: usize, rows: usize) -> String {
         .replacen("const B = 8; ", &format!("const B = {rows}; "), 1)
 }
 
+/// The inputs of the layers wait in host memory also where the attention is not
+/// large enough to be cut. A step on many short texts keeps as much as one on a
+/// long text.
+#[test]
+fn inputs_of_the_layers_wait_on_the_host_for_short_texts() {
+    let g = example_step(&tiny_with(16, 512));
+    let Err(FitError::TooBig { best, .. }) = fit_for(&g, Some(1), Allow::default(), Target::Cuda)
+    else {
+        panic!("a 1-byte budget fits")
+    };
+    let budget = best.total_bytes() * 6 / 10;
+    let Ok(fit) = fit_for(&g, Some(budget), Allow::default(), Target::Cuda) else {
+        panic!("{budget} bytes do not fit")
+    };
+    assert!(fit.rows.is_none());
+    let inputs = 14 * 512 * 16 * 32 * 4;
+    let values = fit.hosted.as_ref().map_or(0, |h| h.values);
+    assert!(values >= inputs, "{values} of {inputs}");
+}
+
+/// [`tiny_with`] these layers, each of which runs on `rows` texts at a time, all
+/// 8 parts of the batch before the next layer.
+fn tiny_in_parts(layers: usize, rows: usize) -> String {
+    include_str!("tiny_in_parts.frugl")
+        .replacen("const L = 2; ", &format!("const L = {layers}; "), 1)
+        .replacen("const B = 8; ", &format!("const B = {rows}; "), 1)
+}
+
+/// The values that wait may take as much host memory as `--host-memory` gives,
+/// also where that is more than 1.5 times the budget.
+#[test]
+fn values_wait_in_the_host_memory_that_is_there() {
+    let g = example_step(&tiny_in_parts(16, 64));
+    let budget = 8 << 20;
+    let mut p = Planner::new(Cow::Borrowed(&g), Target::Cuda).host_memory(Some(1 << 30));
+    let Ok(fit) = p.fit_as_allowed(Some(budget), Allow::default()) else {
+        panic!("{budget} bytes do not fit")
+    };
+    // The inputs of 15 layers, 1 MiB each.
+    let values = fit.hosted.as_ref().map_or(0, |h| h.values);
+    assert!(values >= 15 << 20 && values > budget * 3 / 2, "{values}");
+}
+
 /// The gradients that wait in host memory while other rows of a layer run are
 /// done before those of the next layer, so all layers use the same memory. Only
 /// the gradients of the params themselves wait for the update.
 #[test]
 fn gradients_of_all_layers_wait_in_the_same_host_memory() {
     let bytes = |layers: usize| {
-        let src = tiny_with(layers, 8).replacen("const B = 8; ", "const B = 1; ", 1);
-        let (head, rest) = src.split_once("fn forward(").unwrap();
-        let (forward, rest) = rest.split_once("  for l in").unwrap();
-        let (body, rest) = rest.split_once("  }\n").unwrap();
-        let body = body.split_once('\n').unwrap().1;
-        let parts = (0..8).map(|i| format!("layer(m, x[{i}:{}], l)", i + 1));
-        let parts = parts.collect::<Vec<_>>().join(", ");
-        let src = format!(
-            "{head}fn layer(m: GPT2, x: f32[B, T, C], l: int) -> f32[B, T, C] {{
-               var x = x;\n{body}  return x;\n}}
-             fn forward({}  for l in 0..L {{ x = concat({parts}, axis = 0); }}\n{}",
-            forward.replace("[B, T", "[8, T"),
-            rest.replace("\", B, T)", "\", 8, T)")
-        );
-        let g = example_step(&src);
+        let g = example_step(&tiny_in_parts(layers, 1));
         let states = Waiting::in_memory(g.states.iter().map(|s| s.name.clone()).collect());
         let (p, ..) = prepare_waiting(&g, Target::Cuda, &states, 0).unwrap();
         let temps = p.host.iter().map(|&b| p.buffer(b));
