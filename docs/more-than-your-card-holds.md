@@ -46,7 +46,7 @@ To teach it your own task change `ROWS` and `data` in [the script](../examples/n
 ## Offload the weights to RAM while you train a LoRA
 
 **`frugl plan` fits a LoRA step of a dense 32B model on texts of 2,048 tokens in 14.39 GiB of the GPU.** 16.58 GiB of its
-weights wait in RAM and the GPU waits 1.7 ms a step for them:
+weights wait in RAM. By the plan the GPU waits 1.7 ms a step for them:
 
 ```
 frugl new Qwen/Qwen2.5-32B-Instruct --lora 16 --weights q4 --batch 1 --context 2048 -o long.frugl
@@ -69,7 +69,8 @@ on a CUDA GPU 6.47 GiB in all, with 100.00 MiB for matmuls outside the arena and
 - **What a step copies.** One layer of a weight at a time to the GPU. It reuses that memory for the next layer. Nothing is
   copied back, since a frozen weight never changes. Of the token embedding it copies only the rows of the tokens in the batch.
 - **Your computer's memory.** It holds the weights that wait. `--host-memory 8GiB` gives them at most that much and
-  [the rest waits on the disk](#frozen-weights-on-the-disk).
+  [the rest waits on the disk](#frozen-weights-on-the-disk). Without it `frugl train` lets more weights wait than have to
+  only if all that wait take at most 3/4 of this memory.
 - **When it copies.** frugl knows the order of all reads before the run. So each copy starts while the GPU still computes with
   earlier weights, as soon as the budget has memory for it.
 - **The time.** `frugl plan` estimates how long the GPU waits for the copies, for the speed of a Tesla T4 and 12 GB/s to the
@@ -77,8 +78,8 @@ on a CUDA GPU 6.47 GiB in all, with 100.00 MiB for matmuls outside the arena and
 
 The planner starts with all weights in host memory and brings back each one that the budget has room for. The last to come
 back are those that free the most for each byte copied. What stays free goes to less recomputation. The planner also starts
-from a step that computes less twice and lets more weights wait for it. It takes the one with less time at that speed. With `--batch 1` the
-same LoRA plans 5.49 GiB in all with `--budget 5GiB`.
+from a step that computes less twice and lets more weights wait for it. It takes the one with less time at that speed. With
+`--batch 1` the same LoRA plans 5.49 GiB in all with `--budget 5GiB`.
 
 Tests check that the step gives the bits of the same step with all weights on the GPU, for the losses, the trained params and
 the optimizer state.

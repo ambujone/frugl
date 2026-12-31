@@ -276,6 +276,10 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     let no_text = t.check_logits().err();
     // Text that nobody asked for is left out where it does not fit.
     t.host_memory = memory;
+    // Without --host-memory a faster step leaves a quarter of the computer's
+    // memory free. Each GPU has its own weights there.
+    let all = serve::memory_bytes().filter(|_| o.device() == Device::Cuda && memory.is_none());
+    t.spare = all.map(|all| all / 4 * 3 / devices as u64);
     let asked_text =
         sample.is_some_and(|n| n > 0) || o.prompt.is_some() || (every_eval && sample.is_none());
     // A model trained on conversations answers messages, not prompts.
@@ -538,6 +542,9 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         }
         if let Some(note) = passes_through(memory, &fit) {
             println!("{note}");
+        }
+        if let (Some(keeps), Some(all)) = (fit.faster, all) {
+            println!("{}", slower_for_memory(keeps * devices as u64, all));
         }
         // One GPU gets its weights a part at a time as they load.
         let loaded = if devices == 1 { 0 } else { fit.loaded_bytes() };
@@ -1070,6 +1077,16 @@ fn too_large(planned: u64, memory: u64) -> Option<String> {
             room >> 20
         )
     })
+}
+
+/// What a run says that did not take a faster step, which keeps `keeps` bytes of
+/// the computer's `memory` in use.
+fn slower_for_memory(keeps: u64, memory: u64) -> String {
+    format!(
+        "a faster step would keep {} in the computer's memory, which is more than 3/4 of its {}",
+        frugl_plan::fmt_bytes(keeps),
+        frugl_plan::fmt_bytes(memory)
+    )
 }
 
 /// Why the steps on `devices` GPUs cannot run if each keeps `waits` bytes in

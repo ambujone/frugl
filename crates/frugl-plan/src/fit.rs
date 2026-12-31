@@ -265,6 +265,9 @@ pub struct Fit {
     /// Frozen weights, optimizer states and gradients that wait in host
     /// memory, if any.
     pub hosted: Option<Hosted>,
+    /// The bytes of host memory that a faster plan keeps in use, if
+    /// [`Planner::spare`] has no room for it.
+    pub faster: Option<u64>,
     /// Nodes that recompute a forward value in the groups of `recompute`.
     pub recomputed: usize,
     /// Floating-point operations of the step, by [`node_flops`](crate::node_flops).
@@ -880,6 +883,8 @@ pub struct Planner<'a> {
     on_gpu: bool,
     /// See [`Planner::host_memory`].
     host_memory: Option<u64>,
+    /// See [`Planner::spare`].
+    spare: Option<u64>,
     /// The values that every plan computes where it reads them.
     inline: Vec<bool>,
     /// The large scores of attention in the step and in the step in pieces,
@@ -1037,6 +1042,7 @@ impl<'a> Planner<'a> {
             others_waiting: 0,
             on_gpu: false,
             host_memory: None,
+            spare: None,
             ahead: std::array::from_fn(|_| VecDeque::new()),
             next: std::array::from_fn(|_| None),
             plans: Vec::new(),
@@ -1100,6 +1106,13 @@ impl<'a> Planner<'a> {
     /// much memory there is, so there this only allows that.
     pub fn host_memory(mut self, most: Option<u64>) -> Self {
         self.host_memory = most;
+        self
+    }
+
+    /// Takes a plan in which more weights wait than have to only if it keeps at
+    /// most `most` bytes of host memory in use. Nothing goes to the disk for it.
+    pub fn spare(mut self, most: Option<u64>) -> Self {
+        self.spare = most;
         self
     }
 
@@ -1167,7 +1180,7 @@ impl<'a> Planner<'a> {
             (l.room, l.others, l.others_waiting) = (self.room, self.others, self.others_waiting);
             l.made = None;
             l.most_values = most_values;
-            l.host_memory = self.host_memory;
+            (l.host_memory, l.spare) = (self.host_memory, self.spare);
             l.fit_as_allowed(Some(budget), allow)
         });
         self.long = Some(long);
@@ -1324,7 +1337,8 @@ impl<'a> Planner<'a> {
     /// As [`Planner::with_few_on_host`], within [`Planner::host_memory`] if
     /// that is given. The plan with every frozen weight in host memory or on the
     /// disk is tried too, as the GPU can have more room for less recomputation
-    /// than the copies cost. The faster one is taken.
+    /// than the copies cost. The faster one is taken if [`Planner::spare`] has
+    /// room for it.
     fn with_host(
         &mut self,
         budget: u64,
@@ -1335,7 +1349,7 @@ impl<'a> Planner<'a> {
         if most.is_some() && self.target == Target::Cpu {
             return self.with_all_on_disk(budget, allow, best);
         }
-        let few = match self.with_few_on_host(budget, allow, best.clone())? {
+        let mut few = match self.with_few_on_host(budget, allow, best.clone())? {
             Ok(fit) => fit.within_host(most)?,
             Err(best) => return Ok(Err(best)),
         };
@@ -1362,10 +1376,16 @@ impl<'a> Planner<'a> {
                 less.graph = graph;
                 // More weights off the GPU can need more host memory.
                 let less = less.started_early(budget)?.within_host(most);
-                return Ok(Ok(match less {
-                    Ok(less) if less.seconds() < few.seconds() => less,
-                    _ => few,
-                }));
+                if let Ok(less) = less
+                    && less.seconds() < few.seconds()
+                {
+                    let keeps = less.hosted.as_ref().map_or(0, Hosted::in_memory);
+                    if self.spare.is_none_or(|most| keeps <= most) {
+                        return Ok(Ok(less));
+                    }
+                    few.faster = Some(keeps);
+                }
+                return Ok(Ok(few));
             }
             room = room.saturating_sub(over);
         }
@@ -2375,6 +2395,7 @@ fn make(g: &Graph, known: &Known, s: Store, target: Target) -> Result<Fit, FitEr
         lowered,
         quantized,
         hosted: None,
+        faster: None,
         base_flops: 0,
         base_bytes: 0,
         stages,
