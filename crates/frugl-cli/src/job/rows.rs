@@ -654,9 +654,9 @@ fn letters(text: &str) -> String {
     all.flat_map(char::to_lowercase).collect()
 }
 
-/// Which of the columns `some` no model can read out of the text, such as the
-/// number of a row or the day when somebody typed it: they have more than
-/// [`KINDS`] different values and nearly none of them is in its text.
+/// Which of the columns `some` may be no fields, such as the number of a row or
+/// the day when somebody typed it: they have more than [`KINDS`] different values
+/// and nearly none of them is in its text.
 fn not_in_text(table: &Table, text: usize, some: &[usize]) -> Vec<usize> {
     let texts: Vec<String> = (table.rows.iter())
         .map(|r| letters(&cell(&r.1[text]).unwrap_or_default()))
@@ -677,19 +677,52 @@ fn not_in_text(table: &Table, text: usize, some: &[usize]) -> Vec<usize> {
     some.iter().copied().filter(apart).collect()
 }
 
+/// The error that asks if the columns `apart` are fields, as their values are not in
+/// the texts, with a command for each answer.
+fn is_a_field(
+    o: &Options,
+    table: &Table,
+    text: usize,
+    labels: &[usize],
+    apart: &[usize],
+) -> String {
+    let with = |some: Vec<usize>| {
+        let named = Options {
+            text: Some(table.names[text].clone()),
+            label: some.iter().map(|&c| table.names[c].clone()).collect(),
+            ..o.clone()
+        };
+        named.command()
+    };
+    let shown: Vec<String> = (apart.iter())
+        .map(|&c| format!("{:?}", table.names[c]))
+        .collect();
+    let (is, it) = match apart.len() {
+        1 => ("is a field, as its values are", "it"),
+        _ => ("are fields, as their values are", "them"),
+    };
+    let rest = labels.iter().copied().filter(|c| !apart.contains(c));
+    format!(
+        "frugl cannot tell if {} {is} not in the texts. If no person can tell {it} from the text \
+         leave {it} out:\n  {}\nIf the text says {it} in other words, such as a date, learn {it} \
+         too:\n  {}",
+        crate::list(&shown),
+        with(rest.collect()),
+        with(labels.to_vec())
+    )
+}
+
 /// The question and the answer of each row of `table`.
 fn pairs(o: &Options, mut table: Table, mut bad: Vec<Bad>) -> Result<Found, String> {
     let files = files(o, &mut table, &mut bad)?;
-    let (text, mut labels) = columns(o, &table, files.as_ref().map(|f| f.0))?;
+    let (text, labels) = columns(o, &table, files.as_ref().map(|f| f.0))?;
     let pictures = o.job == Job::Fields && has_pictures(&table, text);
-    // Which columns to learn is the choice of the person who names them.
-    let mut apart = Vec::new();
+    // Such a column can be a field in other words, such as a date, or have nothing to
+    // do with the text. Only the person knows.
     if o.job == Job::Fields && o.label.is_empty() && !pictures {
-        apart = not_in_text(&table, text, &labels);
-        if apart.len() < labels.len() {
-            labels.retain(|c| !apart.contains(c));
-        } else {
-            apart.clear();
+        let apart = not_in_text(&table, text, &labels);
+        if !apart.is_empty() && apart.len() < labels.len() {
+            return Err(is_a_field(o, &table, text, &labels, &apart));
         }
     }
     let names: Vec<&str> = labels.iter().map(|&c| table.names[c].as_str()).collect();
@@ -758,20 +791,6 @@ fn pairs(o: &Options, mut table: Table, mut bad: Vec<Bad>) -> Result<Found, Stri
     );
     if let Some((_, place)) = &files {
         from += &format!(". The texts are the files in {}", folder_name(place));
-    }
-    if !apart.is_empty() {
-        let shown: Vec<String> = apart
-            .iter()
-            .map(|&c| format!("{:?}", table.names[c]))
-            .collect();
-        let (is, one) = match apart.len() {
-            1 => ("is no field, as its values are", "it"),
-            _ => ("are no fields, as their values are", "one"),
-        };
-        from += &format!(
-            ". {} {is} not in the texts. To learn {one} name every field with --label",
-            crate::list(&shown)
-        );
     }
     // A file with one sheet leaves no doubt.
     if let Some((name, 1..)) = &table.sheet {
@@ -961,12 +980,8 @@ fn ask(o: &Options, table: &Table, what: &str) -> String {
         text: name(text),
         label: match o.job {
             Job::Fields => {
-                let fields = labeled.iter().copied().filter(|&c| Some(c) != text);
-                let fields: Vec<usize> = fields.collect();
-                let apart = text.map_or(vec![], |t| not_in_text(table, t, &fields));
-                let every = every && apart.len() < fields.len();
-                let good = fields.iter().filter(|c| !every || !apart.contains(c));
-                good.filter_map(|&c| name(Some(c))).collect()
+                let fields = labeled.iter().filter(|&&c| Some(c) != text);
+                fields.filter_map(|&c| name(Some(c))).collect()
             }
             _ => name(label).into_iter().collect(),
         },

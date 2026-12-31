@@ -15427,14 +15427,23 @@ fn new_job_fields_reads_a_folder_of_texts() {
         e.contains("\n  frugl new bills.csv --job fields -o bills-2"),
         "{e}"
     );
-    let e = error("bills.csv");
+    let labels = ["--label", "Shop", "--label", "Total", "--label", "Kind"];
+    let e = String::from_utf8(named("bills.csv", "x", &labels).stderr).unwrap();
     assert!(
         e.contains("Line 32: there is no file \"bill-30.txt\" in bills."),
         "{e}"
     );
     std::fs::write(dir.join("bills.csv"), &table).unwrap();
+    // The day may be on the bill in other words, so the person decides.
+    let e = error("bills.csv").replace('\'', "\"");
+    for want in [
+        "frugl cannot tell if \"Entered on\" is a field, as its values are not in the texts.",
+        "--text File --label Shop --label Total --label Kind",
+        "--text File --label \"Entered on\" --label Shop --label Total --label Kind",
+    ] {
+        assert!(e.contains(want), "{want}\n{e}");
+    }
     // A text of its own in the table is the text, and no file takes its place.
-    let labels = ["--label", "Shop", "--label", "Total", "--label", "Kind"];
     let beside: String = (table.lines().enumerate())
         .map(|(i, l)| match i {
             0 => format!("{l},Text\n"),
@@ -15456,10 +15465,10 @@ fn new_job_fields_reads_a_folder_of_texts() {
     let e = String::from_utf8(named("bills.csv", "x", &labels).stderr).unwrap();
     assert!(e.contains("Line 5: ") && e.contains("--skip-bad"), "{e}");
     std::fs::write(&third, good).unwrap();
-    let said = stdout(run("bills.csv", "out"));
+    let said = stdout(named("bills.csv", "out", &labels));
     for want in [
         "the text from \"File\", the fields from \"Shop\", \"Total\" and \"Kind\". The texts are the \
-         files in bills. \"Entered on\" is no field, as its values are not in the texts.",
+         files in bills.",
         "Then put new texts in a folder",
         "frugl predict out NEW_FOLDER -o answers.csv",
     ] {
