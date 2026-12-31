@@ -523,6 +523,9 @@ pub struct OneAtATime {
     held: Mutex<Option<File>>,
     /// The file that comes in pieces and what hashes those that are here.
     hashed: Mutex<Option<(String, Hashing)>>,
+    /// Where Hugging Face sent the first request for that file. The others go
+    /// there, as it answers few requests from one network in five minutes.
+    address: Mutex<Option<String>>,
 }
 
 /// Hashes a piece of a file while the run reads it.
@@ -569,6 +572,7 @@ impl OneAtATime {
             dir,
             held: Mutex::new(None),
             hashed: Mutex::new(None),
+            address: Mutex::new(None),
         }))
     }
 
@@ -689,17 +693,22 @@ impl frugl_train::Files for OneAtATime {
             _ if range.start > 0 => return Err("internal error: a piece is missing".into()),
             _ => {
                 self.clear(PIECE)?;
+                *self.address.lock().unwrap() = None;
                 eprintln!("  {name}");
                 Sha256::new()
             }
         };
         let file = File::create(&path).map_err(error)?;
+        let url = format!(
+            "{}/{}/resolve/{}/{name}",
+            self.hub.endpoint, self.id, self.repo.sha
+        );
         let size = (range.end - range.start).div_ceil(CONNECTIONS).max(1);
         std::thread::scope(|s| {
             let jobs: Vec<_> = (range.clone().step_by(size as usize))
                 .map(|at| {
-                    let (part, path) = (at..range.end.min(at + size), &path);
-                    s.spawn(move || self.hub.part(&self.id, &self.repo, name, part, path, held))
+                    let part = at..range.end.min(at + size);
+                    s.spawn(|| (self.hub).part(&url, &self.address, part, &path, held))
                 })
                 .collect();
             jobs.into_iter()
@@ -1134,8 +1143,8 @@ impl Hub {
         self.curl_to(args, wait, held, None)
     }
 
-    /// As [`Hub::curl`]. With `to` the body goes there and the HTTP status is the
-    /// last line of stderr.
+    /// As [`Hub::curl`]. With `to` the body goes there and the last two lines of
+    /// stderr are the address that it came from and the HTTP status.
     fn curl_to(
         &self,
         args: &[&std::ffi::OsStr],
@@ -1157,13 +1166,16 @@ impl Hub {
             .args(["--user-agent", concat!("frugl/", env!("CARGO_PKG_VERSION"))])
             .arg("--write-out")
             .arg(match to {
-                Some(_) => "%{stderr}\n%{http_code}",
+                Some(_) => "%{stderr}\n%{url_effective}\n%{http_code}",
                 None => "\n%{http_code}",
             })
             .args(args)
             .stdout(to.map_or_else(Stdio::piped, Stdio::from))
             .stderr(Stdio::piped());
-        if self.token.is_some() {
+        // Not to an address that the endpoint sent an earlier request to.
+        let asks = |a: &&std::ffi::OsStr| a.to_string_lossy().starts_with(&self.endpoint);
+        let token = self.token.as_ref().filter(|_| args.iter().any(asks));
+        if token.is_some() {
             c.args(["--config", "-"]).stdin(Stdio::piped());
         } else {
             c.stdin(Stdio::null());
@@ -1179,7 +1191,7 @@ impl Hub {
             ),
             _ => Miss::Other(format!("curl: {}", frugl_train::io_message(&e))),
         })?;
-        if let Some(t) = &self.token {
+        if let Some(t) = token {
             let t = t.value.replace('\\', "\\\\").replace('"', "\\\"");
             let mut stdin = child.stdin.take().unwrap();
             // A write fails only if curl has already ended, which its
@@ -1469,25 +1481,26 @@ impl Hub {
         })
     }
 
-    /// Downloads the bytes `range` of `file` to their place in the file `to`. A
-    /// connection that breaks goes on as in [`Hub::get`].
+    /// Downloads the bytes `range` of the file at `url` to their place in the file
+    /// `to`, from `address` if a request before was sent there. A connection that
+    /// breaks goes on as in [`Hub::get`].
     fn part(
         &self,
-        id: &str,
-        repo: &Repo,
-        file: &str,
+        url: &str,
+        address: &Mutex<Option<String>>,
         range: std::ops::Range<u64>,
         to: &Path,
         held: &File,
     ) -> Result<(), String> {
-        let url = format!("{}/{id}/resolve/{}/{file}", self.endpoint, repo.sha);
         let error = |e| crate::file_error(to, &e);
         let mut out = File::options().write(true).open(to).map_err(error)?;
         let mut at = out.seek(SeekFrom::Start(range.start)).map_err(error)?;
         let mut tries = 0;
         while at < range.end {
             let bytes = format!("{at}-{}", range.end - 1);
-            let args = ["--fail", "--range", &bytes, &url].map(std::ffi::OsStr::new);
+            let known = address.lock().unwrap().clone();
+            let from = known.as_deref().unwrap_or(url);
+            let args = ["--fail", "--range", &bytes, from].map(std::ffi::OsStr::new);
             // curl writes where `out` is, and both have one place in the file.
             let to = out.try_clone().map_err(error)?;
             let done = self.curl_to(&args, STALL, Some(held), Some(to))?;
@@ -1495,9 +1508,19 @@ impl Hub {
                 .wait_with_output()
                 .map_err(|e| format!("curl: {}", frugl_train::io_message(&e)))?;
             let said = String::from_utf8_lossy(&done.stderr);
-            let http = said.lines().last().unwrap_or_default().trim().to_string();
+            let mut said = said.lines().rev().map(str::trim);
+            let http = said.next().unwrap_or_default().to_string();
+            let went = said.next().unwrap_or_default().to_string();
             let before = at;
             at = out.stream_position().map_err(error)?;
+            if known.is_some() && is_error(&http) {
+                // An address holds for an hour.
+                *address.lock().unwrap() = None;
+                continue;
+            }
+            if known.is_none() && at > before && went != url {
+                *address.lock().unwrap() = Some(went);
+            }
             if waits(&http, &mut tries) {
                 continue;
             }
@@ -1507,7 +1530,7 @@ impl Hub {
             }
             if at > range.end || !resumes(done.status.code(), &http) || tries == RETRIES {
                 return Err(format!(
-                    "the download of {file} stopped: {}. Run the same command again to go on",
+                    "the download of {url} stopped: {}. Run the same command again to go on",
                     curl_error(&done.stderr)
                 ));
             }
@@ -1770,6 +1793,7 @@ mod tests {
             dir: dir.clone(),
             held: Mutex::new(Some(File::create(dir.join("lock")).unwrap())),
             hashed: Mutex::new(None),
+            address: Mutex::new(None),
         };
         std::fs::create_dir_all(files.own()).unwrap();
         let bring = |files: &OneAtATime| {
@@ -1798,6 +1822,101 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Answers each request to `l` with `answer`, which gets how many came before
+    /// and its lines, and keeps those.
+    fn serve(
+        l: std::net::TcpListener,
+        answer: impl Fn(usize, &str) -> Vec<u8> + Send + 'static,
+    ) -> std::sync::Arc<Mutex<Vec<String>>> {
+        use std::io::{BufRead, BufReader};
+        let asked = std::sync::Arc::new(Mutex::new(Vec::<String>::new()));
+        let all = asked.clone();
+        std::thread::spawn(move || {
+            for s in l.incoming() {
+                let mut s = s.unwrap();
+                let lines = BufReader::new(&s).lines().map(|l| l.unwrap());
+                let head: Vec<_> = lines.take_while(|l| !l.is_empty()).collect();
+                let head = head.join("\n");
+                let answer = answer(all.lock().unwrap().len(), &head);
+                all.lock().unwrap().push(head);
+                let _ = s.write_all(&answer);
+            }
+        });
+        asked
+    }
+
+    /// The pieces of a file come from the address that the first request was sent
+    /// to, which gets no token. One that no longer holds is asked for again.
+    #[test]
+    fn pieces_ask_for_the_address_of_a_file_once() {
+        use frugl_train::Files;
+        if Command::new("curl").arg("--version").output().is_err() {
+            return;
+        }
+        let bytes: Vec<u8> = (0..400_000u32).map(|i| (i * 7 / 5) as u8).collect();
+        let listen = || std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let (hub, store) = (listen(), listen());
+        let at = |l: &std::net::TcpListener| format!("http://{}", l.local_addr().unwrap());
+        let (endpoint, other) = (at(&hub), at(&store));
+        let to = format!(
+            "HTTP/1.1 302 Found\r\nLocation: {other}/w?signed\r\nContent-Length: 0\r\n\
+             Connection: close\r\n\r\n"
+        );
+        let hub_asked = serve(hub, move |_, _| to.clone().into_bytes());
+        let all = bytes.clone();
+        let store_asked = serve(store, move |n, head| {
+            if n == CONNECTIONS as usize {
+                let no = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close";
+                return format!("{no}\r\n\r\n").into_bytes();
+            }
+            let range = head.lines().find_map(|l| l.strip_prefix("Range: bytes="));
+            let (from, end) = range.unwrap().split_once('-').unwrap();
+            let (from, end): (usize, usize) = (from.parse().unwrap(), end.parse().unwrap());
+            let head = format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: \
+                     bytes {from}-{end}/{}\r\nConnection: close\r\n\r\n",
+                end + 1 - from,
+                all.len()
+            );
+            [head.as_bytes(), &all[from..=end]].concat()
+        });
+        let dir = std::env::temp_dir().join(format!("frugl-address-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join(ONE)).unwrap();
+        let token = Token {
+            value: "secret".into(),
+            from: String::new(),
+        };
+        let files = OneAtATime {
+            hub: Hub {
+                endpoint,
+                token: Some(token),
+            },
+            id: "o/m".into(),
+            repo: answer(&[("w", bytes.len() as u64)]),
+            dir: dir.clone(),
+            held: Mutex::new(Some(File::create(dir.join("lock")).unwrap())),
+            hashed: Mutex::new(None),
+            address: Mutex::new(None),
+        };
+        for i in 0..4 {
+            files.piece("w", i * 100_000..(i + 1) * 100_000).unwrap();
+            let got = std::fs::read(files.own().join(PIECE)).unwrap();
+            let (from, end) = (i as usize * 100_000, (i as usize + 1) * 100_000);
+            assert!(got[from..] == bytes[from..end]);
+        }
+        let (hub, store) = (hub_asked.lock().unwrap(), store_asked.lock().unwrap());
+        // The first piece asks once a connection. Then all that find no address ask.
+        let most = 2 * CONNECTIONS as usize;
+        assert!((2..=most).contains(&hub.len()), "{hub:?}");
+        assert!(
+            hub.iter()
+                .all(|h| h.contains("Authorization: Bearer secret"))
+        );
+        assert!(store.iter().all(|h| !h.contains("Authorization")));
+        drop((hub, store, files));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// What a run left of a file counts, whole or not, and the headers of the
     /// files do not.
     #[test]
@@ -1814,6 +1933,7 @@ mod tests {
             dir: dir.clone(),
             held: Mutex::new(None),
             hashed: Mutex::new(None),
+            address: Mutex::new(None),
         };
         assert_eq!(files.left(), 0);
         std::fs::create_dir_all(files.own()).unwrap();
