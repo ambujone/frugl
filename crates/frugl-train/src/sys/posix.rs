@@ -1,7 +1,7 @@
 //! The system calls of macOS and Linux.
 
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::path::Path;
 
 #[cfg(target_os = "macos")]
@@ -94,6 +94,14 @@ pub fn map(bytes: usize, sparse: bool) -> *mut u8 {
     } else {
         ptr.cast()
     }
+}
+
+/// Opens the file at `path` as `how` says. Its name goes, so nothing is left of
+/// it once it closes and no mapping holds it.
+pub fn open_unnamed(how: &mut OpenOptions, path: &Path) -> std::io::Result<File> {
+    let file = how.open(path)?;
+    std::fs::remove_file(path)?;
+    Ok(file)
 }
 
 /// Lets `file` hold `bytes` of a mapping that [`map`] made, from `ptr` on. They

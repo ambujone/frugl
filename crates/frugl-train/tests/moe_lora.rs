@@ -19,7 +19,6 @@ use crate::tools;
 use crate::tools::largest;
 use frugl_interp::Env;
 use frugl_ir::Leaf;
-#[cfg(unix)]
 use frugl_plan::FitError;
 use frugl_sched::Target;
 use frugl_train::{
@@ -219,7 +218,6 @@ fn qwen2_expert_gradients_match_central_differences() {
 /// A step in less memory than its smallest plan reads the frozen weights from the
 /// disk, an expert layer at a time, and gives the bits of the interpreter and of
 /// the step with all of them in memory.
-#[cfg(unix)]
 #[test]
 fn a_step_on_the_cpu_reads_its_weights_from_the_disk() {
     let dir = data("disk");
