@@ -41,7 +41,7 @@ use crate::sample::{
     Each, NOT_NUMBERS, Next, SamplePlan, Weights, host_steps, plan_extra, plan_models, stored,
 };
 use crate::save::{all_finite, trained};
-use crate::weights::{self, Kept, OnDisk};
+use crate::weights::{self, Kept, OnDisk, Written};
 use crate::{
     Batch, Beside, Draw, Engine, Feed, Feeds, Inputs, Kv, LOGITS, Logits, OnRows, Predict, Rng,
     RowLogits, Run, RunOptions, Sampled, Sampling, Saves, TokenSampling, Trainer, replies,
@@ -62,7 +62,7 @@ use frugl_sched::{
     Target,
 };
 use std::borrow::Cow;
-use std::cell::{Cell, OnceCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::convert::Infallible;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::marker::PhantomData;
@@ -1989,11 +1989,7 @@ impl Trainer {
         // and state, so it draws none. Each goes into the arena as soon as
         // it is made, so the run holds at most one more tensor than the
         // arena and the values it starts from.
-        let on_disk = |s: &Start| {
-            let end = c.arena_bytes.next_multiple_of(PAGE);
-            let bytes = end - c.disk_at.unwrap_or(end);
-            OnDisk::of(&s.params, c.disk_layout, bytes as u64, &c.step)
-        };
+        let on_disk = |s: &Start| OnDisk::of(&s.params, c.disk_layout, &c.step);
         let mut stored = start.as_ref().map(on_disk).transpose()?.flatten();
         let mut engine = self.native(c, o.seed, stored.as_ref())?;
         let scale = start.as_ref().and_then(|s| s.scale);
@@ -2014,10 +2010,10 @@ impl Trainer {
                     .ok_or_else(|| format!("the program has no param `{name}`"))?;
                 let mut f = engine.fill(i, ty.elems())?;
                 f.put_part(range, read)?;
-                match last {
-                    true => f.finish(),
-                    false => Ok(()),
+                if last {
+                    f.finish()?;
                 }
+                Ok(engine.arena.wrote.take())
             })?;
             for (i, (p, ty, init)) in persistents(&self.step).enumerate() {
                 // A param from a bf16 file goes into a bf16 param as it is,
@@ -6380,7 +6376,13 @@ impl Leaves {
     /// Moves `part` of the tensor, which nobody uses in the arena after this.
     fn take(&self, part: Range<usize>) -> Result<(), String> {
         let Some((take, i)) = self.to_gpu else {
-            return self.arena.write_out(self.at + part.start, part.len());
+            let at = self.at + part.start;
+            // SAFETY: the arena has these bytes and nothing writes them now.
+            let bytes = unsafe { std::slice::from_raw_parts(self.arena.ptr.add(at), part.len()) };
+            let from = self.arena.disk_at.expect("a file holds them");
+            let wrote = Written::new((at - from) as u64, bytes);
+            self.arena.wrote.borrow_mut().push(wrote);
+            return self.arena.write_out(at, part.len());
         };
         // SAFETY: the function is one of a model in this arena, and the part
         // lies in its tensor `i`.
@@ -6658,6 +6660,8 @@ struct Arena {
     /// This file. Windows deletes one from [`sys::open_unnamed`] when it closes,
     /// which is after the arena is unmapped.
     file: Cell<Option<std::fs::File>>,
+    /// What went to it since somebody took this.
+    wrote: RefCell<Vec<Written>>,
 }
 
 /// What [`Arena::lay_on_disk`] says that it holds.
@@ -6794,6 +6798,7 @@ impl Arena {
             read: Cell::new(false),
             disk_at: None,
             file: Cell::new(None),
+            wrote: RefCell::default(),
         })
     }
 
