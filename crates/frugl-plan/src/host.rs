@@ -89,6 +89,10 @@ const FEW: usize = 1 << 15;
 /// `FRUGL_CUDA_STAGES` in the host.
 pub const STAGES: usize = 8;
 
+/// The bytes of memory through which a page reads its weights, `stages` in
+/// `disk_gpu.js` of the CLI.
+pub(crate) const PAGE_STAGES: u64 = 3 * (64 << 20);
+
 /// Operations a second of the matmuls. A Tesla T4 runs a whole LoRA step at
 /// about this rate.
 pub(crate) const GPU: f64 = 8e12;

@@ -743,7 +743,7 @@ no-rewrite
   code: crates/frugl-plan/src/fit.rs fit_for fit_like fmt fmt_flops graph groups host_memory int8_bytes is_empty
   code: crates/frugl-plan/src/fit.rs know known least leave line make near new of on_gpu persistent_bytes
   code: crates/frugl-plan/src/fit.rs pick plan plan_text prepare prepare_by prepare_waiting reach
-  code: crates/frugl-plan/src/fit.rs read_in_place report search seconds slower smallest spare started_early step stores threads
+  code: crates/frugl-plan/src/fit.rs read_from_disk read_in_place report search seconds slower smallest spare started_early step stores threads
   code: crates/frugl-plan/src/fit.rs tier total total_bytes type_name update_bytes waiting warm
   code: crates/frugl-plan/src/fit.rs with_all_on_disk with_few_on_host with_host within_host work
   code: crates/frugl-plan/src/inplace.rs contiguous fmt
