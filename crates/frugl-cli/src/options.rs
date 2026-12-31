@@ -2,7 +2,7 @@
 
 use crate::hub::{self, Need};
 use crate::program::{program_dir, step_weights};
-use crate::{file_error, interrupt, kinds, pictures, shell_arg};
+use crate::{file_error, from_disk, interrupt, kinds, pictures, shell_arg};
 use frugl_codegen_c::{CC, GemmLib};
 use frugl_front::Module;
 use frugl_train::Device;
@@ -254,6 +254,11 @@ impl<'a> Common<'a> {
             }
             false => frugl_train::Trainer::for_model(m, dir, self.data)?,
         };
+        if let (false, Device::Cpu, Some(load)) = (train, self.device(), self.load)
+            && self.backend != Some(Backend::Interp)
+        {
+            t.sampling_memory = from_disk::memory(&t, self.sampling_weights(m), load)?;
+        }
         if let Some(p) = self.tokenizer {
             let tk = frugl_train::Tokenizer::read(p)?;
             if let Some(kind) = tk.unknown_post_processor()
@@ -427,14 +432,16 @@ impl<'a> Common<'a> {
     }
 
     /// As [`Common::build`], but only the models that sample, on their
-    /// own.
+    /// own, with `params`.
     pub fn build_sampler(
         &self,
         t: &frugl_train::Trainer,
         weights: frugl_train::Weights,
+        params: &frugl_train::Params,
     ) -> Result<frugl_train::Sampler, String> {
         let opts = self.c_options();
         let sampler = t.build_sampler(&opts, self.device(), weights, || self.compiling(&opts))?;
+        from_disk::say(t, &sampler, params, 1);
         self.say_no_blas(sampler.device, &sampler.gemm);
         Ok(sampler)
     }

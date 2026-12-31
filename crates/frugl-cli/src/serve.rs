@@ -2725,7 +2725,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     o.tokenizer = Some(tokenizer);
     let mut t = o.trainer(&m.program, &m.src, &m.module, false)?;
     t.set_kv(&m.module, fits.chunk, o.device().kv_cache())?;
-    t.experts = fits.experts;
+    (t.experts, t.sampling_memory) = (fits.experts, None);
     let tk = t.tokenizer().unwrap();
     let template = frugl_train::Template::find(tokenizer, tk)?;
     let stops = template.stops(tk)?;
@@ -2811,6 +2811,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         let sampler =
             t.build_serving_sampler(&opts, device, weights, fits.rows, || o.compiling(&opts))?;
         o.say_no_blas(sampler.device, &sampler.gemm);
+        crate::from_disk::say(&t, &sampler, &params, 1);
         t.with_rows(&sampler, params, o.seed, run)
     } else {
         t.with_env(&interp_env(&o, &t, params, weights)?, |logits, cache| {
@@ -3004,7 +3005,7 @@ pub fn fit_serving(
         Ok(p.chat_bytes() + beside(&p))
     };
     // The same with as few experts on the GPU as the model runs with, if
-    // the others can wait in the computer's memory.
+    // the others can wait in the computer's memory, or for the CPU on the disk.
     let least = |w, t: usize, chunk: usize| {
         let p = plan(&find(t)?, w, chunk)?;
         let few = p.with_experts(0)?;
@@ -3041,20 +3042,26 @@ pub fn fit_serving(
         fitted = fit::pick(&contexts, limit, |t, chunk| bytes(weights, t, chunk))?;
     }
     let whole = fitted.is_some();
-    // On other devices no expert waits, so nothing more fits.
-    if !whole && device == Device::Cuda {
-        fitted = fit::pick_for_experts(&contexts, limit, |t, chunk| least(weights, t, chunk))?;
+    if !whole && matches!(device, Device::Cuda | Device::Cpu) {
+        let least = |t, chunk| least(weights, t, chunk);
+        fitted = match device {
+            // A long chunk would take the memory of the experts.
+            Device::Cpu => fit::pick(&contexts, limit, least)?,
+            _ => fit::pick_for_experts(&contexts, limit, least)?,
+        };
     }
     let (t, chunk) = fitted.unwrap_or((contexts[contexts.len() - 1], fit::SHORTEST));
     let m = find(t)?;
     let mut p = plan(&m, weights, chunk)?;
-    if !whole && let Some(few) = p.with_experts(limit.map_or(0, |b| b.saturating_sub(seeing(t))))? {
+    let more = p.chat_bytes() - p.total_bytes() + beside(&p);
+    if !whole && let Some(few) = p.with_experts(limit.map_or(0, |b| b.saturating_sub(more)))? {
         p = few;
     }
     let total = p.chat_bytes() + beside(&p);
     let Some(b) = limit.filter(|_| fitted.is_none()) else {
         let experts = p.slots();
         if experts > 0
+            && device == Device::Cuda
             && let Some(e) = memory_bytes().and_then(|m| too_many_experts(p.waiting_bytes(), m))
         {
             return Err(e);
@@ -3117,8 +3124,7 @@ pub fn fit_serving(
             notes = format!("context: {t} tokens, {why}. --context T sets it\n{notes}");
         }
         if experts > 0 && calls.is_some_and(|n| n > 1) {
-            notes += "\n--rows has no effect: with experts in the computer's memory one call \
-                      runs at a time";
+            notes += "\n--rows has no effect: one call runs at a time, as the experts do not fit";
         }
         let fits = Fits {
             chunk,

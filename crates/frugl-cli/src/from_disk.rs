@@ -2,7 +2,9 @@
 //! the disk: how long a step takes and whether the disk has the room. It says
 //! so before a file of the model downloads.
 
+use crate::{interrupt, serve};
 use frugl_plan::Fit;
+use frugl_train::{OnTheDisk, Params, Sampler, Trainer, Weights};
 use std::hint::black_box;
 use std::io::Write;
 use std::path::Path;
@@ -22,6 +24,73 @@ pub fn step_time(fit: &Fit, dir: &Path) -> Option<Duration> {
     Some(Duration::from_secs_f64(
         reads + fit.flops as f64 / (OF_LOOP * loop_speed()),
     ))
+}
+
+/// The memory that the models of `t` may take that write text with the params
+/// of the file `load` stored as `weights`, if they do not fit in 3/4 of this
+/// computer's and can leave their experts on the disk.
+pub fn memory(t: &Trainer, weights: Weights, load: &Path) -> Result<Option<u64>, String> {
+    let Some(all) = serve::memory_bytes() else {
+        return Ok(None);
+    };
+    let [_, room] = rooms(all);
+    let params = t.step.params.iter().map(|p| 4 * p.ty.elems() as u64);
+    if params.sum::<u64>() <= room {
+        return Ok(None);
+    }
+    let plan = t.sampling_plan(weights)?;
+    let Some(few) = plan.with_experts(0)?.filter(|_| plan.chat_bytes() > room) else {
+        return Ok(None);
+    };
+    // A model that frugl has to round first runs in memory if it can.
+    let there = plan.chat_bytes() > all || t.open_from(load)?.hold_experts(&few);
+    Ok(there.then_some(room))
+}
+
+/// Says that the experts of `sampler`, a model of `t` that writes `rows` texts
+/// at once with `params`, stay on the disk and how fast it writes.
+pub fn say(t: &Trainer, sampler: &Sampler, params: &Params, rows: usize) {
+    let Some(e) = sampler.on_the_disk() else {
+        return;
+    };
+    let speed = t.kv.as_ref().ok().zip(params.disk_speed());
+    let speed = speed.map_or(String::new(), |(kv, disk)| {
+        let reads = missed(&e, rows) * e.bytes as f64 / disk;
+        let flops = rows as f64 * frugl_plan::flops(&kv.step) as f64;
+        // A token reads its weights from memory for one product, where the loop
+        // has its own at hand. Qwen3.5-35B-A3B ran a sixth of the operations of
+        // the loop in a chat and a quarter in 16 rows, on a Xeon of 4 cores.
+        let of_loop = if rows == 1 { 0.15 } else { 0.25 };
+        let time = reads + flops / (of_loop * loop_speed());
+        format!(
+            ". It writes about {} tokens a second",
+            about(rows as f64 / time)
+        )
+    });
+    interrupt::tell(&format!(
+        "the model does not fit in the memory that frugl takes, so its experts stay on the disk and \
+         {} of {} at a time in memory{speed}",
+        e.held, e.of
+    ));
+}
+
+/// About how many of the experts that a step of `rows` rows picks are not in
+/// memory. The share of the picks of Qwen3.5-35B-A3B that was not there in a
+/// chat fell from 61% to 45%, 25%, 16% and 8% as the memory held 5%, 10%, 21%,
+/// 40% and 59% of the experts. Rows picked more of the same ones: 16 of them
+/// 1,900 a step and not 5,120.
+fn missed(e: &OnTheDisk, rows: usize) -> f64 {
+    let rows = rows as f64;
+    let held = e.held as f64 / e.of as f64 * rows.powf(-0.3);
+    e.picks as f64 * rows.powf(-0.4) * (1.0 - held) / (1.0 + 9.0 * held)
+}
+
+/// `n` tokens a second, for a person.
+fn about(n: f64) -> String {
+    match n {
+        n if n < 1.0 => format!("{n:.1}"),
+        n => format!("{n:.0}"),
+    }
 }
 
 /// The floating-point operations of a step that run in the time of one of

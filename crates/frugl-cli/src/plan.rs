@@ -84,6 +84,10 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         kinds::check_lines(&m, program_dir(path), None, None)?;
         let weights = weights.unwrap_or_else(|| frugl_train::Weights::of(&m));
         let p = frugl_train::plan_sampling(&m, frugl_sched::Target::Cpu, weights)
+            .and_then(|p| match budget.filter(|&b| p.total_bytes() > b) {
+                Some(b) => Ok(p.with_experts(b)?.unwrap_or(p)),
+                None => Ok(p),
+            })
             .map_err(|e| format!("{path}: {e}"))?;
         let text = p.text(budget).map_err(|e| format!("{path}: {e}"))?;
         print!("{path}: {text}");

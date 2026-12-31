@@ -71,6 +71,10 @@ pub fn chat(path: &str, args: &[String]) -> Result<(), String> {
                          download"
                     );
                 }
+                Ok((_, fits)) if fits.experts > 0 && o.device() == Device::Cpu => eprintln!(
+                    "note: the model does not fit in the memory that frugl takes, so its experts \
+                     will stay on the disk. Ctrl-C stops the download"
+                ),
                 Ok((_, fits)) if fits.experts > 0 => eprintln!(
                     "note: the model is larger than the memory of the GPU. `frugl serve` runs it \
                      there and keeps experts in the computer's memory. Ctrl-C stops the download"
