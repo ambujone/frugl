@@ -7,7 +7,7 @@ use crate::train::missing_line;
 use crate::{file_error, from_disk};
 use frugl_front::Module;
 use frugl_interp::Env;
-use frugl_train::{Message, Role};
+use frugl_train::{Message, Replies, Role};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -201,19 +201,19 @@ pub fn with_logits<R>(
     }
 }
 
-/// Runs `f` with a sampler of `rows` rows and `params` for prompts of up to
-/// `longest` tokens, or with `--backend interp`, with the params in the
-/// interpreter.
+/// Runs `f` with a sampler of `rows` and `params` for prompts of up to `longest`
+/// tokens, or with `--backend interp`, with the params in the interpreter.
 fn with_rows<R>(
     o: &Common,
     t: &frugl_train::Trainer,
     params: frugl_train::Params,
     weights: frugl_train::Weights,
-    rows: usize,
+    rows: impl Into<Replies>,
     longest: usize,
     f: impl FnOnce(Rows) -> Result<R, String>,
 ) -> Result<R, String> {
-    if t.in_turn() && rows > 1 {
+    let rows = rows.into();
+    if t.in_turn() && rows.rows() > 1 {
         eprintln!("note: this model samples one text after another");
     }
     if o.backend != Some(Backend::Interp) {
@@ -221,7 +221,7 @@ fn with_rows<R>(
         let sampler = t.build_row_sampler(&opts, o.device(), weights, rows, longest, || {
             o.compiling(&opts)
         })?;
-        from_disk::say(t, &sampler, &params, rows);
+        from_disk::say(t, &sampler, &params, rows.rows());
         o.say_no_blas(sampler.device, &sampler.gemm);
         f(Rows::Compiled(&sampler, params))
     } else {
@@ -262,10 +262,11 @@ pub fn reply_rows(
     t: &frugl_train::Trainer,
     params: frugl_train::Params,
     weights: frugl_train::Weights,
-    rows: usize,
+    rows: impl Into<Replies>,
     all: &[frugl_train::TokenSampling],
     each: impl FnMut(Vec<frugl_train::Sampled>) -> Result<(), String>,
 ) -> Result<Duration, String> {
+    let rows = rows.into();
     let longest = all.iter().map(|s| s.prompt.len()).max().unwrap_or(1);
     with_rows(o, t, params, weights, rows, longest, |model| {
         let start = Instant::now();
@@ -273,7 +274,7 @@ pub fn reply_rows(
             Rows::Compiled(sampler, params) => {
                 t.sample_tokens_from(sampler, params, o.seed, all, each)?
             }
-            Rows::Interp(env) => t.sample_tokens(env, all, rows, each)?,
+            Rows::Interp(env) => t.sample_tokens(env, all, rows.rows(), each)?,
         }
         Ok(start.elapsed())
     })
@@ -429,7 +430,21 @@ fn sample_prompts(
         eprintln!("sampled {done} of {total} replies");
         Ok(())
     };
-    let rows = rows.unwrap_or(all.len().min(SAMPLE_ROWS));
+    let rows = rows.unwrap_or_else(|| {
+        let most = all.len().min(SAMPLE_ROWS);
+        // Whole prompts, so that all replies to each run together.
+        most - if file.samples <= most {
+            most % file.samples
+        } else {
+            0
+        }
+    });
+    // As many replies in a row of rows go to one prompt, which is then read once.
+    let same = common_divisor(rows, file.samples);
+    let rows = Replies {
+        prompts: rows / same,
+        each: same,
+    };
     reply_rows(o, t, params, weights, rows, &all, each)?;
     if cut > 0 {
         eprintln!(
@@ -438,6 +453,14 @@ fn sample_prompts(
         );
     }
     Ok(())
+}
+
+/// The largest number that divides both `a` and `b`.
+fn common_divisor(a: usize, b: usize) -> usize {
+    match b {
+        0 => a,
+        _ => common_divisor(b, a % b),
+    }
 }
 
 /// The JSON line of reply `k` to prompt `p`, which drew `reply` for `s`:
