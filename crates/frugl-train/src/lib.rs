@@ -24,6 +24,7 @@ extern crate self as frugl_train;
 mod adapter;
 mod agent;
 mod answers;
+mod base64;
 mod blocks;
 mod broke;
 mod chat;
@@ -81,6 +82,7 @@ mod weights;
 pub use adapter::{Adapter, adapter_base, is_adapter};
 pub use agent::{AgentCalls, AgentEnd, AgentProcess, AgentRow, AgentRun, Agents};
 pub use answers::{Answers, SEPARATORS};
+pub use base64::base64;
 pub use chat::{
     ALL_CONTEXT, Chats, Conversation, Dialog, End, Lead, Message, PREFERENCE, Prompt, Reply, Role,
     Template, Told, ToolCall, Usual, Utf8, last_learned, message_of, other_format, parse_chats,
