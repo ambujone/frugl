@@ -12,7 +12,8 @@ You need no graphics card to print a plan with `frugl plan`. Waiting changes no 
 
 ## Teach a 30B model on one free GPU
 
-**Teach NVIDIA's Nemotron-Labs-Cascade-3-30B-A3B to call tools in 29 minutes of training on one 16 GB GPU.** You get an
+**Teach NVIDIA's Nemotron-Labs-Cascade-3-30B-A3B to call tools in 29 minutes of training on one 16 GB GPU.** The model is
+63 GB and in 4 bits it is still 18 GB. The part that does not fit waits in the computer's memory. You get an
 adapter of 27 MB and a score on tools that the model never saw. Open a [Kaggle](https://www.kaggle.com/code) notebook, turn on
 the internet, pick the accelerator GPU T4 x2 and run this in a cell:
 
