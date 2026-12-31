@@ -6,7 +6,7 @@ name: pages
 on:
   push:
     branches: [main]
-    paths: &pages ["docs/**", "spaces/**", "assets/**", "notebooks/**", "**.md", "changelog/**", "scripts/changelog.py", "crates/frugl-kit/**", "crates/frugl-rewrites/**", "crates/frugl-web/**", "scripts/answer-pages.py", ".github/workflows/pages.yml"]
+    paths: &pages ["docs/**", "spaces/**", "assets/**", "notebooks/**", "**.md", "changelog/**", "scripts/changelog.py", "crates/frugl-kit/**", "crates/frugl-rewrites/**", "crates/frugl-web/**", "scripts/answer-pages.py", "scripts/newest-release.py", ".github/workflows/pages.yml"]
   pull_request:
     paths: *pages
 
@@ -30,4 +30,6 @@ jobs:
       - name: Check that the changelog of the next release goes together
         run: python3 scripts/changelog.py > /dev/null
       - run: python3 scripts/answer-pages.py --check
+      - name: Check that a page says so if a command needs newer code than the newest release
+        run: python3 scripts/newest-release.py
       - run: cargo test -p frugl-cli --test pages
