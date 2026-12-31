@@ -29,8 +29,9 @@ const STATUS: [&str; 4] = ["status", "decision", "verdict", "review"];
 /// The word for a good answer in a column of [`STATUS`].
 const STATUS_GOOD: &str = "approved";
 
-/// Yes and no in a column of [`DECISIONS`].
-const PLAIN: [(&str, bool); 10] = [
+/// Yes and no in a column of [`DECISIONS`], also as Excel writes them in other
+/// languages.
+const PLAIN: [(&str, bool); 33] = [
     ("yes", true),
     ("y", true),
     ("true", true),
@@ -41,6 +42,29 @@ const PLAIN: [(&str, bool); 10] = [
     ("false", false),
     ("0", false),
     ("0.0", false),
+    ("ja", true),
+    ("nein", false),
+    ("nee", false),
+    ("nej", false),
+    ("wahr", true),
+    ("falsch", false),
+    ("oui", true),
+    ("non", false),
+    ("vrai", true),
+    ("faux", false),
+    ("s\u{ed}", true),
+    ("s\u{ec}", true),
+    ("si", true),
+    ("verdadero", true),
+    ("falso", false),
+    ("vero", true),
+    ("sim", true),
+    ("n\u{e3}o", false),
+    ("verdadeiro", true),
+    ("tak", true),
+    ("nie", false),
+    ("\u{662f}", true),
+    ("\u{5426}", false),
 ];
 
 /// Words for an answer that nobody decided on yet.
@@ -163,9 +187,8 @@ pub fn decisions<T>(
     text: impl Fn(&T) -> String,
 ) -> Decided {
     let word = |list: &[(&str, bool)], cell: &str| {
-        (list.iter())
-            .find(|w| w.0.eq_ignore_ascii_case(cell))
-            .map(|w| w.1)
+        let cell = cell.to_lowercase();
+        list.iter().find(|w| w.0 == cell).map(|w| w.1)
     };
     let column = |column: usize| {
         let (name, named) = meant(&names[column]);
@@ -211,7 +234,15 @@ pub fn decisions<T>(
             let columns = vec![column];
             return Decided::By { columns, good, yes };
         }
-        match known > 0 && known * 2 >= filled && (no > 0 || named.is_some()) {
+        // Such a name alone leaves a doubt. A column of worse answers has no
+        // empty cell.
+        let unclear = match named {
+            Some(true) => filled > 0,
+            Some(false) => filled > 0 && !empty.is_empty(),
+            None => false,
+        };
+        let words = known > 0 && known * 2 >= filled && (no > 0 || named.is_some());
+        match words || unclear {
             true => Decided::Maybe { column, odd },
             false => Decided::No,
         }
@@ -284,6 +315,10 @@ mod tests {
             ("is_accepted", ["true", "false", "false"]),
             ("Accepted?", ["Y", "N", "in review"]),
             ("Accepted (Y/N)", ["Y", "N", "N"]),
+            ("accepted", ["Oui", "Non", "non"]),
+            ("approved", ["JA", "nein", ""]),
+            ("accepted", ["S\u{cd}", "no", "NO"]),
+            ("rejected", ["FALSO", "VERDADERO", "sim"]),
             ("Approval", ["yes", "no", ""]),
             ("status", ["Approved", "Not approved", ""]),
             // A mark for each good one, and nothing in the others.
@@ -302,7 +337,11 @@ mod tests {
         for (name, cells, doubt) in [
             ("urgent", ["yes", "no", "no"], false),
             ("payment", ["declined", "paid", "paid"], false),
-            ("approved", ["Bo", "Al", "Bo"], false),
+            ("approved", ["Bo", "Al", "Bo"], true),
+            ("accepted", ["good", "bad", "bad"], true),
+            ("accepted", ["2026-05-01", "", ""], true),
+            ("rejected", ["", "wrong tone", "rude"], true),
+            ("accepted", ["", "", ""], false),
             ("accepted_by", ["1", "0", "0"], false),
             ("status", ["approved", "closed", "closed"], false),
             ("rejected", ["worse 1", "worse 2", "No"], false),
