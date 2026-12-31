@@ -327,7 +327,7 @@ impl Fit {
         for bytes in (self.lowered.iter_mut().map(|l| &mut l.f32_bytes))
             .chain(self.quantized.iter_mut().map(|q| &mut q.f32_bytes))
         {
-            *bytes -= saved;
+            *bytes = bytes.saturating_sub(saved);
         }
         self.hosted = Some(Hosted::of(&self.program));
         self
@@ -511,7 +511,7 @@ impl Fit {
                 l.dtype,
                 l.values,
                 groups(&l.groups),
-                fmt_bytes(l.f32_bytes - self.total_bytes()),
+                fmt_bytes(l.f32_bytes.saturating_sub(self.total_bytes())),
                 fmt_flops(l.flops),
                 pct(l.flops)
             ));
@@ -522,7 +522,7 @@ impl Fit {
                  {} less than in f32, {} more per step to read and store it (+{:.2}%)",
                 q.states.len(),
                 BLOCK,
-                fmt_bytes(q.f32_bytes - self.total_bytes()),
+                fmt_bytes(q.f32_bytes.saturating_sub(self.total_bytes())),
                 fmt_flops(q.flops),
                 pct(q.flops)
             ));
@@ -1869,14 +1869,23 @@ impl<'a> Planner<'a> {
         fit
     }
 
-    /// The planned bytes of plan `k` stored as `s`, if it was made.
+    /// The planned bytes of plan `k` stored as `s`, if it was made. The most
+    /// there are if it keeps more values in host memory than it may.
     fn total(&self, k: usize, s: Store) -> Option<u64> {
+        let [gpu, values] = self.places(k, s)?;
+        Some(if values > self.most_values {
+            u64::MAX
+        } else {
+            gpu
+        })
+    }
+
+    /// The planned bytes of plan `k` stored as `s` on the GPU and those of its
+    /// values in host memory, if it was made.
+    fn places(&self, k: usize, s: Store) -> Option<[u64; 2]> {
         let [persistent, transient, outside, values] = *self.bytes.get(&(k, s))?;
-        if values > self.most_values {
-            return Some(u64::MAX);
-        }
         let work = persistent.saturating_add(transient.max(self.others));
-        Some(work.saturating_add(outside.max(self.room)))
+        Some([work.saturating_add(outside.max(self.room)), values])
     }
 
     /// The planned bytes of plan `k` stored as `s`.
@@ -1986,17 +1995,22 @@ impl<'a> Planner<'a> {
     /// activations or its optimizer state in f32 instead, and the planned
     /// bytes without a budget.
     fn finish(&mut self, fit: &mut Fit, k: usize, s: Store) -> Result<(), FitError> {
+        let own = fit.hosted.as_ref().map_or(0, |h| h.values);
+        // What lower precision saves in host memory counts too.
+        let mut bytes = |k, s| -> Result<u64, FitError> {
+            self.bytes(k, s)?;
+            let [gpu, values] = self.places(k, s).expect("the plan is known");
+            Ok((gpu.saturating_add(values)).saturating_sub(own))
+        };
         if let Some(l) = &mut fit.lowered {
-            l.f32_bytes = self.bytes(
-                k,
-                Store {
-                    activations: None,
-                    ..s
-                },
-            )?;
+            let f32 = Store {
+                activations: None,
+                ..s
+            };
+            l.f32_bytes = bytes(k, f32)?;
         }
         if let Some(q) = &mut fit.quantized {
-            q.f32_bytes = self.bytes(k, Store { int8: false, ..s })?;
+            q.f32_bytes = bytes(k, Store { int8: false, ..s })?;
         }
         fit.base_bytes = self.bytes(0, F32)?;
         Ok(())
