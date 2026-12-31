@@ -1,8 +1,8 @@
 # Check that a model was trained on the data they say
 
-**You train a few steps of somebody else's training again and compare every bit.** 20 of 40 small
-trainings were changed in secret. With every part repeated frugl named the changed part in all 20 and
-accused none of the 20 honest ones. Record a training and check it in the folder that
+**Check on your own computer that a small AI was trained on the data they say.** Each part you repeat
+matches to the last bit or is named. 20 of 40 small trainings were changed in secret. With every part
+repeated frugl named the changed part in all 20 and accused none of the 20 honest ones. Record a training and check it in the folder that
 [holds `examples`](install.md#get-the-examples):
 
 ```
@@ -26,8 +26,9 @@ Your seed and your part will differ. The auditor needs no graphics card and may 
 ## If you train
 
 `--record 20` cuts the run into 20 parts. The folder `job.record` gets the state of the training after
-each part, here 1.17 GB, and `record.txt`, a text of one page. It has the SHA-256 of the program, the
-data, the start weights, the tokenizer and every state.
+each part, here 1.17 GB in all, and `record.txt`, a text of one page. It has the SHA-256 of the program, the
+data, the start weights, the tokenizer and every state. frugl says what the states take of the disk before
+the training starts.
 
 1. Publish the fingerprint of the record. Then it is fixed.
 2. Give away the folder of the program. The states can wait: an audit says which file it needs and
@@ -42,10 +43,17 @@ data, the start weights, the tokenizer and every state.
 4. If you got the model on its own, add `--load learned.safetensors` with the name of its file. The audit
    fails if one byte of it is not what this training saved.
 
-On a processor with `--portable-gemm` a step gives the same bits on every computer. So there is no
-tolerance in which a change can hide. If something differs `frugl audit` names it and ends with 1.
+On a processor with `--portable-gemm` a step gives the same bits on Linux, Windows and a Mac. So there is
+no tolerance in which a change can hide. If something differs `frugl audit` names it and ends with 1.
+
+You can audit a folder from somebody you do not know. frugl runs no command that its files name and reads
+no data or model that its program names outside the folder.
 
 ## How many parts to repeat
+
+**One part tells you about that part alone.** One changed part of 20 is enough to swap the whole model for
+another one, and an audit of one part misses it 19 times out of 20. Use `--parts all` to be sure. It takes as
+long as the training.
 
 The chance to find a change is `1 - C(n - b, k) / C(n, k)` for `n` parts of which `b` were changed and `k`
 are repeated. `C(n, k)` counts the ways to pick `k` of `n`.
@@ -77,7 +85,8 @@ right and the honest one 275.
 ## What a passed audit tells you
 
 - **The parts that you repeated are as declared.** The table has the chance for all others.
-- **The model comes from this record**, down to the last bit.
+- **The model is the one at the end of this record**, down to the last bit.
+- **With `--parts all` the whole training is as declared**, from the start weights to that model.
 - **Not if the data is good.** A bad row that is declared stays a bad row.
 - **Not where the start weights come from.** The record names their file and not what somebody taught them
   before.

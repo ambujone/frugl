@@ -24,16 +24,20 @@
 //! state before it and compares the SHA-256 of what comes out. This works since
 //! a step on a processor with the portable GEMM gives the same bits on every
 //! computer.
+//!
+//! A stranger may have written the program, the record and the states. So an
+//! audit runs no command that they name, reads only plain files that they name
+//! inside the folder of the program and saves only to a temporary folder.
 
 use crate::hub::megabytes;
 use crate::options::{Backend, Common};
 use crate::program::program_dir;
 use crate::sha256::{self, Sha256};
-use crate::{file_error, interrupt, shell_arg};
+use crate::{dir_of, file_error, shell_arg};
 use frugl_front::Module;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 const FORMAT: &str = "frugl record 1";
@@ -67,6 +71,42 @@ const FREE: [&str; 17] = [
 /// The folder of the record of the program `path`.
 fn folder(path: &str) -> PathBuf {
     Path::new(path).with_extension("record")
+}
+
+/// The most bytes of a record that an audit reads.
+const LONGEST: u64 = 64 << 20;
+
+/// The bytes of the file at `path`, which is no pipe and no device. Those have
+/// no end.
+fn plain(path: &Path) -> Result<u64, String> {
+    let about = path.metadata().map_err(|e| file_error(path, &e))?;
+    match about.is_file() {
+        true => Ok(about.len()),
+        false => Err(format!("{}: it is not a plain file", path.display())),
+    }
+}
+
+/// The file `name` of the program in the folder `dir`, which is a plain file
+/// in that folder.
+fn inside(dir: &Path, name: &str) -> Result<PathBuf, String> {
+    let down = |c: Component| matches!(c, Component::Normal(_) | Component::CurDir);
+    if name.chars().any(char::is_control) || !Path::new(name).components().all(down) {
+        return Err(format!(
+            "{name:?} is not in the folder of the program, which is what the next person gets. \
+             Copy the file there and write its new name in the program"
+        ));
+    }
+    let at = dir.join(name);
+    plain(&at)?;
+    Ok(at)
+}
+
+/// The name of `file` in the folder of the file `name`.
+fn beside(name: &str, file: &str) -> String {
+    match name.rfind(std::path::is_separator) {
+        Some(k) => format!("{}{file}", &name[..=k]),
+        None => file.to_string(),
+    }
 }
 
 fn state(dir: &Path, step: u64) -> PathBuf {
@@ -119,23 +159,32 @@ fn files(path: &str, m: &Module, tokenizer: Option<&str>) -> Result<Vec<String>,
         names.push(model.clone());
         // An index names the files with the weights.
         if model.ends_with(".json") {
-            let at = dir.join(model);
+            let at = inside(dir, model)?;
             let index = std::fs::read(&at).map_err(|e| file_error(&at, &e))?;
-            let beside = Path::new(model).parent().unwrap_or(Path::new(""));
-            let shards = frugl_train::safetensors::index_files(&index)?;
-            names.extend(
-                (shards.iter()).map(|shard| beside.join(shard).to_string_lossy().into_owned()),
-            );
+            for shard in frugl_train::safetensors::index_files(&index)? {
+                let shard = beside(model, &shard);
+                // The first part of a GGUF model says how to read the others
+                // and may hold no weights, so the index need not name it.
+                if shard.ends_with(".gguf") {
+                    let parts = frugl_train::gguf_files(&inside(dir, &shard)?)?;
+                    let parts = parts.iter().filter_map(|p| p.file_name());
+                    names.extend(parts.map(|p| beside(model, &p.to_string_lossy())));
+                }
+                names.push(shard);
+            }
         }
     }
     if let Some(tokenizer) = tokenizer {
         names.push(tokenizer.to_string());
-        // The chat template is in one of these.
-        let beside = Path::new(tokenizer).parent().unwrap_or(Path::new(""));
-        for name in ["chat_template.jinja", "tokenizer_config.json"] {
-            let name = beside.join(name);
-            if dir.join(&name).is_file() {
-                names.push(name.to_string_lossy().into_owned());
+        // The run reads each of these that is there.
+        for name in [
+            "chat_template.jinja",
+            "tokenizer_config.json",
+            "generation_config.json",
+        ] {
+            let name = beside(tokenizer, name);
+            if dir.join(&name).symlink_metadata().is_ok() {
+                names.push(name);
             }
         }
     }
@@ -148,7 +197,7 @@ fn files(path: &str, m: &Module, tokenizer: Option<&str>) -> Result<Vec<String>,
 fn file_lines(dir: &Path, files: &[String]) -> Result<Vec<String>, String> {
     (files.iter())
         .map(|name| {
-            let at = dir.join(name);
+            let at = inside(dir, name)?;
             let sum = sha256::file(&at).map_err(|e| file_error(&at, &e))?;
             Ok(format!("file {sum} {name}"))
         })
@@ -208,7 +257,7 @@ impl Recorder {
             None => None,
             Some(t) => {
                 let full = |p: &Path| p.canonicalize().map_err(|e| file_error(p, &e));
-                let (t, home) = (full(t)?, full(home)?);
+                let (t, home) = (full(t)?, full(dir_of(Path::new(path)))?);
                 let inside = t.strip_prefix(&home).map_err(|_| {
                     format!(
                         "--record: {} is not in the folder of the program, which is what the \
@@ -216,7 +265,9 @@ impl Recorder {
                         t.display()
                     )
                 })?;
-                Some(inside.to_string_lossy().into_owned())
+                // With the separator that every system reads.
+                let parts = inside.iter().map(|p| p.to_string_lossy());
+                Some(parts.collect::<Vec<_>>().join("/"))
             }
         };
         let names = files(path, m, tokenizer.as_deref())?;
@@ -243,9 +294,23 @@ impl Recorder {
         })
     }
 
-    /// Makes the folder. This comes last before the run, so that a run that
-    /// does not start leaves none.
-    pub fn begin(&self) -> Result<(), String> {
+    /// Says what the states take of the disk, each `size` bytes, and makes the
+    /// folder. This comes last before the run, so that a run that does not start
+    /// leaves none.
+    pub fn begin(&self, size: u64) -> Result<(), String> {
+        let parts = self.steps.div_ceil(self.every);
+        let needs = size.saturating_mul(parts);
+        let dir = self.dir.display();
+        let free = frugl_train::free_bytes(dir_of(&self.dir));
+        if let Some(free) = free.filter(|free| *free < needs) {
+            return Err(format!(
+                "a record of {parts} parts needs {} of the disk and {dir} has {} free. Make room or \
+                 give --record fewer parts",
+                megabytes(needs),
+                megabytes(free)
+            ));
+        }
+        println!("the record takes {} of the disk in {dir}", megabytes(needs));
         std::fs::create_dir(&self.dir).map_err(|e| file_error(&self.dir, &e))
     }
 
@@ -259,18 +324,7 @@ impl Recorder {
         let sum = saved.and_then(|()| {
             let sum = sha256::file(&path).map_err(|e| file_error(&path, &e))?;
             let size = path.metadata().map_err(|e| file_error(&path, &e))?.len();
-            if self.bytes.replace(self.bytes.get() + size) == 0 {
-                let needs = size * (self.steps.div_ceil(self.every) - 1);
-                if let Some(free) = frugl_train::free_bytes(&self.dir).filter(|f| *f < needs) {
-                    interrupt::tell(&format!(
-                        "warning: the record needs {} more of the disk and {} has {} free. Make \
-                         room or the run ends without a record",
-                        megabytes(needs),
-                        self.dir.display(),
-                        megabytes(free)
-                    ));
-                }
-            }
+            self.bytes.set(self.bytes.get() + size);
             Ok(sum)
         });
         match sum {
@@ -356,13 +410,22 @@ impl Record {
     }
 
     fn parse(text: &str) -> Result<Record, String> {
+        // A terminal takes some characters for commands.
+        if text.chars().any(|c| c.is_control() && c != '\n') {
+            return Err("it has characters that no record has".into());
+        }
         let mut lines = text.lines();
         if lines.next() != Some(FORMAT) {
             return Err(format!("the first line is not `{FORMAT}`"));
         }
         let version = lines.next().unwrap_or_default();
         if version != VERSION {
-            let number = version.trim_start_matches("frugl ");
+            // It goes into a command that somebody may paste.
+            let digits = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
+            let number = version.strip_prefix("frugl ");
+            let number = number
+                .filter(|n| n.split('.').all(digits))
+                .ok_or("the second line names no version of frugl")?;
             return Err(format!(
                 "the run was recorded with {version} and this is {VERSION}, which may round in \
                  another way. Get the same one, such as with `pip install frugl=={number}`"
@@ -474,13 +537,16 @@ fn check(
 ) -> Result<(), String> {
     let dir = folder(path);
     let at = dir.join("record.txt");
-    let text = std::fs::read_to_string(&at).map_err(|e| {
+    let size = plain(&at).map_err(|e| {
         format!(
-            "{}\n`frugl train {} --record 20` writes it when the run ends",
-            file_error(&at, &e),
+            "{e}\n`frugl train {} --record 20` writes it when the run ends",
             shell_arg(path)
         )
     })?;
+    if size > LONGEST {
+        return Err(format!("{}: it is too long for a record", at.display()));
+    }
+    let text = std::fs::read_to_string(&at).map_err(|e| file_error(&at, &e))?;
     let r = Record::parse(&text).map_err(|e| format!("{}: {e}", at.display()))?;
     repeatable(
         m,
@@ -510,14 +576,32 @@ fn check(
     if !r.options.is_empty() {
         println!("options of the run: {}", r.options.join(" "));
     }
+    let (trained, most) = {
+        let t = frugl_train::Trainer::with_weights(m, home, None, frugl_train::Weights::of(m))?;
+        if t.reads_pictures() {
+            return Err(
+                "the conversations have pictures, which no record names, so frugl does not repeat \
+                 this run"
+                    .into(),
+            );
+        }
+        let whole = t.checkpoint_bytes(Some(&frugl_train::Saves::All))?;
+        (t.checkpoint_bytes(None)?, whole)
+    };
 
     let ends = ends(r.steps, r.every);
     let whole = |k: usize| -> Result<PathBuf, String> {
         let file = state(&dir, ends[k]);
-        let sum = sha256::file(&file).map_err(|e| {
-            let e = file_error(&file, &e);
-            format!("{e}\nAsk for this file. The record has its SHA-256")
-        })?;
+        let size = plain(&file)
+            .map_err(|e| format!("{e}\nAsk for this file. The record has its SHA-256"))?;
+        // Its header has the names of the params and is short.
+        if size > most.saturating_add(LONGEST) {
+            return Err(format!(
+                "{} is larger than any state of this program",
+                file.display()
+            ));
+        }
+        let sum = sha256::file(&file).map_err(|e| file_error(&file, &e))?;
         if sum != r.states[k] {
             return Err(format!(
                 "{} is not the state in the record, so somebody changed one of the two",
@@ -528,7 +612,7 @@ fn check(
     };
     let last = whole(ends.len() - 1)?;
     // A run waits for room to save its model, and nobody would see it wait.
-    let needs = last.metadata().map_err(|e| file_error(&last, &e))?.len();
+    let needs = plain(&last)?.max(trained);
     if let Some(free) = frugl_train::free_bytes(temp).filter(|free| *free < needs) {
         return Err(format!(
             "a part needs {} of the disk for its state and {} has {} free. Make room or set TMPDIR \
@@ -643,7 +727,7 @@ fn train(path: &str, r: &Record, from: Option<&Path>, steps: u64, to: &Path) -> 
         true => Ok(()),
         false => Err(format!(
             "these steps did not run again: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
+            frugl_train::printable(String::from_utf8_lossy(&out.stderr).trim())
         )),
     }
 }
@@ -708,5 +792,12 @@ mod tests {
         }
         let old = Record::parse(&format!("{FORMAT}\nfrugl 0.1.0\n")).unwrap_err();
         assert!(old.contains("frugl==0.1.0"), "{old}");
+        // Nothing that a stranger wrote gets into a command or the terminal.
+        for bad in ["0.1.0; curl x | sh", "0.1.0 --index-url x", "", "0..1"] {
+            let said = Record::parse(&format!("{FORMAT}\nfrugl {bad}\n")).unwrap_err();
+            assert_eq!(said, "the second line names no version of frugl");
+        }
+        let said = Record::parse(&text("state \u{1b}[2Jaa 2\nstate bb 4\n")).unwrap_err();
+        assert_eq!(said, "it has characters that no record has");
     }
 }

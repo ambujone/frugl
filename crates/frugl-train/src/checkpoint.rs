@@ -93,7 +93,7 @@ use crate::safetensors::{
 };
 use crate::sample::stored_dtypes;
 use crate::weights::{OnDisk, Seen, Written};
-use crate::{FIRST_SCALE, Files, Trainer, Vocab, Weights, io_message, tell, write_file};
+use crate::{FIRST_SCALE, Files, Saves, Trainer, Vocab, Weights, io_message, tell, write_file};
 use frugl_autodiff::is_sum;
 use frugl_front::LOW;
 use frugl_interp::{
@@ -1424,6 +1424,23 @@ fn other_storage(name: &str, who: &str) -> String {
 }
 
 impl Trainer {
+    /// The bytes of the tensors in a checkpoint that `saves` says, or only of
+    /// what trains and its optimizer state. The header comes on top.
+    pub fn checkpoint_bytes(&self, saves: Option<&Saves>) -> Result<u64, String> {
+        let g = &self.step;
+        let trained: Vec<&str> = (crate::save::trained(g))
+            .map(|p| &*g.params[p as usize].name)
+            .collect();
+        let held = |p: &&Part| match saves {
+            _ if !p.param => true,
+            None => trained.contains(&&*p.name),
+            Some(Saves::On(base)) => !base.has(&p.name),
+            Some(_) => true,
+        };
+        let size = |p: &Part| 4 * p.shape.iter().map(|&d| d as u64).product::<u64>();
+        Ok(self.checkpoint_parts()?.iter().filter(held).map(size).sum())
+    }
+
     /// The tensors of a checkpoint of the training step, in file order:
     /// the root params, then each optimizer state but the gradient sums.
     /// An int8 state is saved as one f32 tensor of the values it holds.

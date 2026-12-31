@@ -798,7 +798,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             ),
         ];
         if let Some(r) = &record {
-            r.begin()?;
+            r.begin(t.checkpoint_bytes(Some(&states_have))?)?;
         }
         let state_path = record.as_ref().map(|r| |step| r.path(step));
         let state_told = record.as_ref().map(|r| |step, saved| r.told(step, saved));
