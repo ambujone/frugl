@@ -1,0 +1,1 @@
+- Keep weights that were released in MXFP4 exactly as they are: `store q8 for frozen, fp4 for up_w, down_w;` holds them in 4.5 bits a value. It runs with `--backend c`, `cuda` and `vulkan`. [How to write it](../docs/language.md).
