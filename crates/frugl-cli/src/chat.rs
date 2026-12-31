@@ -402,6 +402,8 @@ impl ChatModel {
             tokenizer = o.tokenizer.map(Path::to_path_buf);
         }
         let module = match frugl_front::compile(&src) {
+            // The weights of a model directory are as they were published.
+            Ok(m) if dir.is_dir() && o.load.is_none() && o.lora.is_none() => m.untrained(),
             Ok(m) if m.train.is_some() => m,
             Ok(_) => return Err(format!("`{program}` has no train block")),
             Err(errs) => {

@@ -34,6 +34,21 @@ pub struct Module {
     pub choices: Vec<(u32, bool)>,
 }
 
+impl Module {
+    /// The program for weights that no run of it changed, which can be ternary
+    /// also where the program trains them.
+    pub fn untrained(mut self) -> Module {
+        if let Some(train) = &self.train
+            && train.frozen_dtype == Some(DType::Ternary)
+        {
+            let params = self.graph.params.iter_mut();
+            (params.filter(|p| p.stored == Some(DType::F32) && !train.frozen.contains(&p.name)))
+                .for_each(|p| p.stored = None);
+        }
+        self
+    }
+}
+
 /// Settings of the `train` block that are not part of the graph.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Train {
@@ -951,9 +966,9 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
             }
             if dtype == DType::Ternary {
                 // What trains leaves its three values, also where the trained model
-                // stores all params in this type.
+                // stores all params in this type. `Module::untrained` takes it back.
                 let params = lw.g.params.iter_mut();
-                (params.filter(|p| !frozen.contains(&p.name)))
+                (params.filter(|p| p.stored.is_none() && !frozen.contains(&p.name)))
                     .for_each(|p| p.stored = Some(DType::F32));
             }
             let src = lw.cx.src;

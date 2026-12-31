@@ -98,13 +98,15 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     let limit = budget.limit;
     let planner = Planner::find(path)?;
     let t = context.unwrap_or(CONTEXT);
+    // As `frugl new` stores them.
+    let own = Weights::of(&planner.program(1, t, Some(planner.lora()), Tune::Text)?);
     if task == Task::Infer {
         if batch.is_some() {
             return Err("--batch is for training, generating text reads one sequence".into());
         }
         let plan = |w: Weights, t: usize, chunk: usize| {
             plan_sampling_by(
-                &planner.program(1, t, None, Tune::Text)?,
+                &planner.program(1, t, None, Tune::Text)?.untrained(),
                 Target::Cpu,
                 w,
                 chunk,
@@ -113,12 +115,12 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
             .map_err(|e| format!("{path}: {e}"))
         };
         let what = format!("{path}: generating text with {t} tokens of context");
-        return infer(&what, &budget, t, weights.unwrap_or_default(), plan);
+        return infer(&what, &budget, t, weights.unwrap_or(own), plan);
     }
     let lora = matches!(task, Task::Lora | Task::Grpo);
     let user = Step {
         lora,
-        weights: weights.unwrap_or_default(),
+        weights: weights.unwrap_or(own),
         batch: batch.unwrap_or(if task == Task::Grpo { GROUP } else { 1 }),
         context: t,
         grpo: task == Task::Grpo,
@@ -216,9 +218,13 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         tried = Some(r);
     }
     // QLoRA: LoRA with the frozen weights in q8 or q4, which plans the
-    // same step with smaller weights.
+    // same step with smaller weights. Those of a ternary model stay ternary.
     if task == Task::Lora && !user.weights.dtype().is_quantized() {
-        for w in [Weights::Q8, Weights::Q4] {
+        let smaller = match own {
+            Weights::Ternary => &[own][..],
+            _ => &[Weights::Q8, Weights::Q4],
+        };
+        for &w in smaller {
             base.weights = w;
             // Only an `allow` line with the smaller weights is of use.
             let r = match w {
@@ -1144,6 +1150,55 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A ternary model is planned as `frugl new` and `frugl chat` store it, without
+    /// a hint of weights that they refuse.
+    #[test]
+    fn a_ternary_model_stays_ternary() {
+        let dir = std::env::temp_dir().join(format!("frugl-fit-ternary-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = include_str!("../../frugl-train/tests/qwen3_5_moe_config.json")
+            .replace(
+                "_size\": 32,\n    \"num_hidden",
+                "_size\": 128,\n    \"num_hidden",
+            )
+            .replace("intermediate_size\": 32", "intermediate_size\": 128")
+            .replace("intermediate_size\": 64", "intermediate_size\": 128")
+            .replace("\"head_dim\": 8", "\"head_dim\": 32")
+            .replace("value_head_dim\": 8", "value_head_dim\": 32")
+            .replace(
+                "text_config\": {",
+                "text_config\": {\n    \"hadamard_block_size\": 64,",
+            );
+        std::fs::write(dir.join("config.json"), config).unwrap();
+        let model = dir.to_str().unwrap();
+        let small = |task: &str, more: &[&str]| {
+            let args = ["--task", task, "--context", "8", "--budget", "1KB"];
+            command(
+                model,
+                &[&args[..], more]
+                    .concat()
+                    .iter()
+                    .map(|a| a.to_string())
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap_err()
+        };
+        for task in ["lora", "infer"] {
+            let e = small(task, &[]);
+            assert!(!e.contains("--weights"), "{e}");
+            assert_eq!(e, small(task, &["--weights", "ternary"]));
+        }
+        let e = small("lora", &["--weights", "bf16"]);
+        assert!(e.contains("--weights ternary") && !e.contains("q4"), "{e}");
+
+        let planner = Planner::find(model).unwrap();
+        let m = planner.program(1, 8, None, Tune::Text).unwrap().untrained();
+        let bytes = |w| plan_sampling(&m, Target::Cpu, w).unwrap().total_bytes();
+        let [ternary, q4, bf16] = [Weights::Ternary, Weights::Q4, Weights::Bf16].map(bytes);
+        assert!(ternary < q4 && q4 < bf16, "{ternary} {q4} {bf16}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
