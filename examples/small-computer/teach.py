@@ -12,22 +12,27 @@ learn, before and after.
 
 To stop it press Ctrl-C. The same command goes on where the last save was.
 
+    --model 122B    teaches Qwen3.5-122B-A10B, with 122 billion parameters, in 12 GiB of
+                    memory. It takes a computer with 16 GB, 72 GB of free disk and
+                    downloads 250 GB, a file at a time
     --folder F      where it works, by default small-computer in this folder
     --frugl FILE    a frugl that is there, in place of building this one
     --steps N       64 requests each, 30 by default
-    --memory SIZE   what frugl plans for, such as 5GiB. frugl picks it if not given
+    --memory SIZE   what frugl plans for, such as 5GiB. If not given, 35B takes what frugl
+                    picks and 122B takes 11.4GiB
+    --disk SIZE     for 122B on a smaller disk: the most that its weights take there,
+                    such as 58GiB. The rest of them stays in memory
 """
 import argparse, io, json, os, platform, random, re, shlex, shutil, subprocess, sys, tarfile, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
-MODEL = "Qwen/Qwen3.5-35B-A3B"
+# The model, the GB of its files, the most GB of the disk that a run takes, those
+# that stay there after it and the least GiB of memory of the computer. Of 8 GB
+# the firmware keeps some.
+MODELS = {"35B": ("Qwen/Qwen3.5-35B-A3B", 72, 45, 20, 7), "122B": ("Qwen/Qwen3.5-122B-A10B", 250, 72, 0, 14)}
 # Amazon's MASSIVE 1.0, CC BY 4.0: https://github.com/alexa/massive
 ROWS = "https://amazon-massive-nlu-dataset.s3.amazonaws.com/amazon-massive-dataset-1.0.tar.gz"
-# GB: the files of the model, the most of the disk that a run takes and what
-# stays there after it.
-DOWNLOAD, DISK, STAYS = 72, 45, 20
-MEMORY = 7  # GiB. Of 8 GB the firmware keeps some.
 TRAIN, TEST = 1920, 128
 TOKENS = 55235  # of all of train.jsonl with the chat template, without padding
 BATCH = 64
@@ -125,67 +130,92 @@ def most_memory(p, peak):
 
 def main():
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    a.add_argument("--folder", default=os.path.join(HERE, "small-computer"))
+    a.add_argument("--model", choices=MODELS, default="35B")
+    a.add_argument("--folder")
     a.add_argument("--frugl")
     a.add_argument("--steps", type=int, default=30)
     a.add_argument("--memory")
+    a.add_argument("--disk")
     a = a.parse_args()
+    model, download, disk, stays, least = MODELS[a.model]
+    large = a.model == "122B"
+    a.folder = a.folder or os.path.join(HERE, "small-computer" + ("-122B" if large else ""))
+    if large:
+        a.memory = a.memory or "11.4GiB"
+    if a.disk:
+        size = re.fullmatch(r"(\d+)GiB", a.disk)
+        if not large or not size:
+            stop("--disk needs --model 122B and a size such as 58GiB")
+        # A piece of a file of the model and the saves come on top.
+        disk = min(disk, int(size[1]) * 1.073741824 + 2)
     if sys.platform not in ("linux", "darwin"):
         stop("this script is for Linux and macOS")
     os.makedirs(a.folder, exist_ok=True)
     os.chdir(a.folder)
     os.environ.setdefault("XDG_CACHE_HOME", os.path.abspath("cache"))
     os.makedirs(os.environ["XDG_CACHE_HOME"], exist_ok=True)
-    q4 = os.path.join(os.environ["XDG_CACHE_HOME"], "frugl", "q4", *MODEL.split("/"))
-    here = os.path.exists(os.path.join(q4, "tokenizer.json")) and not any(f.endswith(".part") for f in os.listdir(q4))
-    have = sum(os.path.getsize(os.path.join(q4, f)) for f in os.listdir(q4)) if os.path.isdir(q4) else 0
+    cache = os.path.join(os.environ["XDG_CACHE_HOME"], "frugl")
+    files = os.path.join(cache, "hf" if large else "q4", *model.split("/"))
+    here = not large and os.path.exists(os.path.join(files, "tokenizer.json"))
+    here = here and not any(f.endswith(".part") for f in os.listdir(files))
+    # What a run before left: the files or the weights that the next one goes on with.
+    left = files if not large else cache
+    left = [os.path.join(left, f) for f in (os.listdir(left) if os.path.isdir(left) else [])]
+    have = sum(os.path.getsize(f) for f in left if not large or f.endswith(".weights"))
 
     all_, free = memory(), shutil.disk_usage(os.environ["XDG_CACHE_HOME"]).free
     speed = disk_speed(".")
     print(f"{processor()}, {os.cpu_count()} threads, {all_ / 2**30:.1f} GiB of memory")
     print(f"{free / 1e9:.0f} GB of the disk are free. It writes {speed:.0f} MB a second")
-    if all_ < MEMORY * 2**30:
-        stop(f"the computer has less than the {MEMORY} GiB that this takes")
+    if all_ < least * 2**30:
+        stop(f"the computer has less than the {least} GiB that this takes")
     # A run writes the weights once more.
-    needs = 2 * STAYS if here else DISK
+    needs = 2 * stays if here else disk
     if free + have < needs * 1e9:
-        stop(f"the disk needs {needs} GB free. Name a folder on another disk with --folder")
+        less = " or write --disk SIZE, such as --disk 58GiB" if large else ""
+        stop(f"the disk needs {needs:.0f} GB free. Name a folder on another disk with --folder{less}")
     for tool in ["cc", "curl"] + ([] if a.frugl else ["cargo"]):
         if not shutil.which(tool):
             where = "https://rustup.rs" if tool == "cargo" else "the packages of your system"
             stop(f"there is no {tool}. Get it from {where}")
     if not here:
-        print(f"This downloads {DOWNLOAD} GB, a file at a time, and keeps {STAYS} GB of them. Ctrl-C stops it")
+        print(f"This downloads {download} GB, a file at a time, and keeps {stays} GB of them. Ctrl-C stops it")
         time.sleep(10)
 
     frugl = os.path.abspath(a.frugl) if a.frugl else os.path.join(ROOT, "target", "release", "frugl")
     if not a.frugl and subprocess.run(["cargo", "build", "--release", "--bin", "frugl"], cwd=ROOT).returncode:
         stop("frugl does not build")
     requests(".")
-    if subprocess.run([frugl, "download", MODEL, "--weights", "q4"]).returncode:
+    # The weights of the large model come when it trains and go after the last step.
+    if subprocess.run([frugl, "download", model, *(["--no-weights"] if large else ["--weights", "q4"])]).returncode:
         stop("the model did not download. Run the same command again to go on")
     if not os.path.exists("home.frugl"):
-        new = ["new", MODEL, "--lora", "16", "--chat", "--weights", "q4", "--batch", str(BATCH)]
+        new = ["new", model, "--lora", "16", "--chat", "--weights", "q4", "--batch", str(BATCH)]
+        new += ["--rows", "16"] if large else []
         if subprocess.run([frugl, *new, "--context", "64", "-o", "home.frugl"]).returncode:
             stop("frugl wrote no program")
         with open("home.frugl") as f:
             src = f.read()
         # The program reads the model where it is.
         weights = "model.safetensors.index.json"
-        src = src.replace(f'from "{weights}"', f'from "{os.path.join(q4, weights)}"')
+        src = src.replace(f'from "{weights}"', f'from "{os.path.join(files, weights)}"')
         # The held-out loss on all of val.jsonl, before the first step and after the last.
         src = src.replace("eval      every 50 on val batches 10;", f"eval      every {a.steps} on val batches {TEST // BATCH};")
         with open("home.frugl", "w") as f:
             f.write(src)
+    with open("home.frugl") as f:
+        if files not in f.read():
+            stop("this folder teaches another model or has moved. Name another one with --folder")
 
     done = saved("home.ck")
     if done >= a.steps:
         stop(f"home.ck has all {done} steps. result.json says how it went")
     log = f"log-{done}.jsonl"
-    train = [frugl, "train", "home.frugl", "--tokenizer", os.path.join(q4, "tokenizer.json"), "--backend", "c"]
+    train = [frugl, "train", "home.frugl", "--tokenizer", os.path.join(files, "tokenizer.json"), "--backend", "c"]
     train += ["--no-check", "--sample", "0", "--steps", str(a.steps - done), "--save", "home.ck", "--save-every", "10", "--log", log]
     train += ["--load", "home.ck"] if done else []
     train += ["--host-memory", a.memory] if a.memory else []
+    train += ["--disk", a.disk] if a.disk else []
     peak = [0]
     p = subprocess.Popen(train)
     watch = threading.Thread(target=most_memory, args=(p, peak))
@@ -214,7 +244,7 @@ def main():
         with open("result.json") as f:
             old = json.load(f)
     result = {
-        "model": MODEL,
+        "model": model,
         "processor": processor(),
         "system": platform.platform(),
         "threads": os.cpu_count(),
