@@ -34,7 +34,8 @@ now add them in f64.
 
 To rerun, put `gpt2_124M.bin` and `gpt2_124M_debug_state.bin` from the
 [llmc starter pack](https://huggingface.co/datasets/karpathy/llmc-starter-pack)
-in a directory DIR. The check takes about 1.5 minutes and 4.1 GB of memory:
+in a directory DIR. The check takes about 1.5 minutes and 4.1 GB of memory. Run it after
+`git clone --depth 1 https://github.com/ambujone/frugl && cd frugl`:
 
 ```
 FRUGL_LLMC_DIR=DIR cargo test --release -p frugl-train --test all llmc:: -- --ignored --nocapture

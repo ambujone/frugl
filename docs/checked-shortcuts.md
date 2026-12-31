@@ -99,6 +99,8 @@ The product stays in `r2` and never goes to memory. LLVM calls this loop fusion.
 
 ## The rule
 
+Get the rules with `git clone --depth 1 https://github.com/ambujone/frugl && cd frugl` and read this one:
+
 ```
 grep -A1 '^fuse-elementwise' proofs/rules.txt
 ```
@@ -124,7 +126,7 @@ Unary(Exp)(Binary(Mul)(x[0], y[0]))
 Equal formulas mean the same ops on the same values in the same order. That gives the same f32 bits
 for every input at that shape. Only the payload of a NaN, the spare bits in "not a number", may differ.
 
-Try it in a clone of frugl:
+Try it in the same folder:
 
 ```
 cargo test -p frugl-rewrites fuse_elementwise -- --nocapture

@@ -189,7 +189,8 @@ compiler.
 ## Look inside a training step
 
 `docs/compiler/mlp.fgir` is a two-layer MLP with a hand-written backward pass and one SGD step. A `.fgir` file is a graph.
-`run` computes one step in the interpreter and prints the loss, the predictions, the gradients and the updated parameters:
+`run` computes one step in the interpreter and prints the loss, the predictions, the gradients and the updated parameters.
+Get the file with `git clone --depth 1 https://github.com/ambujone/frugl && cd frugl`:
 
 ```
 frugl check docs/compiler/mlp.fgir

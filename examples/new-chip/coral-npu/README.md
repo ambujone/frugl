@@ -4,7 +4,8 @@
 simulator and every loss is within 4e-6 of the interpreter's.** A coding agent wrote this backend in 22 minutes with
 the pages of the chip, its simulator, the test kit and the frugl repo. It passes all 3,147 kernels of the kit. You
 need Rust, [Bazel](https://bazel.build) 8.6.0, clang and Java. On Ubuntu 24.04 the last two are
-`sudo apt install clang default-jre-headless`. Build the simulator and train, from the root of the frugl repo:
+`sudo apt install clang default-jre-headless`. Build the simulator and train, from the folder that
+`git clone --depth 1 https://github.com/ambujone/frugl && cd frugl` makes:
 
 ```sh
 git clone https://github.com/google-coral/coralnpu-mpact

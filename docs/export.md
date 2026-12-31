@@ -91,7 +91,8 @@ the f16 file of `bartowski/Qwen2.5-0.5B-Instruct-GGUF`. Gemma 3 270M gives the s
 and tokens as that of `unsloth/gemma-3-270m-it-GGUF`. Krill-0.8B, a Qwen 3.5, gives the
 matrices of `convert_hf_to_gguf.py --outtype bf16` byte for byte. Of its vectors 8 of 288 decay
 rates differ in the last bit, where frugl has the nearest value. To compare the export of a
-model in the folder `smol` with such a file, use:
+model in the folder `smol` with such a file, get the script with
+`git clone --depth 1 https://github.com/ambujone/frugl && cd frugl` and use:
 
 ```
 python3 scripts/check-gguf.py same smol smollm2-135m.gguf

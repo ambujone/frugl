@@ -202,7 +202,8 @@ not how large they are. A server that compresses files sends about a third.
 
 A GPT with 3.2 million params trains on the graphics chip of whoever opens your
 page, from a file of 323 KB and with nothing to install. The page needs a browser
-with WebGPU. Build a model for it from the program you have:
+with WebGPU. Build a model for it from the program you have. The second command
+needs the repo, from `git clone --depth 1 https://github.com/ambujone/frugl && cd frugl`:
 
 ```
 frugl build examples/shakespeare/shakespeare.frugl --target webgpu -o build/web

@@ -75,7 +75,7 @@ frugl train gpt2_rand.frugl --backend c --threads 4 --steps 5 --warmup 1 --budge
 The other frugl rows change `--budget` or leave it out.
 
 For the same initial weights as PyTorch, write `init.bin` with the command below and train a copy of `gpt2_rand.frugl` with
-`model GPT2 from "init.bin";`:
+`model GPT2 from "init.bin";`. The scripts come with `git clone --depth 1 https://github.com/ambujone/frugl && cd frugl`:
 
 ```
 python bench/torch_gpt.py --config gpt2-124m --data TOKENS.bin --steps 5 --warmup 1 --threads 4 --checkpoint --init-out init.bin
