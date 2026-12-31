@@ -43,5 +43,6 @@ manifest-path = "crates/frugl-cli/Cargo.toml"
 # The files outside of crates/ that are compiled into the binary.
 include = [
   { path = "docs/skills/frugl/SKILL.md", format = "sdist" },
+  { path = "docs/skills/frugl/model.md", format = "sdist" },
   { path = "examples/**/*", format = "sdist" },
 ]

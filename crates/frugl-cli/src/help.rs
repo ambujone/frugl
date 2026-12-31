@@ -23,8 +23,10 @@ usage:
   frugl --help                 print a list of the commands
   frugl version, frugl --version
                                print the version
-  frugl skill                  print the page for coding agents: from a
-                               data file to a trained and scored model
+  frugl skill [model]          print the page for coding agents: from a
+                               data file to a trained and scored model.
+                               With `model` print the one on how to write
+                               a program of your own
   frugl app [options]          open a page in the browser that trains a
                                small model on your own examples, on this
                                computer

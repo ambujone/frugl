@@ -6,7 +6,7 @@ use std::mem::discriminant;
 use std::path::Path;
 
 const LANGUAGE: &str = "docs/language.md";
-const SKILL: &str = "docs/skills/frugl/SKILL.md";
+const SKILL: &str = "docs/skills/frugl/model.md";
 
 /// What a page says frugl does not take: the page, its words, a line with
 /// that and the line to write instead. Both lines go into [`body`].
