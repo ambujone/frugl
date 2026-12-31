@@ -35,6 +35,10 @@ pub const UNASKED: &str = "(not asked)";
 /// The most characters of an answer in the report.
 const WIDTH: usize = 60;
 
+/// The number of questions with their answers before and after the training.
+/// They are the first ones and not the best ones.
+const BEFORE_AND_AFTER: usize = 3;
+
 /// A question and its answers.
 pub struct Row {
     /// The line of the file it is on, from 1.
@@ -206,11 +210,16 @@ fn is_empty(v: Option<&Json>) -> bool {
 
 /// An answer on one line and not longer than [`WIDTH`].
 fn brief(answer: &str) -> String {
+    shorter(answer, WIDTH)
+}
+
+/// `answer` on one line with at most `width` characters.
+fn shorter(answer: &str, width: usize) -> String {
     let line = answer.split_whitespace().collect::<Vec<_>>().join(" ");
     if line.is_empty() {
         return "(nothing)".into();
     }
-    match line.char_indices().nth(WIDTH) {
+    match line.char_indices().nth(width) {
         Some((end, _)) => format!("{}...", &line[..end]),
         None => line,
     }
@@ -414,6 +423,9 @@ impl Report<'_> {
         if let Some(file) = &self.other {
             let right: Vec<bool> = all.iter().map(|r| r.is_right(&r.other)).collect();
             writeln!(s, "{file}: {} of {n}", count(&right))?;
+        }
+        if self.untrained && !self.own {
+            write_before_and_after(s, &all, sentences)?;
         }
 
         let new: Vec<&Row> = all.iter().copied().filter(|r| !r.in_training).collect();
@@ -926,6 +938,42 @@ fn other_fields(right: &str, given: &str) -> Option<(String, String)> {
     (!want.is_empty()).then(|| (want.join(", "), got.join(", ")))
 }
 
+/// The answers to the first questions before and after the training.
+fn write_before_and_after(s: &mut String, rows: &[&Row], sentences: bool) -> std::fmt::Result {
+    let quoted = |text: &str| match fields(text) {
+        Some(_) => shorter(text, 3 * WIDTH),
+        None => format!("\"{}\"", shorter(text, 3 * WIDTH)),
+    };
+    let shown: Vec<_> = (rows.iter())
+        .filter_map(|r| Some((r, r.untrained.as_deref()?, r.given.as_deref()?)))
+        .take(BEFORE_AND_AFTER)
+        .collect();
+    if shown.is_empty() {
+        return Ok(());
+    }
+    writeln!(
+        s,
+        "The first {} of them, before and after the training:",
+        shown.len()
+    )?;
+    for (r, before, after) in shown {
+        let ok = match r.is_right(&r.given) {
+            true => "right".to_string(),
+            // The same answer in other words can be right.
+            false if sentences => format!("your file says {}", quoted(&r.right)),
+            false => format!("wrong, it is {}", quoted(&r.right)),
+        };
+        writeln!(
+            s,
+            "  {}\n    before: {}\n    after: {}, {ok}",
+            quoted(&r.question),
+            quoted(before),
+            quoted(after)
+        )?;
+    }
+    Ok(())
+}
+
 /// The first of `rows` with their questions and both answers.
 fn write_answers<'a>(s: &mut String, rows: impl Iterator<Item = &'a Row>) -> std::fmt::Result {
     for r in rows.take(SHOWN) {
@@ -1116,6 +1164,10 @@ mod tests {
              always \"a\": 30 of 40\n\
              before training: 0 of 40. It had not learned your answers yet: 40 of the 40 are \
              other words, such as \"what\".\n\
+             The first 3 of them, before and after the training:\n  \
+             \"q1\"\n    before: \"what\"\n    after: \"a\", right\n  \
+             \"q2\"\n    before: \"what\"\n    after: \"a\", right\n  \
+             \"q3\"\n    before: \"what\"\n    after: \"a\", right\n\
              Most frequent mistakes, as right answer -> given answer:\n  b -> a: 1\n\
              It learned: 9 more right than always answering \"a\" and 39 more right than the \
              model before training.\n\
@@ -1341,7 +1393,8 @@ mod tests {
             text.contains("right if all its fields are. Wrong ones"),
             "{text}"
         );
-        assert!(!text.contains("ALDI"), "{text}");
+        let wrong = &text[text.find("Wrong ones").unwrap()..];
+        assert!(!wrong.contains("ALDI"), "{text}");
         assert!(
             text.contains("  right:    shop: \"Aldi\"\n  given:    shop: \"Lidl\"\n"),
             "{text}"
