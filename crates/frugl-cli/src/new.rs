@@ -254,19 +254,25 @@ fn in_rows(src: &mut String, batch: usize, rows: usize) -> Result<(), String> {
         let at = src.lines().find(|l| l.starts_with(start));
         at.map(str::to_string)
     };
-    let kinds = ["linear_layer", "full_layer"].map(|k| (k, line(src, &format!("fn {k}("))));
-    let forward = ["Qwen3_5", "Qwen4"]
+    let forward = ["Qwen3_5", "Qwen4", "Llama", "Qwen3"]
         .iter()
         .find_map(|m| line(src, &format!("fn forward(m: {m}, idx: i32[B, T]")));
-    let ([(_, Some(_)), (_, Some(_))], Some(forward)) = (&kinds, forward) else {
+    if let Some(forward) = &forward {
+        layer_apart(src, forward);
+    }
+    let kinds = ["linear_layer", "full_layer", "layer"];
+    let kinds = kinds.map(|k| Some((k, line(src, &format!("fn {k}("))?)));
+    let kinds: Vec<_> = kinds.into_iter().flatten().collect();
+    let Some(forward) = forward.filter(|_| !kinds.is_empty()) else {
         return Err(
-            "--rows is for the text models of Qwen 3.5 and Qwen4 for now, leave it out".into(),
+            "--rows is for Llama, the dense Qwen3 and the text models of Qwen 3.5 and Qwen4 for \
+             now, leave it out"
+                .into(),
         );
     };
     let whole = |line: &str| line.replace("[B, T", "[ALL, T");
     let mut each = String::new();
     for (kind, header) in kinds {
-        let header = header.expect("both are there");
         // The names of its arguments, of which `x` has the rows.
         let args = header
             .split(['(', ','])
@@ -301,6 +307,27 @@ fn in_rows(src: &mut String, batch: usize, rows: usize) -> Result<(), String> {
   // changes the results a little.
   allow     store bf16 for activations;";
     tune::swap(src, "the program", SMALL, allow)
+}
+
+/// Moves what the loop over the layers in `forward` of `src` does into a function
+/// of its own, if all layers are of one kind.
+fn layer_apart(src: &mut String, forward: &str) -> Option<()> {
+    let (start, end) = ("\n  for l in 0..L {\n", "\n  }\n");
+    let model = forward.strip_prefix("fn forward(m: ")?.split_once(',')?.0;
+    let at = src.find(forward)?;
+    let from = at + src[at..].find(start)?;
+    let to = from + src[from..].find(end)?;
+    // The same lines with two spaces less.
+    let body = src[from + start.len()..to].replace("\n  ", "\n");
+    let body = body.strip_prefix("  ")?;
+    let layer = format!(
+        "fn layer(m: {model}, x: f32[B, T, C], l: int, ct: f32[T, R], st: f32[T, R]) -> f32[B, T, C] {{\n  \
+         var x = x;\n{body}\n  return x;\n}}\n\n"
+    );
+    let call = "\n  for l in 0..L { x = layer(m, x, l, ct, st); }\n";
+    src.replace_range(from..to + end.len(), call);
+    src.insert_str(at, &layer);
+    Some(())
 }
 
 /// Puts what the program `out` needs from the GGUF file `path` next to it, with
