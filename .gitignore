@@ -47,3 +47,4 @@ __pycache__
 /examples/quantum-errors/data
 /examples/quantum-errors/models
 /examples/small-computer/small-computer
+/tab-*
