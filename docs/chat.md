@@ -202,7 +202,7 @@ You get one JSON line for each reply, in order:
 |---|---|
 | `line` | the line of the prompt in the file |
 | `try` | which reply to the prompt it is, from 0 |
-| `seed` | reply `k` of the whole file draws with seed `--seed + k`, so the same seed gives the same replies |
+| `seed` | reply `k` of the whole file draws with seed `--seed + k`, so the same command gives the same replies with one version of frugl |
 | `end` | `stop` if the reply ended by itself, `length` if it reached `--tokens` or the end of the context |
 | `text`, `tokens` | the reply, without the token that ends a message |
 
