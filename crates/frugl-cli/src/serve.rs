@@ -2778,7 +2778,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
                 "note: this model has no KV cache, so every token runs the whole forward model"
             );
         }
-        keep_chats(disk, rows.is_some(), logits, &mut context)?;
+        keep_chats(disk, o.device(), rows.is_some(), logits, &mut context)?;
         let many = match &rows {
             Some(r) => format!(", {} calls at once", r.rows()),
             None => String::new(),
@@ -2835,6 +2835,7 @@ fn parse_disk(v: Option<&String>) -> Result<u64, String> {
 /// request, so none is kept.
 fn keep_chats(
     disk: Option<u64>,
+    device: frugl_train::Device,
     rows: bool,
     logits: &mut frugl_train::Logits,
     context: &mut Context,
@@ -2844,13 +2845,15 @@ fn keep_chats(
     let Some(dir) = dir.map(|d| d.join("chats")) else {
         return Ok(());
     };
-    if rows {
+    // Only the caches of the processor can be copied, so there one row helps.
+    if rows && device == frugl_train::Device::Cpu {
         eprintln!(
             "note: a server that answers several calls at once keeps no chats for a restart. --rows 1 does"
         );
         return Ok(());
     }
-    let Some(key) = logits.key() else {
+    let key = if rows { None } else { logits.key() };
+    let Some(key) = key else {
         if disk.is_some() {
             eprintln!("note: --disk has no effect, as the cache of this model cannot be copied");
         }
@@ -2860,8 +2863,8 @@ fn keep_chats(
         Ok(shelf) => {
             context.keep_on(shelf);
             eprintln!(
-                "long chats are kept in {}, up to {}, and go on after a restart. Only your user \
-                 can read them. --disk none keeps no chats",
+                "long chats, with what you type, are kept in {} and go on after a restart. They \
+                 are not encrypted and take up to {}. --disk none keeps no chats",
                 dir.display(),
                 frugl_plan::fmt_bytes(most)
             );
