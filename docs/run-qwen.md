@@ -206,7 +206,7 @@ LoRA adapts the attention and the Gated DeltaNets. The experts stay frozen, so `
 **A 35B model learned to answer requests in 6 GiB of memory without a graphics card.** After 30 steps on 1,920
 requests to a home assistant the loss on 128 others went from 6.48 to 0.31. That was
 [Qwen3.5-35B-A3B](https://huggingface.co/Qwen/Qwen3.5-35B-A3B), held to 6 GiB of memory on a server with 4
-cores. The weights stay on the disk. Three commands do it:
+cores. The weights stay on the disk. Three commands do it.
 
 This needs the newest code. `pip install --force-reinstall git+https://github.com/ambujone/frugl` [builds it with Rust](install.md#the-newest-code) in about two minutes.
 
