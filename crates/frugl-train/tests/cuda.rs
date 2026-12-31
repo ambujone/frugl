@@ -508,7 +508,7 @@ fn rows_sample_as_c_samples_each_row_alone() {
             .collect();
         for rows in [2, 4, 12] {
             let sampler = t
-                .build_row_sampler(&portable(), device(), weights, rows, || {})
+                .build_row_sampler(&portable(), device(), weights, rows, usize::MAX, || {})
                 .unwrap();
             let texts = t.sample_rows_from(&sampler, params.clone(), 0, &all);
             assert_eq!(

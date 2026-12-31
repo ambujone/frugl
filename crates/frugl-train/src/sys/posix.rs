@@ -473,6 +473,68 @@ pub fn read_soon(file: &std::fs::File, offset: u64, bytes: usize) {
     let _ = (file, offset, bytes);
 }
 
+/// Fills at least the first `least` bytes of `buf` with those of `file` from
+/// `offset` on. It asks for all of `buf`, which may go past the end.
+#[cfg(unix)]
+pub fn read_most_at(
+    file: &std::fs::File,
+    buf: &mut [u8],
+    offset: u64,
+    least: usize,
+) -> std::io::Result<()> {
+    let mut have = 0;
+    while have < least {
+        let next = offset + have as u64;
+        match std::os::unix::fs::FileExt::read_at(file, &mut buf[have..], next) {
+            Ok(0) => return Err(std::io::ErrorKind::UnexpectedEof.into()),
+            Ok(n) => have += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+/// `file` for reads of whole pages that go past the system's cache, which
+/// would hold them a second time. The file as it is if the disk cannot do
+/// that.
+pub fn past_the_cache(file: File) -> File {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::OpenOptionsExt;
+        const O_DIRECT: c_int = if cfg!(target_arch = "aarch64") {
+            0o200000
+        } else {
+            0o40000
+        };
+        let again = OpenOptions::new()
+            .read(true)
+            .custom_flags(O_DIRECT)
+            .open(format!("/proc/self/fd/{}", file.as_raw_fd()));
+        again.unwrap_or(file)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+        const F_NOCACHE: c_int = 48;
+        unsafe extern "C" {
+            fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
+        }
+        // SAFETY: the file is open. If it cannot do that nothing changes.
+        unsafe { fcntl(file.as_raw_fd(), F_NOCACHE, 1 as c_int) };
+        file
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    file
+}
+
+/// WebAssembly has no files to read from.
+#[cfg(not(unix))]
+pub fn read_most_at(_: &std::fs::File, _: &mut [u8], _: u64, _: usize) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
 /// WebAssembly has no files to read from.
 #[cfg(not(unix))]
 pub fn read_exact_at(_: &std::fs::File, _: &mut [u8], _: u64) -> std::io::Result<()> {

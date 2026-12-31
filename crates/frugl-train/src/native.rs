@@ -43,9 +43,9 @@ use crate::sample::{
 use crate::save::{all_finite, trained};
 use crate::weights::{self, Kept, OnDisk, Written};
 use crate::{
-    Batch, Beside, Draw, Engine, Feed, Feeds, Inputs, Kv, LOGITS, Logits, OnRows, Predict, Rng,
-    RowLogits, Run, RunOptions, Sampled, Sampling, Saves, TokenSampling, Trainer, replies,
-    row_chunks, sys, vulkan,
+    Batch, Beside, Draw, Engine, Feed, Feeds, Inputs, Kv, LOGITS, Logits, OnRows, OnTheDisk,
+    Predict, Rng, RowLogits, Run, RunOptions, Sampled, Sampling, Saves, TokenSampling, Trainer,
+    replies, row_chunks, sys, vulkan,
 };
 use frugl_autodiff::MICRO;
 use frugl_codegen_c::{
@@ -76,11 +76,15 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 mod cards;
+mod experts;
 mod pair;
 
 pub(crate) use cards::Split;
 pub use cards::layers_on;
 use cards::{Second, Wire};
+pub(crate) use experts::disk_speed;
+use experts::{Experts, Table};
+use frugl_kernels::Keep;
 pub use pair::{Link, Pair, VERSION as PAIR_VERSION};
 
 /// How to compile the generated C.
@@ -605,6 +609,11 @@ pub struct Sampler {
 }
 
 impl Sampler {
+    /// The experts that stay on the disk, if any do.
+    pub fn on_the_disk(&self) -> Option<OnTheDisk> {
+        OnTheDisk::of(self.models.get(1)?)
+    }
+
     /// The models of one row that sampling runs: without the greedy and
     /// draw models unless their steps may be queued ahead.
     fn feeding_models(&self) -> &[KernelProgram] {
@@ -1448,20 +1457,22 @@ impl Trainer {
     /// once, each with its own KV cache, for
     /// [`Trainer::sample_rows_from`]. Their arena holds the params once and
     /// `rows` caches. They have no greedy model, so at temperature 0 the
-    /// host picks each token. A model that samples [`Trainer::in_turn`] gets
-    /// what [`Trainer::build_sampler`] builds.
+    /// host picks each token. The longest prompt has `longest` tokens. A model
+    /// that samples [`Trainer::in_turn`] gets what [`Trainer::build_sampler`]
+    /// builds.
     pub fn build_row_sampler(
         &self,
         opts: &COptions,
         device: Device,
         weights: Weights,
         rows: usize,
+        longest: usize,
         compiling: impl FnOnce(),
     ) -> Result<Sampler, String> {
         if self.in_turn() {
             return self.build_sampler(opts, device, weights, compiling);
         }
-        let kv = self.row_graphs(rows)?;
+        let kv = self.prompt_graphs(rows, longest)?;
         self.build_models(opts, device, weights, Some(kv), None, Box::new(compiling))
     }
 
@@ -1568,7 +1579,11 @@ impl Trainer {
         weights: Weights,
         on_rows: bool,
     ) -> Result<(Vec<KernelProgram>, Vec<Layout>), String> {
-        let plan = plan.with_slots(self.experts)?;
+        let plan = match self.sampling_memory.filter(|_| device == Device::Cpu) {
+            None => plan.with_slots(self.experts)?,
+            Some(limit) => plan.within(limit, on_rows)?,
+        };
+        let experts = plan.slots();
         let (mut models, mut layouts): (Vec<_>, Vec<_>) = (plan.models.into_iter())
             .map(|(_, p, plan)| (p, plan.layout))
             .unzip();
@@ -1590,18 +1605,17 @@ impl Trainer {
             }
             // The host brings experts to the GPU while a step runs, so no step
             // can be queued with them.
-            if device != Device::Cpu && !on_rows && self.experts == 0 {
+            if device != Device::Cpu && !on_rows && experts == 0 {
                 plan(|kv| kv.greedy.as_ref());
                 plan(|kv| kv.draw.as_ref());
                 plan(|kv| kv.sorted.as_ref());
             }
-            if self.experts > 0 {
+            if experts > 0 {
                 let names: Vec<_> = (pre.host.iter())
                     .map(|&b| pre.buffer(b).name.clone())
                     .collect();
                 for (g, plan) in &mut more {
-                    *plan =
-                        cache_tables(g, target, &names, self.experts).map_err(|e| e.to_string())?;
+                    *plan = cache_tables(g, target, &names, experts).map_err(|e| e.to_string())?;
                 }
             }
             more.retain(|(g, plan)| {
@@ -1613,7 +1627,7 @@ impl Trainer {
             models.push(g);
             layouts.push(plan.layout);
         }
-        if self.experts > 0 {
+        if experts > 0 {
             // The models share the experts, which follow what any of them has.
             let ends = (models.iter().zip(&layouts))
                 .map(|(p, l)| frugl_codegen_c::arena_bytes(p, l) - l.host_bytes);
@@ -1881,7 +1895,8 @@ impl Trainer {
             })
             .collect();
         let bytes: u64 = m.persistent[..all.len()].iter().map(|&n| n as u64).sum();
-        let cache = sampler.cache.as_deref();
+        // Weights that stay in their files are not rounded.
+        let cache = sampler.cache.as_deref().filter(|_| !p.keeps_experts());
         let made_from = cache.and_then(|_| self.weights_key(p, &params, all.len()));
         let kept =
             (cache.zip(made_from)).and_then(|(dir, (key, read))| Kept::new(dir, key, bytes, read));
@@ -1889,12 +1904,30 @@ impl Trainer {
             return Ok(arena);
         }
         let mut start = Start::from(params, seed, self.stored.len());
+        let mut tables = Vec::new();
         for (i, &(k, ty, init)) in all.iter().enumerate() {
+            let table = p.host.iter().position(|&b| b == p.persistent[i]);
+            if let Some(table) = table.filter(|_| p.keeps_experts()) {
+                let name = &self.step.params[k as usize].name;
+                let at = m.persistent(i).as_ptr() as usize;
+                tables.push((table, Table::of(p, p.persistent[i], at, name, &mut start)?));
+                continue;
+            }
             let mut f = m.fill(p, i, ty.elems(), None)?;
             self.start_param(&mut start, k, ty, init, &mut f)?;
             f.finish()?;
         }
         self.finish_start(&start)?;
+        if let Some(first) = tables.iter().map(|t| t.1.codes).min() {
+            // Every model finds it right before the experts.
+            let at = first - p.slots_bytes() as usize;
+            tables.sort_by_key(|t| t.0);
+            let tables = tables.into_iter().map(|t| t.1).collect();
+            let experts = Experts::new(tables, p.cache);
+            // SAFETY: the plan keeps these bytes of the arena for it.
+            unsafe { (at as *mut Keep).write(experts.keep()) };
+            *arena.experts.borrow_mut() = Some(experts);
+        }
         if let Some(kept) = kept {
             // Not if the files changed while they were read.
             if self.weights_key(p, &start.params, all.len()) == made_from {
@@ -3288,6 +3321,7 @@ fn failure(e: c_int) -> Result<(), String> {
         ),
         4 => Err(PEER_FAILED.into()),
         5 => Err(GRAD_TOO_LARGE.into()),
+        6 => Err("the C step failed: the computer has no memory left".into()),
         e => Err(format!("the C step failed with error {e}")),
     }
 }
@@ -5812,10 +5846,11 @@ impl<'a> Model<'a> {
                 },
                 clock: (lib.sym(name, "watch").ok()).map(|set| (Clock::new(p), set)),
                 // Every buffer lies in the arena, so its size fits a usize.
-                persistent: p
-                    .persistent
-                    .iter()
-                    .map(|&b| p.buffer(b).bytes() as usize)
+                persistent: (p.persistent.iter())
+                    .map(|&b| {
+                        let (count, elems) = p.held(b);
+                        p.buffer(b).dtype.bytes(count * elems) as usize
+                    })
                     .collect(),
                 outputs: p
                     .outputs
@@ -6270,7 +6305,10 @@ impl<'a> Model<'a> {
                 Code::Own(step) => {
                     return (step.run(self.arena.ptr, &inputs, &self.scalars))
                         .map(|loss| loss as f64)
-                        .map_err(|_| "the step failed: a token index is out of range".into());
+                        .map_err(|_| {
+                            let index = || "the step failed: a token index is out of range".into();
+                            self.arena.lost().unwrap_or_else(index)
+                        });
                 }
                 Code::Vulkan(p, commands) => {
                     self.arena.onto_card()?;
@@ -6289,7 +6327,9 @@ impl<'a> Model<'a> {
             if let Some((clock, _)) = &mut self.clock {
                 clock.lap(0);
             }
-            failure(error(m)).map(|()| loss as f64)
+            failure(error(m))
+                .map_err(|e| self.arena.lost().unwrap_or(e))
+                .map(|()| loss as f64)
         }
     }
 }
@@ -6723,6 +6763,8 @@ struct Arena {
     file: Cell<Option<std::fs::File>>,
     /// What went to it since somebody took this.
     wrote: RefCell<Vec<Written>>,
+    /// What brings the experts that stay in the files of the model.
+    experts: RefCell<Option<Experts>>,
 }
 
 /// What [`Arena::lay_on_disk`] says that it holds.
@@ -6860,7 +6902,13 @@ impl Arena {
             disk_at: None,
             file: Cell::new(None),
             wrote: RefCell::default(),
+            experts: RefCell::new(None),
         })
+    }
+
+    /// Why a step failed, if the disk did not give an expert.
+    fn lost(&self) -> Option<String> {
+        self.experts.borrow().as_ref()?.failed()
     }
 
     /// The address of the byte `at` of the arena, for [`Arena::check`].
@@ -6943,6 +6991,8 @@ impl Arena {
 
 impl Drop for Arena {
     fn drop(&mut self) {
+        // Its threads write to these pages.
+        self.experts.take();
         self.release_device_copy();
         // SAFETY: `new` mapped these bytes. Every model and slice of the arena
         // borrows it or shares its ownership.

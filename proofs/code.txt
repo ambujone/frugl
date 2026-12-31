@@ -163,6 +163,7 @@ crates/frugl-codegen-c/src/frugl_rt.h frugl_f8 is there 3 times
 crates/frugl-codegen-c/src/frugl_rt.h frugl_gemm is there 23 times
 crates/frugl-codegen-c/src/frugl_rt.h frugl_gemm_vec is there 2 times
 crates/frugl-codegen-c/src/frugl_rt.h frugl_i8 is there 3 times
+crates/frugl-codegen-c/src/frugl_rt.h frugl_keep is there 2 times
 crates/frugl-codegen-c/src/frugl_rt.h frugl_minf is there 2 times
 crates/frugl-codegen-c/src/frugl_rt.h frugl_parallel_in is there 2 times
 crates/frugl-codegen-c/src/frugl_rt.h frugl_pool is there 32 times

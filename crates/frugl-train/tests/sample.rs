@@ -1799,7 +1799,7 @@ fn compiled_samples_rows_as_each_row_alone() {
                 .collect();
             for &rows in *rows {
                 let sampler = t
-                    .build_row_sampler(&opts, device, *weights, rows, || {})
+                    .build_row_sampler(&opts, device, *weights, rows, usize::MAX, || {})
                     .unwrap();
                 let texts = t.sample_rows_from(&sampler, params.clone(), 0, &all);
                 assert_eq!(texts.unwrap(), want, "{device:?}, {rows} rows");
@@ -1914,7 +1914,7 @@ fn rows_in_the_training_arena_sample_as_a_row_sampler() {
         for &device in &devices {
             for rows in [3, 8] {
                 let sampler = t
-                    .build_row_sampler(&opts, device, Weights::F32, rows, || {})
+                    .build_row_sampler(&opts, device, Weights::F32, rows, usize::MAX, || {})
                     .unwrap();
                 let mut want = Vec::new();
                 let each = |g| collect(&mut want, g);
@@ -1947,7 +1947,7 @@ fn rows_in_the_training_arena_sample_as_a_row_sampler() {
             each: 3,
         };
         for &device in &devices {
-            let sampler = t.build_row_sampler(&opts, device, Weights::F32, 6, || {});
+            let sampler = t.build_row_sampler(&opts, device, Weights::F32, 6, usize::MAX, || {});
             let mut want = Vec::new();
             let each = |g| collect(&mut want, g);
             t.sample_tokens_from(&sampler.unwrap(), params.clone(), 0, &s, each)

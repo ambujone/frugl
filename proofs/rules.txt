@@ -321,13 +321,15 @@ zeros-past-a-position bits open
   test: crates/frugl-codegen-cuda/tests/cuda_vs_interp.rs attention_over_a_kv_cache
 
 experts-on-demand bits open
-  if: the table is a param in host memory that nothing else reads
+  if: the table is a param in host memory, or on the disk for the CPU, that nothing else reads
   code: crates/frugl-codegen-cuda/src/cache.rs call through_cache
   code: crates/frugl-plan/src/fit.rs cache_tables
   code: crates/frugl-plan/src/report.rs cache_bytes
   code: crates/frugl-sched/src/kir.rs picks_at_once table
-  code: crates/frugl-sched/src/layout.rs cache_bytes cache_places slots_bytes
+  code: crates/frugl-sched/src/layout.rs cache_bytes cache_places held keeps_experts slots_bytes
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_keep
   test: crates/frugl-codegen-cuda/tests/cuda_vs_interp.rs experts_in_host_memory_come_when_they_are_picked
+  test: crates/frugl-train/tests/from_disk.rs experts_on_the_disk_change_no_logit
 
 # ---- The C code
 

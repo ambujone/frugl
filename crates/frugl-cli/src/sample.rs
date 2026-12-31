@@ -208,8 +208,9 @@ fn with_rows<R>(
     }
     if o.backend != Some(Backend::Interp) {
         let opts = o.c_options();
-        let sampler =
-            t.build_row_sampler(&opts, o.device(), weights, rows, || o.compiling(&opts))?;
+        let sampler = t.build_row_sampler(&opts, o.device(), weights, rows, usize::MAX, || {
+            o.compiling(&opts)
+        })?;
         o.say_no_blas(sampler.device, &sampler.gemm);
         f(Rows::Compiled(&sampler, params))
     } else {

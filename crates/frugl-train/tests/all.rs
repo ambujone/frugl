@@ -50,6 +50,7 @@ mod families;
 mod finetune;
 mod freeze;
 mod from;
+mod from_disk;
 mod from_torch;
 mod full;
 mod gemma3;

@@ -340,17 +340,14 @@ impl Kv {
     /// `i32[rows, 1, n]`, `pos` is `i32[rows, 1]`, each state has the rows
     /// as its first axis and so do the logits. Each row's values are those
     /// that the graphs of one row compute. There is no greedy graph and no
-    /// draw graph on rows. Fails for a recurrent model, since rows whose
-    /// prompts have different lengths read some tokens twice.
+    /// draw graph on rows. A recurrent model also has a `from` of
+    /// `i32[rows, 1]`.
     ///
     /// With several replies to each prompt, the prefills have a row of
     /// `idx`, `pos` and the logits for each prompt, and fill the caches of
     /// all of its replies.
     pub fn rows(&self, rows: impl Into<Replies>) -> Result<Kv, String> {
         let r: Replies = rows.into();
-        if self.recurrent {
-            return Err("its recurrent state takes one row for now".into());
-        }
         if pictures::channels(&self.step).is_some() {
             return Err("it reads pictures, which take one row for now".into());
         }
@@ -367,7 +364,7 @@ impl Kv {
                 .map(|g| crate::rows::rows(g, r.prompts, r.each))
                 .transpose()?,
             chunk: self.chunk,
-            recurrent: false,
+            recurrent: self.recurrent,
             window: self.window,
         })
     }

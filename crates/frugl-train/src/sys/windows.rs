@@ -423,6 +423,24 @@ pub fn read_exact_at(file: &File, mut buf: &mut [u8], mut offset: u64) -> std::i
     Ok(())
 }
 
+/// Fills at least the first `least` bytes of `buf` with those of `file` from
+/// `offset` on. It asks for all of `buf`, which may go past the end.
+pub fn read_most_at(file: &File, buf: &mut [u8], offset: u64, least: usize) -> std::io::Result<()> {
+    let mut have = 0;
+    while have < least {
+        match file.seek_read(&mut buf[have..], offset + have as u64)? {
+            0 => return Err(std::io::ErrorKind::UnexpectedEof.into()),
+            n => have += n,
+        }
+    }
+    Ok(())
+}
+
+/// `file` as it is. Windows does not count its cache as memory of the program.
+pub fn past_the_cache(file: File) -> File {
+    file
+}
+
 /// Writes `buf` to `file` from `offset` on.
 pub fn write_all_at(file: &std::fs::File, mut buf: &[u8], mut offset: u64) -> std::io::Result<()> {
     while !buf.is_empty() {
