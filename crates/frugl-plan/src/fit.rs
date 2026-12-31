@@ -506,10 +506,16 @@ impl Fit {
             s.push(format!("computed in pieces: {t}"));
         }
         if !self.recompute.is_empty() {
-            let extra = (self.flops - casts).saturating_sub(self.base_flops);
+            // Pieces that skip what a causal mask hides can do less work
+            // than the whole step, recomputation included.
+            let work = self.flops - casts;
+            let (extra, more, sign) = match work.checked_sub(self.base_flops) {
+                Some(n) => (n, "more", '+'),
+                None => (self.base_flops - work, "less", '-'),
+            };
             s.push(format!(
                 "recomputed in the backward pass: {}\n  \
-                 {} values, {} more per step (+{:.2}%), {} planned without recomputation",
+                 {} values, {} {more} per step ({sign}{:.2}%), {} planned without recomputation",
                 self.recompute,
                 self.recomputed,
                 fmt_flops(extra),
