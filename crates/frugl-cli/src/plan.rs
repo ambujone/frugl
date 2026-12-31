@@ -185,9 +185,10 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         }
         return Ok(());
     }
-    let fit = fit_step(at, budget, || match &trainer {
-        Some(t) => t.plan_for(&t.step, budget, target),
-        None => frugl_plan::fit_for(&g, budget, allow, target),
+    let fit = noting_slow_plan(budget, || match &trainer {
+        Some(t) => (t.plan_for(&t.step, budget, target))
+            .map_err(|e| choices::refusal(at, &e, t, &t.step, device)),
+        None => frugl_plan::fit_for(&g, budget, allow, target).map_err(|e| format!("{at}: {e}")),
     })?;
     print!("{}", fit.plan_text(budget));
     if let Some(note) = passes_through(memory, &fit) {
@@ -625,16 +626,6 @@ pub fn budget_place(path: &str, src: &str, m: &Module) -> String {
     })
 }
 
-/// Runs `fit`, which fits a training step in `budget`. An error starts with
-/// `path`, the place it is about.
-pub fn fit_step(
-    path: &str,
-    budget: Option<u64>,
-    fit: impl FnOnce() -> Result<frugl_plan::Fit, frugl_plan::FitError>,
-) -> Result<frugl_plan::Fit, String> {
-    noting_slow_plan(budget, || fit().map_err(|e| format!("{path}: {e}")))
-}
-
 /// The budget in whole MiB that leaves CUDA its own memory on a GPU with
 /// `free` bytes, if a step of `need` bytes does not leave it.
 pub fn room_on_gpu(free: u64, need: u64) -> Option<u64> {
@@ -833,7 +824,7 @@ mod tests {
             let (_, mib) = text.split_once("--budget ").unwrap();
             let mib: u64 = mib.split_once("MiB").unwrap().0.parse().unwrap();
             let budget = Some(mib << 20);
-            let fit = fit_step("p.frugl", budget, || plan(budget)).unwrap();
+            let fit = plan(budget).unwrap();
             (mib, fit.total_bytes())
         };
 
@@ -872,7 +863,7 @@ mod tests {
         // The `allow` lines are those that `frugl plan` gives for the budget
         // that leaves CUDA its own memory.
         let budget = Some((least - 1) >> 20 << 20);
-        let planned = fit_step("p.frugl", budget, || plan(budget)).unwrap_err();
+        let planned = plan(budget).unwrap_err().to_string();
         let allow = e.split_once("\n  ").map(|(_, lines)| lines).unwrap();
         assert!(
             allow.contains("with `allow store int8 for optimizer` it fits"),

@@ -11,6 +11,9 @@ use frugl_train::{CUDA_RESERVED, Device, Plans, Trainer};
 /// The most rows of a table.
 const ROWS: usize = 6;
 
+/// A smaller step fits nearly everywhere, so nobody has to choose.
+const LEAST: u64 = 1 << 30;
+
 const GIB: u64 = 1 << 30;
 const MIB: u64 = 1 << 20;
 
@@ -246,6 +249,39 @@ fn pick(rows: &[Row], most: usize) -> Vec<Row> {
     kept.into_iter().map(|i| rows[i].clone()).collect()
 }
 
+/// The plans nearest to a budget that is too small, the smallest of which takes
+/// `least` bytes, for the error that says so. Empty if they are small or if
+/// there is none.
+fn nearest(t: &Trainer, step: &Graph, target: Target, least: u64, have: &Have) -> Vec<Row> {
+    if least < LEAST || !comparable(t) {
+        return Vec::new();
+    }
+    let rows = || -> Result<Vec<Row>, FitError> {
+        let mut plans = t.plans(step, target)?;
+        let base = plans.fit(None, None)?;
+        let mut rows: Vec<Row> = Row::of(t, &base, None, None).into_iter().collect();
+        for part in [4, 7] {
+            let budget = rounded(least / 4 * part, true);
+            if budget >= base.total_bytes() {
+                continue;
+            }
+            // On a processor --host-memory is the budget.
+            let host = |m| if target.cuda() { m } else { budget };
+            let host = t.host_memory.map(host);
+            rows.extend(in_room(t, &mut plans, budget, host, have)?);
+        }
+        Ok(pick(&rows, ROWS))
+    };
+    // The error is about the budget, whatever goes wrong here.
+    rows().unwrap_or_default()
+}
+
+/// Whether the time of a step tells how long a run of `t` takes. With a reward
+/// most of it goes to the replies.
+fn comparable(t: &Trainer) -> bool {
+    t.grpo.is_none() && t.devices == 1
+}
+
 /// The options in `args` that change the step itself, each after a space.
 /// `frugl plan` and `frugl train` both take them.
 pub fn same(args: &[String]) -> String {
@@ -290,6 +326,27 @@ fn in_room(
         }
         _ => Ok(new),
     }
+}
+
+/// Why the step does not fit: `e`, with the nearest plans that do in place of
+/// the smallest budget, if there are any. It starts with `at`, the place it is
+/// about.
+pub fn refusal(at: &str, e: &FitError, t: &Trainer, step: &Graph, device: Device) -> String {
+    let text = format!("{at}: {e}");
+    let FitError::TooBig { best, .. } = e else {
+        return text;
+    };
+    let have = Have::here(device);
+    let rows = nearest(t, step, best.target, best.total_bytes(), &have);
+    let [fastest, near @ ..] = &rows[..] else {
+        return text;
+    };
+    let hint = |(_, last): &(&str, &str)| last.contains("the smallest budget that fits");
+    let (true, Some((why, _))) = (!near.is_empty(), text.rsplit_once('\n').filter(hint)) else {
+        return text;
+    };
+    let lines = lines(near, fastest.cost.time, &have, device);
+    format!("{why}\n  the nearest plans that fit:\n{}", lines.trim_end())
 }
 
 /// The table of `rows`, for `command`, which trains with the options of any of
