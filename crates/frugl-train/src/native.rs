@@ -2741,7 +2741,7 @@ impl Predict for Decoder<'_> {
         let (m, out) = match feed {
             Feed::Window(ctx, from) => {
                 if let Some(grams) = &mut self.grams {
-                    grams.window(ctx);
+                    grams.window(ctx, from);
                 }
                 let chunk = self.idx.len();
                 let short = self.short.as_ref().map(|_| crate::kv::SHORT);

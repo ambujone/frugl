@@ -17,7 +17,8 @@ use crate::safetensors::{SafeTensors, bf16_to_f32, f16_to_f32};
 use frugl_ir::Graph;
 use std::fs::File;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
 
 /// The input of a graph that reads n-gram embeddings, `f32[B, T, P]`.
 pub(crate) const INPUT: &str = "grams";
@@ -50,7 +51,9 @@ struct Shard {
 
 /// The table of a model file and the numbers of its hash.
 pub(crate) struct Table {
-    files: Vec<File>,
+    files: Arc<Vec<File>>,
+    /// How many texts asked for their rows ahead. Only the last still asks.
+    asked: Arc<AtomicUsize>,
     shards: Vec<Shard>,
     /// The values of a row and the dtype they are stored in.
     dim: usize,
@@ -203,7 +206,8 @@ impl Table {
             ));
         }
         Ok(Table {
-            files: st.into_files(),
+            files: Arc::new(st.into_files()),
+            asked: Arc::default(),
             shards,
             dim,
             dtype,
@@ -255,19 +259,56 @@ impl Table {
         failed.into_inner().unwrap()
     }
 
-    /// Reads row `row` into `out`.
-    fn row(&self, row: u64, bytes: &mut Vec<u8>, out: &mut [f32]) -> Result<(), String> {
-        let k = self.shards.partition_point(|s| s.first + s.rows <= row);
-        let s = &self.shards[k];
-        let size = match (&self.kept, self.dtype.as_str()) {
+    /// The bytes of a row in the file.
+    fn row_bytes(&self) -> usize {
+        match (&self.kept, self.dtype.as_str()) {
             (Some(kept), _) => kept.bytes(self.dim),
             (None, "F32") => 4 * self.dim,
             (None, "F8_E4M3") => self.dim,
             _ => 2 * self.dim,
-        };
-        bytes.resize(size, 0);
-        let at = s.at + (row - s.first) * bytes.len() as u64;
-        crate::sys::read_exact_at(&self.files[s.file], bytes, at).map_err(|e| {
+        }
+    }
+
+    /// The file of row `row` and where in it the row starts.
+    fn place(&self, row: u64) -> (usize, u64) {
+        let k = self.shards.partition_point(|s| s.first + s.rows <= row);
+        let s = &self.shards[k];
+        (s.file, s.at + (row - s.first) * self.row_bytes() as u64)
+    }
+
+    /// Asks the disk for the rows of the tokens `text[from..]` and returns at
+    /// once. The rows of a long prompt lie all over the table, 16 for each
+    /// token of Qwen 4. So the model computes its first tokens while those of
+    /// the later ones come.
+    fn read_ahead(&self, text: &[u32], from: usize) {
+        /// The tokens whose rows are there as soon without this.
+        const FEW: usize = 64;
+        if text.len().saturating_sub(from) <= FEW {
+            return;
+        }
+        let places: Vec<_> = (from..text.len())
+            .flat_map(|p| self.rows(text, p).map(|row| self.place(row)))
+            .collect();
+        let (files, bytes) = (self.files.clone(), self.row_bytes());
+        let asked = self.asked.clone();
+        let this = asked.fetch_add(1, Relaxed) + 1;
+        // Without the thread each call of the model waits for its own rows.
+        let _ = std::thread::Builder::new().spawn(move || {
+            for (file, at) in places {
+                // The disk works for the next prompt now.
+                if asked.load(Relaxed) != this {
+                    return;
+                }
+                crate::sys::read_soon(&files[file], at, bytes);
+            }
+        });
+    }
+
+    /// Reads row `row` into `out`.
+    fn row(&self, row: u64, bytes: &mut Vec<u8>, out: &mut [f32]) -> Result<(), String> {
+        let (file, at) = self.place(row);
+        bytes.resize(self.row_bytes(), 0);
+        crate::sys::read_exact_at(&self.files[file], bytes, at).map_err(|e| {
             format!(
                 "cannot read the table of n-gram embeddings: {}",
                 crate::io_message(&e)
@@ -329,10 +370,12 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// Makes `tokens` the text.
-    pub fn window(&mut self, tokens: &[u32]) {
+    /// Makes `tokens` the text, of which the model reads those from token
+    /// `from` on next.
+    pub fn window(&mut self, tokens: &[u32], from: usize) {
         self.text.clear();
         self.text.extend(tokens);
+        self.table.read_ahead(&self.text, from);
     }
 
     /// Makes `token` the last one of the text, at position `pos`.

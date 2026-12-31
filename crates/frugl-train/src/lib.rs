@@ -3023,7 +3023,7 @@ impl<F: Float> Predict for Cached<'_, F> {
         match feed {
             Feed::Window(ctx, from) => {
                 if let Some(grams) = &mut self.grams {
-                    grams.window(ctx);
+                    grams.window(ctx, from);
                 }
                 let mut row = Vec::new();
                 let short = kv.short.as_ref().map(|_| kv::SHORT);
