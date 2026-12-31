@@ -3491,13 +3491,14 @@ int main(void)
        would be 61, so they stay in 19 blocks of 936 columns, which are 256
        KiB. With tb 65 rows of 16384 values are runs of 64 and 1, and 4 MiB
        hold 63 of the 64 rows of 16385 values, which stay in one block. 8
-       rows of C are dot products without the library, which need rows of
-       whole blocks of codes: with tb they are 64 apart. */
+       rows of C are dot products without the library with tb, which need
+       rows of whole blocks of codes, so these are 64 apart. Without tb
+       they are one block. */
     static const int cases[9][5] = {{127, 37, K, 3, -1},     {128, 5, 9, 1, 1},
                                     {130, 37, K, 3, -1},     {130, 37, 30000, 2, -1},
                                     {130, 16384, 70, 2, 2},  {130, N, 70, -19, 2},
                                     {130, 65, 16384, 2, 2},  {130, 64, 16385, 2, -1},
-                                    {8, 37, 63, 0, 0}};
+                                    {8, 37, 63, -1, 0}};
     int threads = frugl_pool_threads(&pool), want_calls;
     uint32_t x = 1;
     int s, kind, ta, tb, i, j, l;
@@ -3734,12 +3735,10 @@ fn products_that_pick_the_same_matrix_run_as_one() {
     const MAIN: &str = r#"
 #include <stdlib.h>
 #if defined(NO_MEMORY)
-#define calloc(count, size) ((void)(count), (void)(size), NULL)
 #define malloc(size) ((void)(size), NULL)
 #endif
 #include "frugl_rt.h"
 #undef malloc
-#undef calloc
 FRUGL_POOL(pool)
 enum { BATCH = 90, M = 2, N = 64, K = 96, LD = 96, MATS = 7, C = BATCH * M * (LD + 3) };
 static float a[BATCH * M * LD], wide[MATS * LD * LD], c[C], want[C];
