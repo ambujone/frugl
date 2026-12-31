@@ -1,9 +1,7 @@
 # Connect Open WebUI, LangChain or LiteLLM to your LLM
 
 <a id="connect-your-tools"></a>
-**You get a chat page in your browser, an agent or a proxy that asks your own model.** Each part has the lines to copy. For
-OpenCode, Codex, Claude Code and other coding agents copy a line from [Your coding agent on your own
-computer](coding-agents.md).
+**You get a chat page in your browser, an agent or a proxy that asks your own model.** Each part has the lines to copy.
 
 ## Start the server
 
@@ -14,13 +12,17 @@ Take a model that calls tools, such as [Dory 2.0
 frugl serve nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16 --weights q4 --context 32768
 ```
 
-Leave it running and open a second terminal for the rest. [Serve a model to your apps](serve.md) has the options.
+It answers at `http://127.0.0.1:8080/v1`. Leave it running and open a second terminal for the rest. [Serve a model to your
+apps](serve.md) has the options.
 
-<a id="with-open-webui-opencode-and-langchain"></a><a id="with-open-webui-and-langchain"></a>
-## With Open WebUI
+For OpenCode, Codex, Claude Code and other coding agents copy a line from [Your coding agent on your own
+computer](coding-agents.md).
 
-[Open WebUI](https://github.com/open-webui/open-webui) is a chat page for your browser. With
-[uv](https://docs.astral.sh/uv/) installed, start it and open `http://127.0.0.1:3000`:
+<a id="with-open-webui-opencode-and-langchain"></a><a id="with-open-webui-and-langchain"></a><a id="with-open-webui"></a>
+## Chat in your browser with Open WebUI
+
+[Open WebUI](https://github.com/open-webui/open-webui) is a chat page in your browser for the model that `frugl serve` runs.
+With [uv](https://docs.astral.sh/uv/) installed, start it and open `http://127.0.0.1:3000`:
 
 ```
 WEBUI_AUTH=False DATA_DIR=~/.open-webui OPENAI_API_BASE_URL=http://127.0.0.1:8080/v1 OPENAI_API_KEY=none uvx --python 3.12 open-webui@0.14.3 serve --host 127.0.0.1 --port 3000
@@ -28,9 +30,11 @@ WEBUI_AUTH=False DATA_DIR=~/.open-webui OPENAI_API_BASE_URL=http://127.0.0.1:808
 
 In Docker Desktop give it the URL `http://host.docker.internal:8080/v1`.
 
-## With LangChain
+<a id="with-langchain"></a>
+## Build an agent with LangChain
 
-An agent of [LangChain](https://github.com/langchain-ai/langchain) calls your Python functions. Save this as `agent.py`:
+An agent of [LangChain](https://github.com/langchain-ai/langchain) asks the model of `frugl serve` and calls your
+Python functions. Save this as `agent.py`:
 
 ```python
 from langchain.agents import create_agent
@@ -52,10 +56,11 @@ Run it:
 uv run --with langchain==1.7.1 --with langchain-openai==1.8.11 agent.py
 ```
 
-## With LiteLLM
+<a id="with-litellm"></a>
+## Call your model through LiteLLM
 
 [LiteLLM](https://github.com/BerriAI/litellm) reaches `frugl serve` through its OpenAI provider. These steps ran on a Mac with
-frugl 0.5.7 and LiteLLM 1.113.3. On another computer leave out `--backend metal`. Start the server:
+frugl 0.5.7 and LiteLLM 1.113.3. On another computer leave out `--backend metal`. Stop the server from the top of this page with Ctrl-C and start this one:
 
 ```
 frugl serve HuggingFaceTB/SmolLM2-135M-Instruct --backend metal

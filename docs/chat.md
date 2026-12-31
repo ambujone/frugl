@@ -34,7 +34,8 @@ The name is the model's id on Hugging Face. Type a message and press Enter. The 
 
 Run the commands with files of the repo in the folder that [holds `examples`](install.md#get-the-examples).
 
-## Set how it answers
+<a id="set-how-it-answers"></a>
+## Set the system prompt, the temperature and the context
 
 | Option | What it does | Without it |
 |---|---|---|
@@ -51,7 +52,7 @@ knows and what it does with thinking and tools.
 
 ## Ask from a script
 
-frugl reads one message a line, so it also answers in a pipe:
+`frugl chat` reads one message a line, so it also answers in a pipe:
 
 ```
 $ printf 'What is the capital of France?\nAnd of Italy?\n' | frugl chat HuggingFaceTB/SmolLM2-135M-Instruct --temperature 0
@@ -68,7 +69,7 @@ and exits with an error.
 
 ## Download a large model in 4 bits
 
-A model with 32 billion parameters takes 24 GB of disk in place of 66 GB if you round it to 4 bits while it downloads:
+A model with 32 billion parameters takes 24 GB of disk in place of 66 GB if frugl rounds it to 4 bits while it downloads:
 
 ```
 frugl download revy1/CodeV-T1-32B-RL --weights q4
@@ -81,17 +82,17 @@ one.
 
 ## Get a model that asks for a login
 
-Some models are gated, such as Llama 3.2. You need an access token:
+frugl downloads a gated model, such as Llama 3.2, with your access token from Hugging Face:
 
 1. Accept the license on the model's page on Hugging Face.
 2. Create a token at [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens).
 3. Set `HF_TOKEN` to it. If you logged in with `hf auth login`, frugl uses that token.
 
-<a id="an-adapter-that-you-trained-in-the-cloud"></a>
-## Use an adapter that you trained in the cloud
+<a id="an-adapter-that-you-trained-in-the-cloud"></a><a id="use-an-adapter-that-you-trained-in-the-cloud"></a>
+## Run a LoRA adapter from PEFT or Unsloth
 
-PEFT and Unsloth save a LoRA adapter as a folder with `adapter_model.safetensors` and `adapter_config.json`. Give frugl
-the folder:
+`frugl chat` and `frugl serve` run a LoRA adapter that you trained in the cloud with PEFT or Unsloth. Give frugl
+the folder with `adapter_model.safetensors` and `adapter_config.json`:
 
 ```
 echo "What is the capital of France?" | frugl chat my-adapter
@@ -132,7 +133,7 @@ If the config names no base model or one ending in `-bnb-4bit`, the error says w
 <a id="questions-about-a-picture"></a>
 ## Ask about a picture
 
-Qwen 3.5 models also read pictures. `--image` shows one with your first message:
+With a Qwen 3.5 model `frugl chat` also reads pictures. `--image` shows one with your first message:
 
 ```
 frugl chat Qwen/Qwen3.5-0.8B --image photo.jpg
@@ -202,7 +203,8 @@ You get one JSON line for each reply, in order:
   "$(cat tickets/system.txt)"`. It goes to every prompt that has no system message, so the lines need only `{"prompt":
   "..."}`.
 
-## Where the files go
+<a id="where-the-files-go"></a>
+## Where frugl stores the models
 
 - **The folder.** frugl downloads with `curl` to `~/.cache/frugl/hf/HuggingFaceTB/SmolLM2-135M-Instruct`, or under
   `$XDG_CACHE_HOME/frugl/hf` if that is set. Later runs read the files there without asking Hugging Face.
