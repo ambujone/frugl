@@ -1,4 +1,4 @@
-// The guides work without this file. It adds the copy buttons, the marked heading and the search.
+// The guides work without this file. It adds the copy buttons, the button for the look, the marked heading and the search.
 "use strict";
 (() => {
   const all = (what, inside = document) => [...inside.querySelectorAll(what)];
@@ -26,6 +26,22 @@
     };
   }
   for (const link of all(".at")) link.addEventListener("click", async () => told(link, await copy(link.href), "Link copied"));
+
+  // The button for the look. The page follows the computer until you press it and then keeps your choice.
+  const button = document.querySelector("#look"), light = matchMedia("(prefers-color-scheme: light)");
+  const shows = () => (document.documentElement.dataset.look || (light.matches ? "light" : "dark")) === "light";
+  const tell = () => button.setAttribute("aria-pressed", shows());
+  const again = () => { try { look(localStorage.getItem("guides-look")); } catch {} tell(); };
+  button.onclick = () => {
+    look(shows() ? "dark" : "light");
+    try { localStorage.setItem("guides-look", document.documentElement.dataset.look); } catch {}
+    tell();
+  };
+  light.addEventListener("change", tell);
+  // Another tab, or a page that the Back button brings back, takes the choice too.
+  addEventListener("storage", again);
+  addEventListener("pageshow", again);
+  tell();
 
   // Only a block that scrolls needs a stop of the Tab key.
   const boxes = all("pre, .table");

@@ -140,6 +140,14 @@ GROUPS = {
         "add-a-backend": "Add a new chip",
     },
 }
+# Runs before the first paint, so that a page never shows the other look first. guides.js calls it for the button.
+LOOK = """function look(is) {
+  if (is !== "light" && is !== "dark") return;
+  const page = document.documentElement;
+  page.dataset.look = page.style.colorScheme = is;
+  for (const bar of document.querySelectorAll("[name=theme-color]")) bar.content = is === "light" ? "#ffffff" : "#0f0f11";
+}
+try { look(localStorage.getItem("guides-look")); } catch {}"""
 ORDER = [name for group in GROUPS.values() for name in group]
 
 # The logo as the home page has it.
@@ -343,9 +351,11 @@ def blocks(name, lines, seen):
             end = next((j for j in range(i, len(lines)) if lines[j] == "</picture>"), None)
             if end is None:
                 stop(name, "a picture has no end")
-            # The page is dark for every reader.
-            text = "\n".join(lines[i:end + 1]).replace("(prefers-color-scheme: dark)", "all")
-            out.append(re.sub(r"<(?:img|source) [^>]*>", lambda m: sized(name, m[0]), text))
+            text = re.sub(r"<(?:img|source) [^>]*>", lambda m: sized(name, m[0]), "\n".join(lines[i:end + 1]))
+            # The button for the look does not reach a <source>, so guides.css shows one of two pictures.
+            if m := re.search(r'<source media="\(prefers-color-scheme: dark\)" srcset="([^"]+)"[^>]*>\n *(<img src=")([^"]+)("[^>]*>)', text):
+                text = f'<p>{m[2]}{m[1]}{m[4][:-1]} class="for-dark">{m[2]}{m[3]}{m[4][:-1]} class="for-light"></p>'
+            out.append(text)
             i = end + 1
         elif line.startswith((">", "    ", "####", "---", "<details", "<picture")):
             stop(name, f"a line starts with {line[:12]!r}")
@@ -455,7 +465,10 @@ def page(name):
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="theme-color" content="#0f0f11">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0f0f11" media="(prefers-color-scheme: dark)">
+<script>{LOOK}</script>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="guides.css">
 <script src="guides.js" defer></script>
@@ -469,6 +482,7 @@ def page(name):
 <button type="button" popovertarget="guides">Guides</button>
 {'<button type="button" popovertarget="contents">On this page</button>' if contents else ""}
 <button type="button" id="find" aria-label="Search the guides"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4.5 4.5"/></svg><span>Search the guides</span><kbd>/</kbd></button>
+<button type="button" id="look" aria-label="Light look"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M10 2.5a7.5 7.5 0 0 1 0 15z" fill="currentColor"/></svg></button>
 <nav aria-label="Site"><a href="guide.html">Guides</a><a href="install.html">Install</a><a href="https://github.com/ambujone/frugl">GitHub</a></nav>
 </div>
 </header>
