@@ -8,6 +8,7 @@ mod tiny;
 
 use crate::datafile::{self, FEWEST, NotText, asked_once, first_few, shuffled};
 use crate::export::ollama;
+use crate::folder::Columns;
 use crate::new::lora_on_gguf;
 use crate::options::{parse_budget, parse_weights};
 use crate::score::asks;
@@ -1507,6 +1508,9 @@ fn open(o: &Options, mut found: Found) -> Result<Next, String> {
         }
         write_file(&o.out, "train.jsonl", &train)?;
         write_file(&o.out, "val.jsonl", &val)?;
+        if let Some(columns) = &found.columns {
+            write_file(&o.out, Columns::FILE, &columns.json())?;
+        }
         if let Some(system) = &system {
             // Programs send the file as it is, so it ends where the message does.
             let name = if found.pictures {

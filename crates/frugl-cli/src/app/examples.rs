@@ -5,6 +5,7 @@ use crate::datafile::{
     self, FEWEST, INSIDE, LABELS, NotText, TEXTS, chat, chat_line, first_few, object,
 };
 use crate::decided::{self, Decided, decisions};
+use crate::folder::Columns;
 use crate::job::{lines, rows_on};
 use crate::right::are_labels;
 use crate::table::{self, Stop, Table};
@@ -394,17 +395,23 @@ fn decided_by(table: &Table, question: &[usize], answer: usize) -> Decided {
 /// The rows of the CSV file `text` as conversations that start with the
 /// system message `system`, and whether the first line names the columns.
 /// Otherwise it is a row as well. With `accepted` it leaves out the answers that a
-/// column of the file refuses, and the last text says which.
+/// column of the file refuses, and the last text says which. The columns are those
+/// that the model `learned` of another table or the ones whose names say it.
 pub fn asked(
     text: &str,
     system: Option<&str>,
     accepted: bool,
+    learned: Option<&Columns>,
 ) -> Result<(Vec<Conversation>, bool, Option<String>), Vec<String>> {
+    let same = |t: &Table, name: Option<&String>| table::called(&t.names, name?);
+    let same_text = |t: &Table| same(t, learned.map(|l| &l.text));
+    let same_label = |t: &Table| same(t, learned.and_then(|l| l.labels.first()));
     // `frugl new` and `frugl predict` choose the same columns. In a table of two
     // one name says enough.
     let pick = |t: &Table| {
-        let answer = table::known(&t.names, &LABELS, &[]);
-        let question = table::known(&t.names, &TEXTS, answer.as_slice());
+        let text = same_text(t);
+        let answer = same_label(t).or_else(|| table::known(&t.names, &LABELS, text.as_slice()));
+        let question = text.or_else(|| table::known(&t.names, &TEXTS, answer.as_slice()));
         match (question, answer) {
             (Some(q), Some(a)) => Some((q, a)),
             (Some(q), None) if t.names.len() == 2 => Some((q, 1 - q)),
@@ -417,8 +424,10 @@ pub fn asked(
         let has = |list: &[&str]| {
             (t.names.iter()).any(|n| list.iter().any(|k| n.eq_ignore_ascii_case(k)))
         };
+        let text = has(&TEXTS) || same_text(t).is_some();
+        let label = has(&LABELS) || same_label(t).is_some();
         let two = t.names.len() == 2 && table::like_names(&t.names);
-        has(&TEXTS) && has(&LABELS) || two && (has(&TEXTS) || has(&LABELS))
+        text && label || two && (text || label)
     };
     let (table, named) = ready(Table::of_text(text), names)?;
     let (question, answer) = match pick(&table) {
@@ -1087,8 +1096,12 @@ mod tests {
     /// of two that could be it.
     #[test]
     fn a_score_reads_the_columns_that_were_learned() {
-        let first = |text: &str| {
-            let (rows, named, _) = asked(text, None, true)?;
+        let first = |text: &str, learned: Option<[&str; 2]>| {
+            let learned = learned.map(|[text, label]| Columns {
+                text: text.into(),
+                labels: vec![label.into()],
+            });
+            let (rows, named, _) = asked(text, None, true, learned.as_ref())?;
             assert!(named && rows.len() == 1, "{text}");
             let [q, a] = [0, 1].map(|i| rows[0].messages[i].content.clone());
             Ok::<_, Vec<String>>((q, a))
@@ -1101,7 +1114,18 @@ mod tests {
             "said,label\nq,a\n",
             "sentiment,said\na,q\n",
         ] {
-            assert_eq!(first(text), Ok(("q".into(), "a".into())), "{text}");
+            assert_eq!(first(text, None), Ok(("q".into(), "a".into())), "{text}");
+        }
+        // What the model learned comes before the usual names.
+        for text in [
+            "subject,message,topic,team\nq,x,x,a\n",
+            "message,label,Team,Subject\nx,x,a,q\n",
+            "subject,message,label\nq,x,a\n",
+            "text,topic,team\nq,x,a\n",
+            "comment,text,label\nx,q,a\n",
+        ] {
+            let row = first(text, Some(["subject", "team"]));
+            assert_eq!(row, Ok(("q".into(), "a".into())), "{text}");
         }
         for text in [
             "text,label,label\nq,x,a\n",
@@ -1109,7 +1133,7 @@ mod tests {
             "comment,review,label\nx,q,a\n",
             "text,topic,category\nq,x,a\n",
         ] {
-            let e = first(text).unwrap_err().concat();
+            let e = first(text, None).unwrap_err().concat();
             assert!(e.contains("Name the one with the questions"), "{text} {e}");
         }
     }
@@ -1119,12 +1143,12 @@ mod tests {
     #[test]
     fn a_refused_answer_is_not_the_right_one() {
         let text = "question,answer,accepted\nq1,a1,yes\nq1,b1,no\nq2,b2,no\n";
-        let (rows, _, left) = asked(text, None, true).unwrap();
+        let (rows, _, left) = asked(text, None, true, None).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].messages[1].content, "a1");
         let said = "2 rows (lines 3 and 4) that \"accepted\" does not accept, ";
         assert!(left.unwrap().starts_with(said));
-        let doubt = asked(&text.replace("yes", "maybe"), None, true).unwrap();
+        let doubt = asked(&text.replace("yes", "maybe"), None, true, None).unwrap();
         assert_eq!(doubt.0.len(), 3);
         assert!(
             doubt
@@ -1132,8 +1156,8 @@ mod tests {
                 .unwrap()
                 .starts_with("a column \"accepted\" that may say")
         );
-        assert_eq!(asked(text, None, false).unwrap().0.len(), 3);
-        let none = asked(&text.replace("yes", "no"), None, true).unwrap_err();
+        assert_eq!(asked(text, None, false, None).unwrap().0.len(), 3);
+        let none = asked(&text.replace("yes", "no"), None, true, None).unwrap_err();
         assert!(
             none[0].contains("only answers that were refused"),
             "{none:?}"

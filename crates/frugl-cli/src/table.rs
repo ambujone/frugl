@@ -351,6 +351,15 @@ impl Table {
     }
 }
 
+/// The only column with the name `name`, or else the only one in other capitals.
+pub fn called(names: &[String], name: &str) -> Option<usize> {
+    let only = |same: &dyn Fn(&str) -> bool| {
+        let mut all = (0..names.len()).filter(|&c| same(names[c].trim()));
+        all.next().filter(|_| all.next().is_none())
+    };
+    only(&|n| n == name).or_else(|| only(&|n| n.eq_ignore_ascii_case(name)))
+}
+
 /// The column whose name is in `list`: the one with the first name of it or
 /// else the only one of the others. `None` if two could be it. Never one of
 /// `not`.
