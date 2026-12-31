@@ -1,18 +1,10 @@
 # Changelog
 
-User-visible changes in each release. A pull request that changes what users see adds a line under Unreleased.
+User-visible changes in each release.
 
 ## Unreleased
 
-- Keep what your `qwen3:0.6b` learned in a file of 20 MB in place of 523 MB: `frugl export cafe --gguf -o cafe-lora.gguf` writes only the LoRA and `llama-server --lora` of llama.cpp puts it on top of the model. `--base` names the GGUF file of the model if you trained on the files of Hugging Face. frugl stops if that is another model.
-- Take the best token of a large vocabulary with `topk(x, 1)` in far less memory: a greedy search over 3,616 tokens plans 1.0 GiB in place of 15.6 GiB.
-- Turn Dutch recordings into text on your computer with one program that you can read: [examples/speech](examples/speech/README.md) wrote the same text as TinyASR's own program for 100 of 100 recordings.
-- Stop a long `frugl predict -o FILE` and keep the answers that are done: each row is in the file as soon as it has its answer. An older FILE is emptied at the first answer.
-- Copy one command if Ollama has a model of that name already: what `frugl train` prints then has the options that you gave.
-- Read the output of a run as soon as `frugl status` says that it is done: the commands for what to do next are always in it now.
-- Wait less for the first step on an NVIDIA GPU: a LoRA of `Qwen3-4B` in q4 shows its first loss after 14.8 s in place of 15.9 s.
-- Plan a LoRA of a model with 32 billion parameters on a computer with little memory: `--host-memory 8GiB` leaves the frozen weights that have no room on your disk and reads them there in each step. For Qwen2.5-32B in 4 bits on 1,024 tokens `frugl plan` shows 6.48 GiB of the GPU and 6.22 GiB of the computer's memory for the weights that wait. `frugl train` takes the option too. [How it works](docs/more-than-your-card-holds.md#frozen-weights-on-the-disk).
-- Teach NVIDIA's Nemotron-Labs-Cascade-3-30B-A3B to call tools on one free Kaggle GPU of 16 GB: 300 steps take 29 minutes and 12.8 GiB of the GPU. Then it got 45 of 60 calls right with tools that it never saw, against 36 before with the format written in its prompt. [Copy two lines](docs/more-than-your-card-holds.md#teach-a-30b-model-on-one-free-gpu).
+Each change has a file of its own in [changelog](changelog).
 
 ## 0.5.17 (2026-12-30)
 

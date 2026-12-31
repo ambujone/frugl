@@ -238,9 +238,10 @@ style.
 ## Changelog
 
 If your change is something users will notice (a new feature, a
-fixed bug or a change in output), add a line under Unreleased in
-[CHANGELOG.md](CHANGELOG.md). Say what changed for the user in one or two
-sentences. Releases take their notes from that section.
+fixed bug or a change in output), add a file such as `changelog/faster-plans.md`
+with one line that starts with `- ` and says what changed for the user in one or
+two sentences. The release puts these files into [CHANGELOG.md](CHANGELOG.md),
+so two pull requests never change the same line.
 
 ## AI tools
 
