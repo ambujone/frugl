@@ -1333,6 +1333,31 @@ static inline void frugl_pack_a(const frugl_gemm *g, int i0, int mc, int k0, int
     }
 }
 
+#if defined(FRUGL_F8)
+/* Eight ints in an AVX2 register, for the codes of q8 and q4. */
+typedef int32_t frugl_i8 __attribute__((vector_size(32)));
+
+/* Eight bytes as signed ints. */
+static inline frugl_i8 frugl_i8_bytes(const uint8_t *q)
+{
+#if defined(__clang__)
+    typedef int8_t codes __attribute__((vector_size(8)));
+    codes c;
+    memcpy(&c, q, sizeof c);
+    return __builtin_convertvector(c, frugl_i8);
+#else
+    /* GCC 13 compiles that to a shift for each code. This is one
+     * instruction, which the function of immintrin.h stands for too. */
+    typedef char codes __attribute__((vector_size(16)));
+    typedef long long halves __attribute__((vector_size(16)));
+    long long low;
+    memcpy(&low, q, sizeof low);
+    halves c = {low, 0};
+    return (frugl_i8)__builtin_ia32_pmovsxbd256((codes)c);
+#endif
+}
+#endif
+
 #if defined(FRUGL_GEMM_VECTORS)
 /* Writes the n values of B from i on as floats. The loops of bf16 values and
  * of a block of q8 or q4 have a fixed length, so compilers make vectors of
@@ -1348,6 +1373,21 @@ static inline void frugl_gemm_widen(const frugl_gemm *g, ptrdiff_t i, int n, flo
         for (; l + FRUGL_QBLOCK <= n; l += FRUGL_QBLOCK) {
             enum { H = FRUGL_QBLOCK / 2 };
             float scale = frugl_bf16_load(g->bs[(i + l) / FRUGL_QBLOCK]);
+#if defined(FRUGL_F8) && FRUGL_QBLOCK == 32
+            /* GCC 13 runs the loops below at a quarter of this speed. */
+            const uint8_t *q = g->bq + (g->q4 ? (i + l) / 2 : i + l);
+            frugl_i8 c0 = frugl_i8_bytes(q), c1 = frugl_i8_bytes(q + 8), c2, c3;
+            if (g->q4) {
+                c2 = (c0 >> 4 & 15) - 8, c3 = (c1 >> 4 & 15) - 8;
+                c0 = (c0 & 15) - 8, c1 = (c1 & 15) - 8;
+            } else {
+                c2 = frugl_i8_bytes(q + 16), c3 = frugl_i8_bytes(q + 24);
+            }
+            frugl_f8_store(to + l, __builtin_convertvector(c0, frugl_f8) * scale);
+            frugl_f8_store(to + l + 8, __builtin_convertvector(c1, frugl_f8) * scale);
+            frugl_f8_store(to + l + H, __builtin_convertvector(c2, frugl_f8) * scale);
+            frugl_f8_store(to + l + H + 8, __builtin_convertvector(c3, frugl_f8) * scale);
+#else
             int32_t c[FRUGL_QBLOCK];
             if (g->q4) {
                 const uint8_t *q = g->bq + (i + l) / 2;
@@ -1362,6 +1402,7 @@ static inline void frugl_gemm_widen(const frugl_gemm *g, ptrdiff_t i, int n, flo
             }
             for (r = 0; r < FRUGL_QBLOCK; r++)
                 to[l + r] = (float)c[r] * scale;
+#endif
         }
     for (; l < n; l++)
         to[l] = frugl_gemm_b(g, i + l);
@@ -1373,6 +1414,24 @@ static inline void frugl_gemm_widen(const frugl_gemm *g, ptrdiff_t i, int n, flo
 static inline void frugl_pack_b(const frugl_gemm *g, int j0, int nc, int k0, int kc, float *bp)
 {
     int jr, jj, l;
+#if defined(FRUGL_GEMM_VECTORS)
+    if (!g->tb && !g->b) {
+        /* The rows of B widen in whole blocks of q8 and q4, which
+         * frugl_gemm_widen takes at once. A panel can be narrower. */
+        for (jj = 0; jj < nc; jj += FRUGL_QBLOCK)
+            for (l = 0; l < kc; l++) {
+                float w[FRUGL_QBLOCK];
+                int n = nc - jj < FRUGL_QBLOCK ? nc - jj : FRUGL_QBLOCK;
+                if (n < FRUGL_QBLOCK)
+                    memset(w, 0, sizeof w);
+                frugl_gemm_widen(g, (ptrdiff_t)(k0 + l) * g->ldb + j0 + jj, n, w);
+                for (jr = 0; jr < n; jr += FRUGL_NR)
+                    memcpy(bp + (ptrdiff_t)(jj + jr) * kc + l * FRUGL_NR, w + jr,
+                           sizeof(float) * FRUGL_NR);
+            }
+        return;
+    }
+#endif
     for (jr = 0; jr < nc; jr += FRUGL_NR, bp += (ptrdiff_t)FRUGL_NR * kc) {
         int nr = nc - jr < FRUGL_NR ? nc - jr : FRUGL_NR;
         ptrdiff_t at = g->tb ? (ptrdiff_t)(j0 + jr) * g->ldb + k0
@@ -1389,9 +1448,6 @@ static inline void frugl_pack_b(const frugl_gemm *g, int j0, int nc, int k0, int
         else if (g->b)
             frugl_gemm_turn(g->b + at, g->ldb, nr, kc, FRUGL_NR, bp);
 #if defined(FRUGL_GEMM_VECTORS)
-        else if (!g->tb)
-            for (l = 0; l < kc; l++)
-                frugl_gemm_widen(g, at + (ptrdiff_t)l * g->ldb, nr, bp + l * FRUGL_NR);
         else
             /* Whole blocks of q8 and q4, which frugl_gemm_widen takes at once. */
             for (l = 0; l < kc; l += FRUGL_QBLOCK) {
@@ -1993,31 +2049,6 @@ static inline float frugl_bf16_dot(const frugl_gemm *g, int i, int j)
         sum = sum + acc[r];
     return sum;
 }
-
-#if defined(FRUGL_F8)
-/* Eight ints in an AVX2 register, for the codes of q8 and q4. */
-typedef int32_t frugl_i8 __attribute__((vector_size(32)));
-
-/* Eight bytes as signed ints. */
-static inline frugl_i8 frugl_i8_bytes(const uint8_t *q)
-{
-#if defined(__clang__)
-    typedef int8_t codes __attribute__((vector_size(8)));
-    codes c;
-    memcpy(&c, q, sizeof c);
-    return __builtin_convertvector(c, frugl_i8);
-#else
-    /* GCC 13 compiles that to a shift for each code. This is one
-     * instruction, which the function of immintrin.h stands for too. */
-    typedef char codes __attribute__((vector_size(16)));
-    typedef long long halves __attribute__((vector_size(16)));
-    long long low;
-    memcpy(&low, q, sizeof low);
-    halves c = {low, 0};
-    return (frugl_i8)__builtin_ia32_pmovsxbd256((codes)c);
-#endif
-}
-#endif
 
 /* The dot product of the k values of op(A) row i and op(B) column j, for
  * B in q8 or q4. If A's rows and B's rows as stored run along k, each
