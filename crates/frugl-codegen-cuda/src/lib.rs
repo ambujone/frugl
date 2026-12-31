@@ -1500,8 +1500,9 @@ fn b_is_weights(p: &KernelProgram, g: &Gemm) -> bool {
 /// models of one arena share it, so they need the most that any of them does.
 /// A GEMM that stops at a limit needs at most this.
 ///
-/// A widened slice of B is at most 16 MiB, but A in f16 grows with A: it
-/// takes 2 bytes per value. A GEMM that sorts its rows keeps them and those of
+/// A widened slice of B is at most 16 MiB, or about four times as many rows as C has
+/// where each slice adds to all of C. A in f16 grows with A: it takes 2 bytes per
+/// value. A GEMM that sorts its rows keeps them and those of
 /// C there too.
 pub fn wide_bytes(p: &KernelProgram, widen: Widen) -> u64 {
     // FRUGL_CUDA_WIDE, and the f32 values of a frugl_cuda_factors.
@@ -1517,8 +1518,10 @@ pub fn wide_bytes(p: &KernelProgram, widen: Widen) -> u64 {
         // B's rows as stored and their length, and A in f16.
         let (rows, cols) = if g.tb { (g.n, g.k) } else { (g.k, g.n) };
         let a = f16(g.m * g.k);
-        // As frugl_cuda_step.
-        let step = match WIDE / cols {
+        // As frugl_cuda_step. A GEMM that sorts its rows has short slices.
+        let sums = if g.tb || gemv::sorts(g) { 0 } else { g.m };
+        let step = match (WIDE / cols).max(4 * sums) {
+            _ if sums > 0 && sums >= rows / 4 => rows,
             fits @ 8.. => fits / 8 * 8,
             fits => fits.max(1),
         };
