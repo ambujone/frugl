@@ -604,8 +604,9 @@ fn score_of_running_text_is_a_loss() {
 #[test]
 fn the_page_for_agents_has_commands_that_exist() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let page = std::fs::read_to_string(root.join("docs/skills/frugl/SKILL.md")).unwrap();
-    let page = page.replace("\\\n", " ");
+    let read =
+        |name: &str| std::fs::read_to_string(root.join("docs/skills/frugl").join(name)).unwrap();
+    let page = (read("SKILL.md") + &read("model.md")).replace("\\\n", " ");
     let (mut seen, mut block) = (0, false);
     for line in page.lines() {
         block ^= line.starts_with("```");

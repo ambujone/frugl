@@ -600,6 +600,8 @@ fn skill_prints_the_page_for_agents() {
     let read = |file: &str| std::fs::read_to_string(root.join(file)).unwrap();
     let page = read("docs/skills/frugl/SKILL.md");
     assert_eq!(stdout(frugl(&["skill"])), page);
+    let model = read("docs/skills/frugl/model.md");
+    assert_eq!(stdout(frugl(&["skill", "model"])), model);
     assert!(!frugl(&["skill", "x"]).status.success());
     let help = stdout(frugl(&["help"]));
     let line = help.lines().nth(1).unwrap();
@@ -616,12 +618,12 @@ fn skill_prints_the_page_for_agents() {
     }
 }
 
-/// The complete program of `frugl skill` passes `frugl check` without a
+/// The complete program of `frugl skill model` passes `frugl check` without a
 /// warning, is in the style of `frugl fmt` and learns from a text. What its
 /// comment says of the mask and what the page says of the loss is true.
 #[test]
 fn the_program_of_the_skill_trains() {
-    let page = stdout(frugl(&["skill"])).replace("\r\n", "\n");
+    let page = stdout(frugl(&["skill", "model"])).replace("\r\n", "\n");
     let mut programs = page.split("```frugl\n").skip(1);
     let program = programs.next().unwrap().split("```").next().unwrap();
     assert!(programs.next().is_none(), "the page has one program");
