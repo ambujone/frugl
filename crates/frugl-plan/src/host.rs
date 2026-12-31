@@ -75,7 +75,7 @@ const BUS: f64 = 12e9;
 
 /// Bytes a second that a computer reads from its disk in order. Many disks are
 /// faster.
-const DISK: f64 = 1e9;
+pub(crate) const DISK: f64 = 1e9;
 
 /// Bytes that frugl keeps for a node of the graph of a step while it trains:
 /// graphs, plans and what malloc can not give back. Measured with LoRAs of
