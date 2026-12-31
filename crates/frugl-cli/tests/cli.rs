@@ -5232,7 +5232,7 @@ fn new_warns_of_a_class_that_no_test_ran() {
 /// than its smallest plan with all weights in `memory`, with the bits of the
 /// interpreter and of a run that holds them all.
 #[cfg(unix)]
-fn trains_in_rows(name: &str, config_json: &str, memory: &str) {
+fn trains_in_rows(name: &str, config_json: &str, memory: &str, weights: &str) {
     let dir = std::env::temp_dir().join(format!("frugl-cli-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = |name: &str| dir.join(name).display().to_string();
@@ -5240,7 +5240,7 @@ fn trains_in_rows(name: &str, config_json: &str, memory: &str) {
     std::fs::write(&config, config_json).unwrap();
     let new = |out: &str, more: &[&str]| {
         let args = ["new", &config, "-o", out, "--batch", "8", "--context", "16"];
-        frugl(&[&args[..], &["--lora", "2", "--weights", "q4"], more].concat())
+        frugl(&[&args[..], &["--lora", "2", "--weights", weights], more].concat())
     };
     for (more, why) in [
         (
@@ -5265,8 +5265,11 @@ fn trains_in_rows(name: &str, config_json: &str, memory: &str) {
         let out = path(name);
         assert!(new(&out, more).status.success());
         let src = std::fs::read_to_string(&out).unwrap();
-        // Random weights in place of a file.
-        let src = src.replace(" from \"model.safetensors\";", ";");
+        // Random weights in place of a file. Ternary holds only those of a file.
+        let src = match weights {
+            "ternary" => src,
+            _ => src.replace(" from \"model.safetensors\";", ";"),
+        };
         // And numbers made of the tokens in place of the table of n-grams.
         let src = src.replace(", grams = P, eos = EOS)", ")").replace(
             "batch.grams",
@@ -5274,6 +5277,10 @@ fn trains_in_rows(name: &str, config_json: &str, memory: &str) {
         );
         // A plan that stores activations in bf16 has other numbers.
         let src = src.replace("  allow     store bf16 for activations;\n", "");
+        if weights == "ternary" {
+            assert!(src.contains("store     ternary for frozen"), "{src}");
+            write_three_values(&src, &dir.join("model.safetensors"));
+        }
         std::fs::write(&out, src).unwrap();
         out
     };
@@ -5321,14 +5328,79 @@ fn trains_in_rows(name: &str, config_json: &str, memory: &str) {
 #[test]
 fn a_layer_of_qwen3_5_runs_on_some_rows_at_a_time() {
     let config = include_str!("../../frugl-train/tests/qwen3_5_moe_config.json");
-    trains_in_rows("rows", config, "320KiB");
+    trains_in_rows("rows", config, "320KiB", "q4");
+}
+
+/// The config of a small Qwen 3.5 whose matrices have whole blocks of ternary
+/// weights in a row.
+#[cfg(unix)]
+fn wide_config() -> String {
+    include_str!("../../frugl-train/tests/qwen3_5_moe_config.json")
+        .replace(
+            "_size\": 32,\n    \"num_hidden",
+            "_size\": 128,\n    \"num_hidden",
+        )
+        .replace("intermediate_size\": 32", "intermediate_size\": 128")
+        .replace("intermediate_size\": 64", "intermediate_size\": 128")
+        .replace("\"head_dim\": 8", "\"head_dim\": 32")
+        .replace("value_head_dim\": 8", "value_head_dim\": 32")
+}
+
+#[cfg(unix)]
+#[test]
+fn a_layer_with_ternary_weights_runs_on_some_rows_at_a_time() {
+    trains_in_rows("rows-ternary", &wide_config(), "1300KiB", "ternary");
+}
+
+/// With the matrices in the basis of Ternary Bonsai.
+#[cfg(unix)]
+#[test]
+fn a_layer_with_a_basis_runs_on_some_rows_at_a_time() {
+    let basis = "text_config\": {\n    \"hadamard_block_size\": 64,";
+    let config = wide_config().replace("text_config\": {", basis);
+    trains_in_rows("rows-basis", &config, "1300KiB", "ternary");
+}
+
+/// Writes the tensors that the model of the program `src` reads, its matrices
+/// with three values in each 128 of a row.
+#[cfg(unix)]
+fn write_three_values(src: &str, path: &Path) {
+    let m = frugl_front::compile(src).unwrap();
+    let mut all = Vec::new();
+    for (param, from) in &m.train.as_ref().unwrap().tensors {
+        let p = m.graph.params.iter().find(|p| p.name == *param).unwrap();
+        let (names, shape) = frugl_front::tensor_names(from, &p.ty.shape).unwrap();
+        for name in names {
+            let n: usize = shape.iter().product();
+            let salt = name.bytes().map(usize::from).sum::<usize>();
+            let x: Vec<f32> = match shape.len() {
+                1 => vec![1.0; n],
+                _ => (0..n)
+                    .map(|i| {
+                        let sign = ((i + salt) * 7919 / 5 % 3) as f32 - 1.0;
+                        sign * (1 + (i / 128 + salt) % 5) as f32 / 32.0
+                    })
+                    .collect(),
+            };
+            all.push((name, shape.clone(), x));
+        }
+    }
+    let out: Vec<_> = (all.iter())
+        .map(|(name, shape, x)| frugl_train::safetensors::Out {
+            name: name.clone(),
+            shape: shape.clone(),
+            data: Box::new(move || Ok(x.into())),
+        })
+        .collect();
+    let mut file = std::fs::File::create(path).unwrap();
+    frugl_train::safetensors::write(&mut file, &[("format", "pt")], &out).unwrap();
 }
 
 #[cfg(unix)]
 #[test]
 fn a_layer_of_qwen4_runs_on_some_rows_at_a_time() {
     let config = include_str!("../../frugl-train/tests/qwen4_moe_config.json");
-    trains_in_rows("rows-4", config, "600KiB");
+    trains_in_rows("rows-4", config, "600KiB", "q4");
 }
 
 /// A message shows the control characters of a file and does not send them.

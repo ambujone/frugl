@@ -2,7 +2,7 @@
 
 use frugl_train::safetensors::SafeTensors;
 use frugl_train::{
-    COptions, Lora, NewOptions, RunOptions, Trainer, Tune, Weights, hf_program, write_tokens,
+    COptions, Lora, NewOptions, RunOptions, Saved, Trainer, Tune, Weights, hf_program, write_tokens,
 };
 use std::path::{Path, PathBuf};
 
@@ -65,16 +65,44 @@ pub fn trainer(dir: &Path, src: &str, weights: Weights) -> Trainer {
     Trainer::with_weights(&compile(src), dir, None, weights).unwrap()
 }
 
+/// The params that `t` starts with, the frozen ones with three values in each
+/// 128 of a row.
+pub fn of_three_values(t: &Trainer) -> Vec<Saved> {
+    let env = t.start_env::<f32>(RunOptions::new(0, 3)).unwrap();
+    let mut params = t.checkpoint(env, 0).unwrap().params;
+    let frozen = |p: &&mut Saved| !p.name.contains("lora_") && !p.name.contains("_norm");
+    for p in params.iter_mut().filter(frozen) {
+        let three = |(i, x): (usize, &f32)| match x.abs() < 0.01 {
+            true => 0.0,
+            false => (0.015625 * (1 + i / 128 % 3) as f32).copysign(*x),
+        };
+        p.data = p.data.to_f32().iter().enumerate().map(three).collect();
+    }
+    params
+}
+
 /// Writes the params of `src` but those named in `without`, drawn with
 /// `seed`, to the file its model starts from.
 pub fn write_base(dir: &Path, src: &str, without: &[&str], seed: u64) {
+    write_base_of(dir, src, without, |t| {
+        let env = t.start_env::<f32>(RunOptions::new(0, seed)).unwrap();
+        t.checkpoint(env, 0).unwrap().params
+    });
+}
+
+/// As [`write_base`], with the values that `params` gives.
+pub fn write_base_of(
+    dir: &Path,
+    src: &str,
+    without: &[&str],
+    params: impl Fn(&Trainer) -> Vec<Saved>,
+) {
     let plain: String = (src.lines())
         .filter(|l| !l.trim_start().starts_with("freeze") && !l.trim_start().starts_with("store"))
         .collect::<Vec<_>>()
         .join("\n");
     let t = trainer(dir, &plain, Weights::F32);
-    let env = t.start_env::<f32>(RunOptions::new(0, seed)).unwrap();
-    let params = t.checkpoint(env, 0).unwrap().params;
+    let params = params(&t);
     let all = dir.join("all.safetensors");
     t.write_safetensors(&params, &all, false).unwrap();
     // The tensors of a param named with `{}` have its own name nowhere, so

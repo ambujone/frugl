@@ -9,6 +9,7 @@
 //! is built with `nvcc` and runs on the GPU. Tests pass with a note when
 //! there is no `cc`, unless `FRUGL_REQUIRE_TOOLS=1` is set.
 
+use crate::lora::of_three_values;
 use crate::small::portable;
 use crate::tools::{have_cc, largest};
 use frugl_interp::Env;
@@ -165,6 +166,14 @@ fn close(what: &str, got: &[Log], want: &[Log], tol: f64) -> f64 {
         assert_eq!(g.val.is_some(), w.val.is_some());
     }
     worst
+}
+
+/// `got` of a run on `from` has the losses of the interpreter, and not just those of
+/// another run that reads its weights with the same kernels.
+fn close_to_interpreter(t: &Trainer, o: RunOptions, got: &[Log]) {
+    let mut want = Vec::new();
+    t.run::<f32>(o, |l| want.push(l.clone())).unwrap();
+    close("ternary", got, &want, 1e-4);
 }
 
 /// The losses of the tiny example stay close to the interpreter's and the
@@ -1220,7 +1229,13 @@ const LARGE: [(&str, &str); 2] = [
 /// wait or copies more than the smallest one.
 #[test]
 fn frozen_weights_wait_only_if_nothing_else_fits() {
-    for weights in [Weights::Bf16, Weights::F16, Weights::Q8, Weights::Q4] {
+    for weights in [
+        Weights::Bf16,
+        Weights::F16,
+        Weights::Q8,
+        Weights::Q4,
+        Weights::Ternary,
+    ] {
         let mut t = lora(&LARGE, weights);
         let least = smallest(&mut t, Target::Cuda);
         let most = t.fit_for(None, Target::Cuda).unwrap().total_bytes();
@@ -1299,6 +1314,7 @@ fn same_bits_with_host_memory(weights: Weights, more: &[(&str, &str)]) {
     );
     // Between that and what a plan without them takes, fewer wait.
     let mut few = 0;
+    let from = (weights == Weights::Ternary).then(|| of_three_values(&lora(edits, Weights::F32)));
     for budget in [least, least + all.bytes / 3] {
         let mut t = lora(edits, weights);
         let f = t.fit_for(Some(budget), gpu).unwrap();
@@ -1315,6 +1331,7 @@ fn same_bits_with_host_memory(weights: Weights, more: &[(&str, &str)]) {
         };
         let o = RunOptions {
             sample: Some(&s),
+            from: from.clone(),
             ..RunOptions::new(8, 3)
         };
         let c = t.build_native(&portable(), device(), || {}).unwrap();
@@ -1327,7 +1344,14 @@ fn same_bits_with_host_memory(weights: Weights, more: &[(&str, &str)]) {
         let (want, got) = (cuda(&on_gpu, &o), cuda(&t, &o));
         assert!(want.0.iter().any(|l| l.val.is_some() && l.sample.is_some()));
         same(&want, &got);
-        if weights != Weights::Q4 {
+        if weights == Weights::Ternary {
+            let o = RunOptions {
+                from: from.clone(),
+                ..RunOptions::new(8, 3)
+            };
+            close_to_interpreter(&on_gpu, o, &got.0);
+        }
+        if !matches!(weights, Weights::Q4 | Weights::Ternary) {
             continue;
         }
         // Text on several rows at once reads the weights there too.
@@ -1526,8 +1550,9 @@ fn more_weights_wait_in_place_of_recomputation() {
     close("streamed", &got.0, &plain.0, 1e-4);
 }
 
-/// Four steps of `t` with an evaluation and a text at the end.
-fn cuda_with_text(t: &Trainer) -> (Vec<Log>, Run<f32>) {
+/// Four steps of `t` from the params `from`, or from its own, with an evaluation and
+/// a text at the end.
+fn cuda_with_text(t: &Trainer, from: Option<Vec<Saved>>) -> (Vec<Log>, Run<f32>) {
     let s = Sampling {
         prompt: "mary ".into(),
         tokens: 6,
@@ -1536,6 +1561,7 @@ fn cuda_with_text(t: &Trainer) -> (Vec<Log>, Run<f32>) {
     };
     let o = RunOptions {
         sample: Some(&s),
+        from,
         ..RunOptions::new(4, 3)
     };
     cuda(t, &o)
@@ -1547,11 +1573,28 @@ fn cuda_with_text(t: &Trainer) -> (Vec<Log>, Run<f32>) {
 // Slow: builds one step with its layers on the disk and one without.
 #[test]
 fn a_dense_model_reads_its_layers_from_the_disk() {
+    layers_from_the_disk(|weights| dense_lora("4", weights), Weights::Q4);
+}
+
+/// The same for weights of three values.
+#[test]
+fn a_ternary_model_reads_its_layers_from_the_disk() {
+    let sizes = [
+        ("num_hidden_layers", "4"),
+        ("hidden_size", "128"),
+        ("intermediate_size", "384"),
+    ];
+    let new = |weights| dense_lora_of(&sizes, 32, weights);
+    layers_from_the_disk(new, Weights::Ternary);
+}
+
+fn layers_from_the_disk(new: impl Fn(Weights) -> Trainer, weights: Weights) {
     if !have_cc() {
         eprintln!("skipped, no `cc` found");
         return;
     }
-    let new = || dense_lora("4", Weights::Q4);
+    let from = (weights == Weights::Ternary).then(|| of_three_values(&new(Weights::F32)));
+    let new = || new(weights);
     let least = smallest(&mut new(), Target::Cuda);
     let mut in_memory = new();
     let all = in_memory.fit_for(Some(least), Target::Cuda).unwrap();
@@ -1580,10 +1623,17 @@ fn a_dense_model_reads_its_layers_from_the_disk() {
     same_step.step = f.graph.clone();
     let runs = [&t, &same_step];
     let [got, want] = std::thread::scope(|scope| {
-        let runs = runs.map(|t| scope.spawn(|| cuda_with_text(t)));
+        let runs = runs.map(|t| scope.spawn(|| cuda_with_text(t, from.clone())));
         runs.map(|r| r.join().unwrap())
     });
     same(&got, &want);
+    if from.is_some() {
+        let o = RunOptions {
+            from,
+            ..RunOptions::new(4, 3)
+        };
+        close_to_interpreter(&t, o, &got.0);
+    }
 }
 
 /// The bytes of host memory that hold what is nowhere else, of the arena whose
@@ -1867,6 +1917,78 @@ impl frugl_train::Files for Counted {
     }
 }
 
+/// Weights of three values that a run stored on the disk are there for the next
+/// one, which learns the bits of a run that has all files.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_ternary_run_goes_on_with_the_weights_that_are_stored() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let sizes = [
+        ("num_hidden_layers", "4"),
+        ("hidden_size", "128"),
+        ("intermediate_size", "384"),
+    ];
+    let new = |weights| dense_lora_of(&sizes, 32, weights);
+    let params = of_three_values(&new(Weights::F32));
+    let least = smallest(&mut new(Weights::Ternary), Target::Cuda);
+    let mut t = new(Weights::Ternary);
+    t.host_memory = Some(400 << 10);
+    let f = t.fit_for(Some(least + least / 8), Target::Cuda).unwrap();
+    let disk = f.hosted.expect("no weights wait").on_disk;
+    let lies = |name: &str| {
+        let on_disk = |w: &String| name.contains(&format!("{}_proj.weight", &w[..w.len() - 2]));
+        disk.iter().any(on_disk) && !name.contains("lora")
+    };
+    assert!(lies("up_proj.weight") && !lies("k_proj.weight"));
+    let dir = std::env::temp_dir().join(format!("frugl-stored-3-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("parts")).unwrap();
+    let path = dir.join("m.safetensors");
+    let index = dir.join("m.safetensors.index.json");
+    t.write_safetensors(&params, &path, false).unwrap();
+    // The first two files hold only what lies on the disk.
+    split::<3>(&path, &dir.join("parts"), &index, |i, name| {
+        match lies(name) {
+            true => i % 2,
+            false => 2,
+        }
+    });
+    let c = t.build_native(&portable(), device(), || {}).unwrap();
+    let mut run = |stop: bool| {
+        let files = Arc::new(Counted {
+            from: Elsewhere(dir.join("parts")),
+            fails: None,
+            left: u64::MAX,
+            came: Default::default(),
+        });
+        t.files = Some(files.clone());
+        let stop = std::sync::atomic::AtomicBool::new(stop);
+        let o = RunOptions {
+            stop: Some(&stop),
+            ..RunOptions::new(3, 3)
+        };
+        let run = t.train_from(&c, t.open_from(&index).unwrap(), o, |_| {});
+        let run = run.unwrap().into_run();
+        let came = files.came.lock().unwrap().len();
+        (came, (run.losses, run.env.params))
+    };
+    let (came, want) = run(false);
+    assert_eq!(came, 3);
+    assert_eq!(run(true).0, 3);
+    let (came, got) = run(false);
+    assert_eq!(came, 1);
+    assert!(got == want);
+    let o = RunOptions {
+        from: Some(params),
+        ..RunOptions::new(3, 3)
+    };
+    let whole = t.run_c(&c, o, |_| {}).unwrap();
+    assert!((whole.losses, whole.env.params) == want);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A run that something ended leaves the weights that it stored on the disk. The
 /// next one brings only the other files and learns the same bits, also after a run
 /// that stores other values in the same places. A run that did all its steps leaves
@@ -2102,6 +2224,11 @@ fn q8_weights_in_host_memory_give_the_same_bits() {
 #[test]
 fn q4_weights_in_host_memory_give_the_same_bits() {
     same_bits_with_host_memory(Weights::Q4, &[]);
+}
+
+#[test]
+fn ternary_weights_in_host_memory_give_the_same_bits() {
+    same_bits_with_host_memory(Weights::Ternary, &[]);
 }
 
 /// The scores of attention over 1,100 tokens take 55 MiB in each layer. A

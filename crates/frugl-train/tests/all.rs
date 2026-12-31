@@ -98,6 +98,7 @@ mod selfcheck;
 mod short;
 mod smollm2;
 mod split;
+mod ternary;
 mod to_torch;
 mod tokens;
 mod train;
