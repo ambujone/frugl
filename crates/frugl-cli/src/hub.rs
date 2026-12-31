@@ -15,10 +15,11 @@
 //! Hugging Face. A frugl that downloads a model locks its directory, and
 //! another that wants the same model waits for it.
 
+use crate::sha256::Sha256;
 use frugl_train::json::Json;
 use frugl_train::{HOME, Rounder, Weights};
 use std::fs::File;
-use std::io::{IsTerminal, Write};
+use std::io::{IsTerminal, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
@@ -520,7 +521,19 @@ pub struct OneAtATime {
     dir: PathBuf,
     /// The lock of `dir` while the run reads files.
     held: Mutex<Option<File>>,
+    /// The file that comes in pieces and what hashes those that are here.
+    hashed: Mutex<Option<(String, Hashing)>>,
 }
+
+/// Hashes a piece of a file while the run reads it.
+type Hashing = std::thread::JoinHandle<std::io::Result<Sha256>>;
+
+/// The name of a piece of a file in [`ONE`].
+const PIECE: &str = "piece";
+
+/// How many connections bring a piece. One had 67 MB a second from Hugging Face
+/// where four had 280.
+const CONNECTIONS: u64 = 4;
 
 impl OneAtATime {
     /// Those of the weights that `index` names. `None` if all are here or if
@@ -555,7 +568,22 @@ impl OneAtATime {
             repo,
             dir,
             held: Mutex::new(None),
+            hashed: Mutex::new(None),
         }))
+    }
+
+    /// Deletes what lies there but for the headers and files whose names start
+    /// with `name`.
+    fn clear(&self, name: &str) -> Result<(), String> {
+        let own = self.own();
+        for old in std::fs::read_dir(&own).map_err(|e| crate::file_error(&own, &e))? {
+            let old = old.map_err(|e| crate::file_error(&own, &e))?.path();
+            let is = |f: &str| f.starts_with(name) || f.ends_with(".head");
+            if !(old.file_name().and_then(|f| f.to_str())).is_some_and(is) {
+                std::fs::remove_file(&old).map_err(|e| crate::file_error(&old, &e))?;
+            }
+        }
+        Ok(())
     }
 
     fn own(&self) -> PathBuf {
@@ -604,6 +632,8 @@ impl frugl_train::Files for OneAtATime {
         if held.is_none() {
             *held = Some(lock(&self.dir, &self.id)?);
             std::fs::create_dir_all(&own).map_err(error)?;
+            // Of no use to this run and large.
+            let _ = std::fs::remove_file(own.join(PIECE));
         }
         let size = self.repo.find(name).and_then(|f| f.size);
         let size = size.ok_or_else(|| format!("Hugging Face does not say how large {name} is"))?;
@@ -628,13 +658,7 @@ impl frugl_train::Files for OneAtATime {
             .ok_or("internal error: the model is not locked")?;
         let own = self.own();
         // The file before, or one that an earlier run did not finish.
-        for old in std::fs::read_dir(&own).map_err(|e| crate::file_error(&own, &e))? {
-            let old = old.map_err(|e| crate::file_error(&own, &e))?.path();
-            let is = |f: &str| f.starts_with(name) || f.ends_with(".head");
-            if !(old.file_name().and_then(|f| f.to_str())).is_some_and(is) {
-                std::fs::remove_file(&old).map_err(|e| crate::file_error(&old, &e))?;
-            }
-        }
+        self.clear(name)?;
         // Nobody may be there to start a run of hours again.
         let (mut tries, mut damaged) = (0, 0);
         while let Err(e) = (self.hub).download(&self.id, &self.repo, name, &own, held) {
@@ -646,6 +670,66 @@ impl frugl_train::Files for OneAtATime {
             std::thread::sleep(Duration::from_secs(seconds));
         }
         File::open(own.join(name)).map_err(|e| crate::file_error(&own, &e))
+    }
+
+    fn piece(&self, name: &str, range: std::ops::Range<u64>) -> Result<File, String> {
+        let held = self.held.lock().unwrap();
+        let held = held
+            .as_ref()
+            .ok_or("internal error: the model is not locked")?;
+        let path = self.own().join(PIECE);
+        let error = |e| crate::file_error(&path, &e);
+        let mut hashed = self.hashed.lock().unwrap();
+        let before = match hashed.take() {
+            // It has read the piece before when it ends.
+            Some((of, hash)) if of == name && range.start > 0 => hash
+                .join()
+                .expect("hashing does not panic")
+                .map_err(error)?,
+            _ if range.start > 0 => return Err("internal error: a piece is missing".into()),
+            _ => {
+                self.clear(PIECE)?;
+                eprintln!("  {name}");
+                Sha256::new()
+            }
+        };
+        let file = File::create(&path).map_err(error)?;
+        let size = (range.end - range.start).div_ceil(CONNECTIONS).max(1);
+        std::thread::scope(|s| {
+            let jobs: Vec<_> = (range.clone().step_by(size as usize))
+                .map(|at| {
+                    let (part, path) = (at..range.end.min(at + size), &path);
+                    s.spawn(move || self.hub.part(&self.id, &self.repo, name, part, path, held))
+                })
+                .collect();
+            jobs.into_iter()
+                .try_for_each(|j| j.join().expect("a download does not panic"))
+        })?;
+        let from = File::open(&path).map_err(error)?;
+        let hash = std::thread::spawn(move || {
+            let mut hash = before;
+            crate::sha256::range(&from, range, &mut hash)?;
+            Ok(hash)
+        });
+        *hashed = Some((name.into(), hash));
+        drop(file);
+        File::open(&path).map_err(error)
+    }
+
+    fn check(&self) -> Result<(), String> {
+        let Some((name, hash)) = self.hashed.lock().unwrap().take() else {
+            return Ok(());
+        };
+        let hash = hash.join().expect("hashing does not panic");
+        let hash = hash.map_err(|e| crate::file_error(&self.own().join(PIECE), &e))?;
+        let want = self.repo.find(&name).and_then(|f| f.sha256.as_ref());
+        match want.is_none_or(|want| *want == hash.hex()) {
+            true => Ok(()),
+            false => Err(format!(
+                "the download of {name} does not match the SHA-256 that Hugging Face lists for \
+                 it. Run the same command again to download it again"
+            )),
+        }
     }
 
     fn left(&self) -> u64 {
@@ -1047,6 +1131,18 @@ impl Hub {
         wait: Duration,
         held: Option<&File>,
     ) -> Result<Child, Miss> {
+        self.curl_to(args, wait, held, None)
+    }
+
+    /// As [`Hub::curl`]. With `to` the body goes there and the HTTP status is the
+    /// last line of stderr.
+    fn curl_to(
+        &self,
+        args: &[&std::ffi::OsStr],
+        wait: Duration,
+        held: Option<&File>,
+        to: Option<File>,
+    ) -> Result<Child, Miss> {
         if var("HF_HUB_OFFLINE").is_some_and(|v| is_on(&v)) {
             return Err(Miss::NotAsked(
                 "HF_HUB_OFFLINE is set, so frugl downloads nothing".into(),
@@ -1059,9 +1155,13 @@ impl Hub {
             .args(["--speed-limit", "1", "--speed-time"])
             .arg(wait.as_secs().to_string())
             .args(["--user-agent", concat!("frugl/", env!("CARGO_PKG_VERSION"))])
-            .args(["--write-out", "\n%{http_code}"])
+            .arg("--write-out")
+            .arg(match to {
+                Some(_) => "%{stderr}\n%{http_code}",
+                None => "\n%{http_code}",
+            })
             .args(args)
-            .stdout(Stdio::piped())
+            .stdout(to.map_or_else(Stdio::piped, Stdio::from))
             .stderr(Stdio::piped());
         if self.token.is_some() {
             c.args(["--config", "-"]).stdin(Stdio::piped());
@@ -1369,6 +1469,54 @@ impl Hub {
         })
     }
 
+    /// Downloads the bytes `range` of `file` to their place in the file `to`. A
+    /// connection that breaks goes on as in [`Hub::get`].
+    fn part(
+        &self,
+        id: &str,
+        repo: &Repo,
+        file: &str,
+        range: std::ops::Range<u64>,
+        to: &Path,
+        held: &File,
+    ) -> Result<(), String> {
+        let url = format!("{}/{id}/resolve/{}/{file}", self.endpoint, repo.sha);
+        let error = |e| crate::file_error(to, &e);
+        let mut out = File::options().write(true).open(to).map_err(error)?;
+        let mut at = out.seek(SeekFrom::Start(range.start)).map_err(error)?;
+        let mut tries = 0;
+        while at < range.end {
+            let bytes = format!("{at}-{}", range.end - 1);
+            let args = ["--fail", "--range", &bytes, &url].map(std::ffi::OsStr::new);
+            // curl writes where `out` is, and both have one place in the file.
+            let to = out.try_clone().map_err(error)?;
+            let done = self.curl_to(&args, STALL, Some(held), Some(to))?;
+            let done = done
+                .wait_with_output()
+                .map_err(|e| format!("curl: {}", frugl_train::io_message(&e)))?;
+            let said = String::from_utf8_lossy(&done.stderr);
+            let http = said.lines().last().unwrap_or_default().trim().to_string();
+            let before = at;
+            at = out.stream_position().map_err(error)?;
+            if waits(&http, &mut tries) {
+                continue;
+            }
+            if at > before && at <= range.end {
+                tries = 0;
+                continue;
+            }
+            if at > range.end || !resumes(done.status.code(), &http) || tries == RETRIES {
+                return Err(format!(
+                    "the download of {file} stopped: {}. Run the same command again to go on",
+                    curl_error(&done.stderr)
+                ));
+            }
+            tries += 1;
+            std::thread::sleep(Duration::from_secs(3));
+        }
+        Ok(())
+    }
+
     /// Runs curl once to download `url` to `part`, resuming from the bytes
     /// that `part` has, and shows how far it got.
     fn transfer(
@@ -1592,6 +1740,64 @@ mod tests {
         assert_eq!(next(&Miss::Full(String::new())), None);
     }
 
+    /// A file that comes in pieces has each at its place, takes the room of one
+    /// piece and is checked as a whole.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_comes_in_pieces() {
+        use frugl_train::Files;
+        use std::os::unix::fs::MetadataExt;
+        if Command::new("curl").arg("--version").output().is_err() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("frugl-pieces-{}", std::process::id()));
+        let from = dir.join("hub/o/m/resolve/0123abcd");
+        std::fs::create_dir_all(&from).unwrap();
+        let bytes: Vec<u8> = (0..3_000_000u32).map(|i| (i * 7 / 5) as u8).collect();
+        std::fs::write(from.join("w"), &bytes).unwrap();
+        let hub = Hub {
+            endpoint: format!("file://{}", dir.join("hub").display()),
+            token: None,
+        };
+        let mut repo = answer(&[("w", bytes.len() as u64)]);
+        let mut whole = Sha256::new();
+        whole.update(&bytes);
+        repo.files[0].sha256 = Some(whole.hex());
+        let mut files = OneAtATime {
+            hub,
+            id: "o/m".into(),
+            repo,
+            dir: dir.clone(),
+            held: Mutex::new(Some(File::create(dir.join("lock")).unwrap())),
+            hashed: Mutex::new(None),
+        };
+        std::fs::create_dir_all(files.own()).unwrap();
+        let bring = |files: &OneAtATime| {
+            for (from, end) in [
+                (0, 1_000_003),
+                (1_000_003, 2_500_000),
+                (2_500_000, 3_000_000),
+            ] {
+                let f = files.piece("w", from..end).unwrap();
+                let mut got = vec![0; (end - from) as usize];
+                std::os::unix::fs::FileExt::read_exact_at(&f, &mut got, from).unwrap();
+                assert!(got == bytes[from as usize..end as usize]);
+                assert!(f.metadata().unwrap().blocks() * 512 < end - from + (1 << 17));
+            }
+            files.check()
+        };
+        assert_eq!(bring(&files), Ok(()));
+        files.repo.files[0].sha256 = Some("0".repeat(64));
+        assert!(
+            bring(&files)
+                .unwrap_err()
+                .contains("does not match the SHA-256")
+        );
+        assert!(files.piece("w", 5..9).is_err());
+        drop(files);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// What a run left of a file counts, whole or not, and the headers of the
     /// files do not.
     #[test]
@@ -1607,6 +1813,7 @@ mod tests {
             repo: answer(&[]),
             dir: dir.clone(),
             held: Mutex::new(None),
+            hashed: Mutex::new(None),
         };
         assert_eq!(files.left(), 0);
         std::fs::create_dir_all(files.own()).unwrap();

@@ -1,7 +1,7 @@
 //! SHA-256, the checksum that Hugging Face lists for each large file of a
 //! model, as in FIPS 180-4.
 
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
@@ -228,6 +228,25 @@ pub fn file(path: &Path) -> std::io::Result<String> {
             n => h.update(&buf[..n]),
         }
     }
+}
+
+/// Adds the bytes `range` of `file` to `hash`.
+pub fn range(
+    file: &std::fs::File,
+    range: std::ops::Range<u64>,
+    hash: &mut Sha256,
+) -> std::io::Result<()> {
+    let mut file = file;
+    file.seek(SeekFrom::Start(range.start))?;
+    let mut left = range.end - range.start;
+    let mut buf = vec![0; 1 << 20];
+    while left > 0 {
+        let n = left.min(buf.len() as u64) as usize;
+        file.read_exact(&mut buf[..n])?;
+        hash.update(&buf[..n]);
+        left -= n as u64;
+    }
+    Ok(())
 }
 
 /// The SHA-256 of the file at `path`, which another program still writes to its

@@ -24,7 +24,7 @@
 //! `frugl_kernels` in place of a compiled library.
 
 use crate::checkpoint::{
-    Params, Part, Piece, PieceOut, ReadRange, Resume, Source, Start, Store, write_parts,
+    PIECE, Params, Part, Piece, PieceOut, ReadRange, Resume, Source, Start, Store, write_parts,
 };
 use crate::encoder::Values;
 use crate::grams;
@@ -2033,11 +2033,20 @@ impl Trainer {
         if let Some(mut start) = start {
             // Taking the room is the test. What a disk says is free can be more.
             let room = start.params.room();
+            let mut piece = u64::MAX;
             if room > 0 {
                 let what = "the model's files, which download one at a time beside those weights,";
-                Arena::mapped(room as usize, true)?.lay_on_disk(0, what, None)?;
+                let take =
+                    |room: u64| Arena::mapped(room as usize, true)?.lay_on_disk(0, what, None);
+                if let Err(e) = take(room) {
+                    if room <= PIECE {
+                        return Err(e);
+                    }
+                    take(PIECE)?;
+                    piece = PIECE;
+                }
             }
-            let brought = start.params.bring(stored.as_mut(), |name, range, last, read| {
+            let brought = start.params.bring(stored.as_mut(), piece, |name, range, last, read| {
                 let mut all = persistents(&self.step).enumerate();
                 let is = |p| matches!(p, Persistent::Param(k) if self.step.params[k as usize].name == name);
                 let (i, (_, ty, _)) = (all.find(|(_, p)| is(p.0)))
