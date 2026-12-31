@@ -15587,6 +15587,53 @@ fn untrained_eyes(dir: &Path) {
     safetensors::write(&mut file, &[], &outs).unwrap();
 }
 
+/// A table of questions can have the text that holds the answer in a column of its
+/// own. A model that learned without it makes things up.
+#[test]
+fn new_job_does_not_leave_out_what_a_question_needs() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-job-context-{}", std::process::id()));
+    untrained_model(&dir);
+    let run = |head: &str, more: &[&str]| {
+        let rows = (0..30).map(|i| format!("Which one is {i}?,No {i} is Bo.,It is Bo {i}.\n"));
+        let table = format!("{head}\n") + &rows.collect::<String>();
+        std::fs::write(dir.join("t.csv"), table).unwrap();
+        let mut new = Command::new(env!("CARGO_BIN_EXE_frugl"));
+        new.args(["new", "t.csv", "--job", "answers", "--model", "model"]);
+        let out = new.current_dir(&dir).args(more).output().unwrap();
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    for (head, named) in [
+        ("question,context,answer", ["question", "context", "answer"]),
+        ("Question,System,Answer", ["Question", "System", "Answer"]),
+        (
+            "instruction,input,output",
+            ["instruction", "input", "output"],
+        ),
+    ] {
+        let e = run(head, &["-o", "x"]);
+        let [text, more, label] = named;
+        let command = format!("--text {text} --label {label} --model model -o x");
+        for want in [
+            format!("t.csv has the columns {text:?} and {more:?} and the model would read only"),
+            format!("Put both texts into the column {text:?}."),
+            command,
+        ] {
+            assert!(e.contains(&want), "{want}\n{e}");
+        }
+        assert!(!dir.join("x").exists());
+    }
+    let named = ["--text", "question", "--label", "answer", "-o", "named"];
+    assert_eq!(run("question,context,answer", &named), "");
+    // Another column is only not learned.
+    assert_eq!(run("question,seen by,answer", &["-o", "other"]), "");
+    let e = run("question,passage,answer", &["-o", "x"]);
+    assert!(
+        e.contains("the columns \"question\" and \"passage\""),
+        "{e}"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `--job fields` reads the texts of a folder with a table that names its files.
 /// The number of a row and the day when somebody typed it are in no text, so no
 /// model can learn them.
