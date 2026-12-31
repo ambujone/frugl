@@ -169,6 +169,14 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
         return Err("--modelfile and -o name the same file".into());
     }
     let t = o.trainer(path, src, m, false)?;
+    // The Modelfile has it for Ollama, and no other file has a place for it.
+    let system_file = crate::serve::job_system(Path::new(path));
+    let send = |file: &Path| {
+        format!(
+            "send it the text of {} as the system message",
+            file.display()
+        )
+    };
     let adapter = out.file_name().is_some_and(|f| f == frugl_train::PEFT_FILE);
     if adapter && !hf && !merge && !gguf {
         // PEFT reads a file of this name as an adapter, so it gets what
@@ -195,6 +203,9 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
         }
         if let Some(note) = loops_note(path, src, m) {
             eprintln!("{note}");
+        }
+        if let Some(file) = &system_file {
+            println!("{}", send(file));
         }
         return Ok(());
     }
@@ -227,12 +238,8 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
             arg(base),
             arg(out)
         ));
-        // The Modelfile has it for Ollama, and this file has no place for it.
-        if let Some(system) = crate::serve::job_system(Path::new(path)) {
-            say(&format!(
-                "send it the text of {} as the system message",
-                system.display()
-            ));
+        if let Some(system) = &system_file {
+            say(&send(system));
         }
         return Ok(());
     }
@@ -254,11 +261,12 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
             )
         })?;
         // The model of `frugl new` learned with its own system message.
-        let own = crate::serve::job_system(Path::new(path))
+        let own = system_file
+            .as_ref()
             .filter(|_| modelfile.is_some() && system.is_none())
             .map(|file| {
-                check_links(dir_of(&file), ["system.txt"])?;
-                std::fs::read_to_string(&file).map_err(|e| file_error(&file, &e))
+                check_links(dir_of(file), ["system.txt"])?;
+                std::fs::read_to_string(file).map_err(|e| file_error(file, &e))
             });
         let own = own.transpose()?;
         let system = system.or(own.as_deref());
@@ -303,6 +311,9 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
             say(&format!("merged {line}"));
         }
         say(&format!("wrote {}", out.display()));
+        if let (Some(file), None) = (&system_file, &modelfile) {
+            say(&send(file));
+        }
         let loads = modelfile.as_ref().map(|m| m.0).filter(|_| ollama);
         if let Some((path, text)) = modelfile {
             match named {
@@ -381,6 +392,25 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
                 "note: transformers and `frugl chat` need the model's config.json: put it at {}",
                 config.display()
             );
+        }
+        if let Some(file) = &system_file {
+            // The folder of the model may go to another computer.
+            let beside = dir_of(out).join("system.txt");
+            check_links(dir_of(file), ["system.txt"])?;
+            let text = std::fs::read(file).map_err(|e| file_error(file, &e))?;
+            // A file of the user stays as it is.
+            match std::fs::read(&beside) {
+                Ok(there) if there != text => say(&format!(
+                    "{}. {} has another one",
+                    send(file),
+                    beside.display()
+                )),
+                Ok(_) => say(&send(&beside)),
+                Err(_) => {
+                    frugl_train::write_own(&beside, &text)?;
+                    say(&send(&beside));
+                }
+            }
         }
     }
     Ok(())

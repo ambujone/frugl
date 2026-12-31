@@ -1,0 +1,1 @@
+- Get the same answers from your model after `frugl export tickets --merge-lora -o mine/model.safetensors`: the folder has the `system.txt` that the model learned with and frugl says to send it. Without it a model that sorted 30 of 30 texts sorted 19.
