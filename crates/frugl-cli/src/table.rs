@@ -176,7 +176,39 @@ impl Table {
         table.sheet = Some((sheet.name, sheet.others));
         table.open = sheet.open;
         table.open.retain(|o| o.1 >= table.first);
+        table.spread(&sheet.merged)?;
         Ok(table)
+    }
+
+    /// Gives each row the value that a person sees in it, as Excel keeps that of
+    /// `merged` cells in the first one. The names of the columns stay names, and
+    /// a title over several columns stays in its first one.
+    fn spread(&mut self, merged: &[(usize, usize, usize)]) -> Result<(), Stop> {
+        let at: HashMap<usize, usize> = (self.rows.iter().enumerate())
+            .map(|(i, r)| (r.0, i))
+            .collect();
+        let (mut cells, mut bytes) = (0, 0);
+        for &(c, first, last) in merged {
+            let Some(value) = at.get(&first).and_then(|&i| self.rows[i].1.get(c)) else {
+                continue;
+            };
+            let value = value.clone();
+            cells += last.saturating_sub(first);
+            if cells > xlsx::CELLS {
+                return Err(Stop::Line(first, xlsx::LARGE.into()));
+            }
+            for &i in (first + 1..=last).filter_map(|line| at.get(&line)) {
+                let cell = &mut self.rows[i].1[c];
+                if cell.is_empty() {
+                    bytes += value.len();
+                    cell.clone_from(&value);
+                }
+                if bytes > xlsx::MOST {
+                    return Err(Stop::Line(first, xlsx::LARGE.into()));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Fails if one of the `columns` or one that may say which answers are good

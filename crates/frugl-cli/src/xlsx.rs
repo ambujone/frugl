@@ -12,7 +12,7 @@ use std::collections::HashMap;
 
 /// The most bytes that a part of the file may unpack to and that the texts of a
 /// sheet may have. Many cells can name one long text.
-const MOST: usize = 256 << 20;
+pub const MOST: usize = 256 << 20;
 
 /// The most bytes that all parts may unpack to together. Many sheets can name
 /// one part.
@@ -22,7 +22,7 @@ const ALL: usize = 2 * MOST;
 const LIST: usize = 32 << 20;
 
 /// The most cells of a sheet, those between two filled ones too.
-const CELLS: usize = 20_000_000;
+pub const CELLS: usize = 20_000_000;
 
 /// The most columns that Excel has.
 const COLUMNS: usize = 16_384;
@@ -36,7 +36,7 @@ const SHEETS: usize = 100;
 /// The most digits of a number such as a postcode.
 const DIGITS: usize = 30;
 
-const LARGE: &str = "the sheet is too large. Save the table as CSV and take that file";
+pub const LARGE: &str = "the sheet is too large. Save the table as CSV and take that file";
 const DAMAGED: &str =
     "the Excel file is damaged. Open it in Excel, save it again and take that file";
 
@@ -47,6 +47,9 @@ pub struct Sheet {
     pub others: usize,
     /// Its rows with something in them. The line of each is its number in Excel.
     pub records: Vec<Record>,
+    /// The column of merged cells and their first and last line. Only the first
+    /// cell has the value.
+    pub merged: Vec<(usize, usize, usize)>,
     /// The column and the line of each formula without its result.
     pub open: Vec<(usize, usize)>,
 }
@@ -106,13 +109,14 @@ pub fn read(bytes: &[u8]) -> Result<Sheet, String> {
     for (name, path) in sheets.into_iter().take(SHEETS) {
         // A chart has a sheet of its own and no cells.
         let xml = zip.part(&path, MOST)?.ok_or(DAMAGED)?;
-        let (records, open) = cells(&xml, &texts, &formats, since_1904)?;
+        let (records, merged, open) = cells(&xml, &texts, &formats, since_1904)?;
         let filled = |r: &&Record| r.1.iter().filter(|c| !c.trim().is_empty()).count() > 1;
         let whole = records.iter().filter(filled).nth(1).is_some();
         let sheet = Sheet {
             name,
             others,
             records,
+            merged,
             open,
         };
         if whole {
@@ -492,8 +496,18 @@ fn column(place: &str) -> Option<usize> {
     (1..=COLUMNS).contains(&n).then(|| n - 1)
 }
 
-/// The rows of a sheet and [`Sheet::open`].
-type Cells = (Vec<Record>, Vec<(usize, usize)>);
+/// The first column of merged cells such as `B2:C9` and their first and last line.
+fn downwards(place: &str) -> Option<(usize, usize, usize)> {
+    let (from, to) = place.split_once(':')?;
+    let line = |place: &str| {
+        let digits = place.trim_start_matches(|c: char| c.is_ascii_alphabetic());
+        digits.parse::<usize>().ok().filter(|line| *line <= ROWS)
+    };
+    Some((column(from)?, line(from)?, line(to)?))
+}
+
+/// The rows of a sheet and [`Sheet::merged`] and [`Sheet::open`].
+type Cells = (Vec<Record>, Vec<(usize, usize, usize)>, Vec<(usize, usize)>);
 
 /// The rows of the sheet `xml` that have a filled cell, each as wide as the
 /// widest one.
@@ -510,7 +524,8 @@ fn cells(
     // Where a formula is whose result was not there yet.
     let (mut formula, mut open) = (false, Vec::new());
     let (mut all, mut bytes) = (0, 0);
-    for t in Tags(xml) {
+    let mut tags = Tags(xml);
+    for t in tags.by_ref() {
         match (t.name, t.ends) {
             ("row", false) => {
                 let named = t.get("r").and_then(|r| r.parse::<usize>().ok());
@@ -559,7 +574,7 @@ fn cells(
                 };
                 bytes += row[at].len() - before;
             }
-            // Below the rows are notes on how to print the sheet.
+            // Below the rows are notes on how to print the sheet and what is merged.
             ("sheetData", true) => break,
             _ => {}
         }
@@ -567,6 +582,8 @@ fn cells(
             return Err(LARGE.into());
         }
     }
+    let merged = tags.filter(|t| t.name == "mergeCell" && !t.ends);
+    let merged = merged.filter_map(|t| downwards(&t.get("ref")?)).collect();
     let filled = |r: &Vec<String>| r.iter().rposition(|c| !c.trim().is_empty());
     let wide = rows.iter().filter_map(|r| filled(&r.1)).max();
     let wide = wide.map_or(0, |w| w + 1);
@@ -579,13 +596,13 @@ fn cells(
             (line..=line, row, Quotes::Good)
         })
         .collect();
-    Ok((records, open))
+    Ok((records, merged, open))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::table::Table;
+    use crate::table::{Stop, Table};
 
     /// A zip archive with `parts`: the name of each, its method, its size and
     /// its data.
@@ -678,12 +695,64 @@ mod tests {
     }
 
     /// The file may come from anyone.
+    /// Excel shows the value in each row and keeps it in the first one.
+    #[test]
+    fn merged_cells_have_their_value_in_each_row() {
+        let table = |names: usize, ends: &str| {
+            let b = |i: usize, v: &str| format!(r#"<c r="B{i}"><v>{v}</v></c>"#);
+            let row = |i: usize, more: &str| {
+                format!(r#"<row r="{i}"><c r="A{i}"><v>{i}</v></c>{more}</row>"#)
+            };
+            let name = |c: &str, n: &str| {
+                let c = format!("{c}{names}");
+                format!(r#"<c r="{c}" t="inlineStr"><is><t>{n}</t></is></c>"#)
+            };
+            let rows = [
+                format!(
+                    r#"<row r="{names}">{}{}</row>"#,
+                    name("A", "nr"),
+                    name("B", "city")
+                ),
+                row(3, &b(3, "70")),
+                row(4, r#"<c r="B4"/>"#),
+                row(5, ""),
+                row(7, &b(7, "80")),
+                row(8, ""),
+            ];
+            let merged = r#"<mergeCells><mergeCell ref="B3:B6"/><mergeCell ref="B7:C7"/>"#;
+            let xml = format!("<sheetData>{}</sheetData>{merged}{ends}", rows.concat());
+            let (records, merged, open) = cells(&xml, &[], &[], false)?;
+            let sheet = Sheet {
+                name: String::new(),
+                others: 0,
+                records,
+                merged,
+                open,
+            };
+            match Table::of_sheet(sheet) {
+                Ok(t) => Ok(t.rows.iter().map(|r| r.1.join(",")).collect::<Vec<_>>()),
+                Err(Stop::Line(_, e)) => Err(e),
+                Err(_) => panic!("no table"),
+            }
+        };
+        let want = ["3,70", "4,70", "5,70", "7,80", "8,"];
+        assert_eq!(table(1, "").unwrap(), want);
+        // The names of the columns can be merged with an empty line below them.
+        assert_eq!(table(2, r#"<mergeCell ref="B2:B3"/>"#).unwrap(), want);
+        assert_eq!(table(2, r#"<mergeCell ref="B2:B8"/>"#).unwrap(), want);
+        for odd in ["B1", "B1:B", "1:2", "B1:B9999999"] {
+            assert_eq!(downwards(odd), None, "{odd}");
+        }
+        let many = r#"<mergeCell ref="B3:B1048576"/>"#.repeat(20);
+        assert_eq!(table(1, &many).unwrap_err(), LARGE);
+    }
+
     /// Its cell would be empty in the table.
     #[test]
     fn a_formula_without_a_result_is_an_error() {
         let row = |cell: &str| {
             let xml = format!(r#"<row r="7"><c r="A7"><v>1</v></c>{cell}</row>"#);
-            let (rows, open) = cells(&xml, &[], &[], false).unwrap();
+            let (rows, _, open) = cells(&xml, &[], &[], false).unwrap();
             (rows[0].1.join(","), open)
         };
         for cell in [
