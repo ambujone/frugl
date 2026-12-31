@@ -17480,10 +17480,8 @@ fn a_model_with_only_the_files_of_mistral_trains_and_chats() {
     let model = dir.join("model");
     std::fs::create_dir_all(&model).unwrap();
     let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
-    let config = r#"{"architectures": ["LlamaForCausalLM"], "hidden_size": 32,
-        "intermediate_size": 64, "num_attention_heads": 2, "num_key_value_heads": 1,
-        "num_hidden_layers": 2, "rms_norm_eps": 1e-05, "rope_theta": 10000,
-        "tie_word_embeddings": true, "vocab_size": 1175, "hidden_act": "silu"}"#;
+    let config = include_str!("../../frugl-train/tests/mistral5_params.json");
+    let config = config.replace("\"vocab_size\": 64", "\"vocab_size\": 1175");
     std::fs::write(path("params.json"), config).unwrap();
     let tekken = include_str!("../../frugl-train/tests/tekken.json");
     std::fs::write(path("tekken.json"), tekken).unwrap();
@@ -17578,7 +17576,7 @@ fn a_model_with_only_the_files_of_mistral_trains_and_chats() {
     let lora = ["--lora", "4", "--weights", "q8"];
     hub(&[&["new", "owner/tiny"], &lora[..], &new[..], &[&program]].concat());
     let files = ["--tokenizer", &tk, "--save", &save, "--steps", "1"];
-    let small = ["--host-memory", "1MiB", "--sample", "0", "--no-check"];
+    let small = ["--host-memory", "4MiB", "--sample", "0", "--no-check"];
     let out = hub(&[&["train", &program, "--backend", "c"], &files[..], &small].concat());
     assert!(
         out.contains("the weights download one file at a time"),
