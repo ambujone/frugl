@@ -140,6 +140,12 @@ usage:
                                train a program on its data with the
                                generated C step, or in the interpreter,
                                print the loss and a sample
+  frugl audit FILE.frugl [options]
+                               check a training that `frugl train --record`
+                               recorded, on any computer: draw some of its
+                               parts at random, train them again and compare
+                               every bit. Exits with 1 if the record, the
+                               data or the model is not that of the run
   frugl status FILE [--wait SECONDS]
                                say whether the training run that saves to
                                FILE is running, done, failed or died, with
@@ -434,6 +440,11 @@ options for train:
                                Ctrl-C on macOS and Linux.
                                FILE.status says how the run is doing, for
                                frugl status FILE
+  --record PARTS               write the state after each of so many parts
+                               of the run and the SHA-256 of all that it
+                               read to FILE.record, so that anybody can
+                               check the run with frugl audit. It trains on
+                               the processor with --portable-gemm
   --save-every MINUTES         with --save, how often the run saves while it
                                goes on (default: 10)
   --detach                     train in a process of its own that goes on
@@ -524,6 +535,15 @@ options for train:
                                ternary keeps frozen weights that already
                                have three values as they are, in 2.125
                                bits each
+options for audit:
+  --parts K                    how many parts to train again, or `all`
+                               (default: 1)
+  --seed N                     draw the parts of an earlier audit again. For
+                               a new one leave it out: a trainer who guesses
+                               it can avoid its parts (default: a random one)
+  --load FILE                  the model that you were given. The audit fails
+                               if it is not the one that the run ended with.
+                               The folder of frugl new --job needs no --load
 options for sample:
   --load FILE                  the params to use (required): a frugl
                                checkpoint, an llm.c GPT-2 model file, a
@@ -1004,10 +1024,10 @@ Run `frugl help COMMAND` for the options of one command
 ";
 
 /// The commands, for the hint after an unknown one.
-pub const COMMANDS: [&str; 26] = [
+pub const COMMANDS: [&str; 27] = [
     "help", "version", "skill", "app", "parts", "check", "fmt", "lsp", "lower", "print", "grad",
-    "run", "plan", "build", "train", "status", "sample", "score", "predict", "chat", "serve",
-    "export", "encode", "new", "fit", "download",
+    "run", "plan", "build", "train", "audit", "status", "sample", "score", "predict", "chat",
+    "serve", "export", "encode", "new", "fit", "download",
 ];
 
 /// The lines of [`USAGE`] about `cmd`: its own lines and its options,

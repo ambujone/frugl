@@ -153,6 +153,9 @@ pub fn files(args: Vec<String>) -> Vec<String> {
         "status" => return [vec![cmd.clone(), load.1], rest.to_vec()].concat(),
         "check" | "plan" => vec![],
         "train" => vec![tokenizer, ("--save", load.1)],
+        // Without that file it names the model of the record itself.
+        "audit" if saved(dir).is_file() => vec![load],
+        "audit" => vec![],
         "score" | "predict" | "sample" | "serve" => vec![load, tokenizer],
         "export" => vec![load],
         "chat" => {
