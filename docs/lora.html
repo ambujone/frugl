@@ -21,7 +21,7 @@
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="guides.css">
 <script src="guides.js" defer></script>
-<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Fine-tune with LoRA and QLoRA", "description": "Fine-tune an LLM with LoRA or QLoRA in less than half of the memory. Copy the commands, save only what trained and come over from Unsloth, TRL or PEFT.", "url": "https://ambujone.github.io/frugl/lora.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/lora.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T15:45:37+07:00", "dateModified": "2026-12-31T08:42:08Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Fine-tune with LoRA and QLoRA", "item": "https://ambujone.github.io/frugl/lora.html"}]}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Fine-tune with LoRA and QLoRA", "description": "Fine-tune an LLM with LoRA or QLoRA in less than half of the memory. Copy the commands, save only what trained and come over from Unsloth, TRL or PEFT.", "url": "https://ambujone.github.io/frugl/lora.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/lora.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T15:45:37+07:00", "dateModified": "2026-12-31T09:47:44Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Fine-tune with LoRA and QLoRA", "item": "https://ambujone.github.io/frugl/lora.html"}]}]}</script>
 </head>
 <body>
 <a class="skip" href="#text">Go to the text</a>
@@ -288,7 +288,7 @@ again, with its rows and columns swapped, to compute the gradient of the
 matmul's input. It reads the same codes as the forward pass, and the
 frozen weights get no gradient of their own. The LoRA params, their
 gradients and AdamW state stay f32. The CPU and Metal GEMMs read the codes
-as they are stored. CUDA widens them 16 MiB at a time for cuBLAS, q4 to f16
+as they are stored. CUDA widens them a slice at a time for cuBLAS, q4 to f16
 and q8 to f32, since a training step's matmuls have many rows.</p>
 <p>The tests train LoRA on the tiny model with q8 and q4 weights. The
 interpreter and the C step give the same losses and params, bit for bit,
@@ -344,20 +344,21 @@ fine-tune does not fit in 15 GiB:</p>
 ...
   with --weights q8 it fits: 14.82 GiB
 </code></pre></div>
-<p>A rank-16 LoRA of Qwen3-8B at batch 4x512 plans 6.28 GiB with q4 weights and
+<p>A rank-16 LoRA of Qwen3-8B at batch 4x512 plans 6.36 GiB with q4 weights and
 <code>--budget 6.5GiB</code>:</p>
 <div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy 2 commands</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> new Qwen/Qwen3-8B <i class="o">--lora</i> 16 <i class="o">--weights</i> q4 <i class="o">--batch</i> 4 <i class="o">--context</i> 512 <i class="o">-o</i> lora.frugl
 </b><b><i class="k">frugl</i> plan lora.frugl <i class="o">--backend</i> cuda <i class="o">--budget</i> 6.5GiB
 </b></code></pre></div>
 <p>Frozen weights wait in the memory of the computer when the budget needs it
-and their copies to the GPU run while it computes. A program without a budget
+or when that makes the step faster and the weights that wait take at most 3/4
+of that memory. Their copies to the GPU run while it computes. A program without a budget
 gets one from <code>frugl train --backend cuda</code> if the step takes more than the
 screen and other programs leave free on the card. That budget keeps 512 MiB for
 CUDA itself. The run prints that <code>--budget</code>, so you can repeat it exactly. The
 command that goes on after a stop names it too. If it no longer fits, the run
 stops and says so.</p>
-<p>Qwen3-14B at batch 1x512 plans 6.96 GiB in all, with 2.82 GiB of weights in
-host memory:</p>
+<p>Qwen3-14B at batch 1x512 plans 6.85 GiB in all, with 7.11 GiB of weights in
+host memory and nothing computed twice:</p>
 <div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy 2 commands</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> new Qwen/Qwen3-14B <i class="o">--lora</i> 16 <i class="o">--weights</i> q4 <i class="o">--batch</i> 1 <i class="o">--context</i> 512 <i class="o">-o</i> qwen3-14b.frugl
 </b><b><i class="k">frugl</i> plan qwen3-14b.frugl <i class="o">--backend</i> cuda <i class="o">--budget</i> 6.5GiB
 </b></code></pre></div>
@@ -444,7 +445,7 @@ make a frugl program, a text file with the model and its training:</p>
 <a href="did-it-learn.html"><span>Guide before</span><strong>Test what it learned</strong></a>
 </nav>
 <footer>
-<p>Last change on <time datetime="2026-12-31T08:42:08Z">31 December 2026</time>. <a href="lora.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/lora.md">correct it on GitHub</a>.</p>
+<p>Last change on <time datetime="2026-12-31T09:47:44Z">31 December 2026</time>. <a href="lora.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/lora.md">correct it on GitHub</a>.</p>
 <p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
 </main>
