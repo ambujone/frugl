@@ -14,6 +14,11 @@ a { color: var(--link); text-underline-offset: 3px; }
 .skip { position: fixed; z-index: 3; left: 12px; top: -80px; padding: 10px 16px; border-radius: 10px; background: #ffffff; color: #0f0f11; }
 .skip:focus { top: 8px; }
 
+/* An old address of a heading is a line above it, and one of the page below its title. Both show the title or heading. */
+main > a:empty { display: block; position: relative; }
+main > a:empty:not(:has(+ p, + .code)) { top: 24px; }
+h1 + a:empty, h1 + a:empty + a:empty { top: -400px !important; }
+
 /* The bar at the top. */
 header { position: sticky; top: 0; z-index: 2; background: var(--bg); }
 header::after { content: ""; display: block; height: 3px; background: linear-gradient(90deg, var(--s1) 0 40%, var(--s2) 40% 80%, var(--s3) 80%); }
@@ -112,6 +117,7 @@ footer { margin: 40px 0 0; padding: 12px 0 40px; border-top: 1px solid var(--lin
 #search li small { display: block; font-size: 14px; color: var(--muted); overflow-wrap: anywhere; }
 #search mark { background: none; color: var(--gold); }
 
+@media (max-width: 599px) { table { font-size: 15px; } th, td { min-width: 76px; padding-right: 12px; } td code { white-space: normal; } }
 @media (max-width: 359px) { .brand span { display: none; } }
 @media (min-width: 1000px) {
   .top { gap: 24px; padding: 0 32px; }

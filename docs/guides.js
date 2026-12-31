@@ -112,7 +112,8 @@
   function row({ page, title, id, head, body, starts }) {
     const at = Math.min(...starts.map((s) => { const i = small(body).search(s); return i < 0 ? Infinity : i; }));
     const from = at === Infinity ? 0 : Math.max(0, body.lastIndexOf(" ", Math.max(0, at - 30)));
-    const small2 = make("small"), piece = body.slice(from, from + 140);
+    const small2 = make("small"), end = body.length > from + 140 ? body.lastIndexOf(" ", from + 140) : body.length;
+    const piece = body.slice(from, end > from ? end : from + 140);
     let rest = piece;
     for (;;) {
       const hit = starts.map((s) => s.exec(small(rest))).filter(Boolean).sort((a, b) => a.index - b.index)[0];
@@ -120,7 +121,7 @@
       small2.append(rest.slice(0, hit.index), make("mark", {}, rest.slice(hit.index, hit.index + hit[0].length)));
       rest = rest.slice(hit.index + hit[0].length);
     }
-    small2.append(rest);
+    small2.append(rest, end < body.length ? " …" : "");
     return make("li", {}, make("a", { href: `${page}.html${id && "#" + id}`, onclick: () => box.close() }, make("strong", {}, head || title), head ? make("small", {}, title) : "", small2));
   }
   document.querySelector("#find").onclick = open;
