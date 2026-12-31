@@ -5,8 +5,8 @@ description: Make, train, fine-tune and run a small AI model on your own compute
 
 # Make a small AI with frugl
 
-This page is for coding agents. `frugl skill` prints it for the installed version. Each command prints the
-commands that come next, so run one and read it. `frugl help COMMAND` has the options of one command.
+This page is for coding agents. `frugl skill` prints it for the installed version. If that prints something else than
+you read here follow what it prints. Each command prints the commands that come next, so run one and read it. `frugl help COMMAND` has the options of one command.
 
 | The person wants | Go to |
 |---|---|
@@ -16,7 +16,8 @@ commands that come next, so run one and read it. `frugl help COMMAND` has the op
 | to go on with a training that stopped | `frugl status` with the folder or the saved file. It prints the command |
 | a model of their own to read and change, or a repair of a `.frugl` program | `frugl skill model` |
 
-Install it with `pip install -U frugl` or `brew install ambujone/tap/frugl`. Training is fastest with a C compiler:
+Install it with `pip install -U frugl` or `brew install ambujone/tap/frugl`. If neither works see
+[other ways](https://ambujone.github.io/frugl/install.md#install). Training is fastest with a C compiler:
 `xcode-select --install` on macOS, `sudo apt install build-essential libopenblas-dev` on Ubuntu.
 
 **Ask the person before** a download of more than 2 GB, a run of more than 30 minutes and anything that installs
@@ -35,7 +36,7 @@ a driver. Say the size or the time. Do the rest without asking.
 | a tiny model from nothing that knows only its file | questions typed as they are in the file, or a text to continue | `frugl new questions.txt --job tiny -o quiz` |
 
 - The file is CSV with names in the first line or JSONL. `--text COLUMN --label COLUMN` names the columns if frugl picks
-  the wrong ones, `--label` once for each field. 10 rows are the least and a few hundred work better.
+  the wrong ones, `--label` once for each field. `--text` takes one column, so join a subject and a body first. 10 rows are the least and a few hundred work better.
 - If the file has a fault frugl names the line and what to write. Repair that line and keep the row.
 - It teaches SmolLM2-135M-Instruct, a download of 269 MB. Start with it. It shows in minutes what the examples teach.
 - **No file and none named?** Do not ask first and do not write examples yourself: they teach it your guesses and not
@@ -122,7 +123,7 @@ also if somebody else taught it.
 
 | For | Command |
 |---|---|
-| many texts, with a new column `predicted` | `frugl predict tickets new.csv -o answers.csv` |
+| many texts, with a new column `predicted` | `frugl predict tickets new.csv -o answers.csv`, or a folder of files in place of `new.csv` |
 | only the sure answers, the rest to a person | `frugl score tickets --wrong 5 --sort new.csv -o sorted.csv`, 5 of 100 may be wrong |
 | one text | `echo 'The app does not open' \| frugl chat tickets` |
 | an app that calls OpenAI's API | `frugl serve tickets`, base URL `http://127.0.0.1:8080/v1`, any key and `system.txt` as the system message. It runs until you stop it |
