@@ -5705,6 +5705,11 @@ fn fit_says_whether_a_model_fits_and_what_would_make_it() {
         ),
         "{text}"
     );
+    // One that fits nowhere can keep weights in the memory of the computer.
+    let (ok, text) = fit(&[&config, "--budget", "8MiB", "--task", "lora"]);
+    assert!(!ok);
+    let plan = "\n  frugl plan big.frugl --backend cuda --budget 8MiB\n";
+    assert!(text.ends_with(plan), "{text}");
     let (ok, text) = fit(&[&config, "--budget", "1GiB", "--task", "lora"]);
     assert!(ok, "{text}");
     assert!(
