@@ -193,6 +193,9 @@ fn zero_where_masked(g: &Graph, x: NodeId, zero: &[&str]) -> bool {
     match n.op {
         Op::Input(i) => zero.contains(&&g.inputs[i as usize].name[..]),
         Op::Binary(BinaryOp::Mul) => n.args.iter().any(|&a| zero_where_masked(g, a, zero)),
+        Op::Binary(BinaryOp::Add | BinaryOp::Sub) => {
+            (n.args.iter()).all(|&a| zero_where_masked(g, a, zero))
+        }
         _ => false,
     }
 }

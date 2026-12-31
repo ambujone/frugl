@@ -240,7 +240,9 @@ fn leak(g: &Graph) -> Option<Option<NodeId>> {
                 continue;
             }
             let v = match input(g, id) {
-                Some("mask" | "adv" | crate::grams::INPUT) => Tensor::full(&n.ty.shape[..], 1.0),
+                Some("mask" | "adv" | "reward" | crate::grams::INPUT) => {
+                    Tensor::full(&n.ty.shape[..], 1.0)
+                }
                 Some(_) => {
                     let at = changed.get(k.wrapping_sub(1));
                     let other = |p| p <= t && at.is_some_and(|&at| p >= at);

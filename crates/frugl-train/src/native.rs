@@ -763,6 +763,7 @@ const BATCH: &[&str] = &[
     grams::INPUT,
     INPUTS[0],
     INPUTS[1],
+    crate::REWARD,
 ];
 const TOKENS: &[&str] = &[
     "idx",
@@ -2117,12 +2118,13 @@ impl Trainer {
         let int = |v: &[f64]| v.iter().map(|&x| x as i32).collect::<Vec<_>>();
         let f32s = |v: &[f64]| v.iter().map(|&x| x as f32).collect::<Vec<_>>();
         let (mask, adv) = (f32s(&batch.mask()), f32s(&batch.adv()));
+        let reward = f32s(&batch.reward());
         let beside = self.beside(&batch.idx, &[])?;
         let loss = fwd.run_batch(
             &int(&batch.idx),
             &int(&batch.tgt),
             &mask,
-            &adv,
+            [&adv, &reward],
             &[],
             &beside,
         )?;
@@ -4554,6 +4556,7 @@ struct TokenBuffers {
     tgt: Vec<i32>,
     mask: Vec<f32>,
     adv: Vec<f32>,
+    reward: Vec<f32>,
 }
 
 impl TokenBuffers {
@@ -4564,6 +4567,7 @@ impl TokenBuffers {
             tgt: vec![0; n],
             mask: vec![1.0; n],
             adv: vec![1.0; n],
+            reward: vec![1.0; n],
         }
     }
 
@@ -4579,7 +4583,8 @@ impl TokenBuffers {
         match inputs {
             Inputs::Tokens(batch, _) => {
                 self.load(batch);
-                model.run_batch(&self.idx, &self.tgt, &self.mask, &self.adv, counted, beside)
+                let scored = [&self.adv[..], &self.reward];
+                model.run_batch(&self.idx, &self.tgt, &self.mask, scored, counted, beside)
             }
             Inputs::Columns(values) => {
                 let values: Vec<Input> = values.iter().map(Input::from).collect();
@@ -4597,7 +4602,12 @@ impl TokenBuffers {
         for (d, s) in self.tgt.iter_mut().zip(&batch.tgt) {
             *d = *s as i32;
         }
-        for (dst, src) in [(&mut self.mask, &batch.mask), (&mut self.adv, &batch.adv)] {
+        let scored = batch.adv.as_ref();
+        for (dst, src) in [
+            (&mut self.mask, batch.mask.as_ref()),
+            (&mut self.adv, scored.map(|w| &w.adv)),
+            (&mut self.reward, scored.map(|w| &w.reward)),
+        ] {
             match src {
                 Some(v) => (dst.iter_mut().zip(v)).for_each(|(d, s)| *d = *s as f32),
                 None => dst.fill(1.0),
@@ -6162,7 +6172,7 @@ impl<'a> Model<'a> {
         idx: &[i32],
         tgt: &[i32],
         mask: &[f32],
-        adv: &[f32],
+        [adv, reward]: [&[f32]; 2],
         counted: &[i32],
         beside: &Beside,
     ) -> Result<f64, String> {
@@ -6175,6 +6185,7 @@ impl<'a> Model<'a> {
             Input::F32(&beside.grams),
             Input::F32(&beside.image),
             Input::F32(&beside.at),
+            Input::F32(reward),
         ])
     }
 
@@ -6292,7 +6303,7 @@ impl Forward<'_, '_> {
         let tokens: Vec<f64> = self.idx.iter().map(|&k| k.into()).collect();
         let beside = self.t.beside(&tokens, &[])?;
         self.m
-            .run_batch(&self.idx, &tgt, &ones, &ones, &[], &beside)
+            .run_batch(&self.idx, &tgt, &ones, [&ones; 2], &[], &beside)
             .map(|_| ())
     }
 }

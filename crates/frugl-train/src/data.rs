@@ -740,9 +740,21 @@ pub struct Batch {
     /// What `batch.mask` reads: 1 for each target that counts in the
     /// loss and 0 for the others. `None` counts every target.
     pub mask: Option<Vec<f64>>,
-    /// What `batch.adv` reads: the weight of each target, such as the
-    /// advantage of the reply it is in. `None` gives every target 1.
-    pub adv: Option<Vec<f64>>,
+    /// What the rewards of the replies give each target. `None` gives every
+    /// target 1.
+    pub adv: Option<Scored>,
+}
+
+/// What each target of a batch gets from the reward of the reply it is in, 0
+/// for a target that no reply holds.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Scored {
+    /// What `batch.adv` reads: the weight of the target, such as the
+    /// advantage of its reply.
+    pub adv: Vec<f64>,
+    /// What `batch.reward` reads: the reward of its reply as the command
+    /// gave it.
+    pub reward: Vec<f64>,
 }
 
 impl Batch {
@@ -757,13 +769,21 @@ impl Batch {
     /// Whether every weight of the batch is 0, as in a group of replies that
     /// all score the same.
     pub(crate) fn teaches_nothing(&self) -> bool {
-        (self.adv.as_ref()).is_some_and(|a| a.iter().all(|x| *x == 0.0))
+        (self.adv.as_ref()).is_some_and(|w| w.adv.iter().all(|x| *x == 0.0))
     }
 
     /// The weights of the batch, 1 for every target if it has none.
     pub fn adv(&self) -> std::borrow::Cow<'_, [f64]> {
         match &self.adv {
-            Some(a) => a.into(),
+            Some(w) => (&w.adv).into(),
+            None => vec![1.0; self.tgt.len()].into(),
+        }
+    }
+
+    /// The rewards of the batch, 1 for every target if it has none.
+    pub fn reward(&self) -> std::borrow::Cow<'_, [f64]> {
+        match &self.adv {
+            Some(w) => (&w.reward).into(),
             None => vec![1.0; self.tgt.len()].into(),
         }
     }

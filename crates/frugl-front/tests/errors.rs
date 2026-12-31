@@ -1125,6 +1125,11 @@ fn train_blocks() {
         "`batch.grams` needs data with n-gram embeddings, as in `tokens(\"file\", B, T, grams = P, eos = TOKEN)` for P channels and the token that ends a text",
     );
     fails(
+        &train("batch.tgt", "batch.reward"),
+        "reward))",
+        "`batch.reward` needs a `reward` clause, such as `reward \"python3 reward.py\";`",
+    );
+    fails(
         &train("tokens(\"d.bin\", B, T)", r#"tokens("C:\new.bin", B, T)"#),
         "\"C:",
         r"`\n` in a file name is a line break, write `/` or `\\` between folders",
@@ -2416,7 +2421,7 @@ fn train_blocks_say_what_to_write() {
     fails(
         &train("batch.tgt", "batch.weights"),
         "weights",
-        "a batch has no field `weights`, it has idx (the input tokens), tgt (the token after each), mask (1 where a target counts in the loss) and adv (the weight of each target)",
+        "a batch has no field `weights`, it has idx (the input tokens), tgt (the token after each), mask (1 where a target counts in the loss), adv (the weight of each target) and reward (that of its reply)",
     );
     fails(
         &train("model.w[batch.idx]", "model(batch.idx)"),

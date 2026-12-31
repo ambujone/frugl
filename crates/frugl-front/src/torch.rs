@@ -400,11 +400,12 @@ struct Reads<'a> {
 
 /// The fields of a batch of tokens with their types, after its rows and
 /// tokens.
-const FIELDS: [(&str, DType, &str); 6] = [
+const FIELDS: [(&str, DType, &str); 7] = [
     ("idx", DType::I32, ""),
     ("tgt", DType::I32, ""),
     ("mask", DType::F32, ""),
     ("adv", DType::F32, ""),
+    ("reward", DType::F32, ""),
     ("image", DType::F32, ", C"),
     ("at", DType::F32, ", 3"),
 ];

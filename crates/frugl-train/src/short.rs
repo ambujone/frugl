@@ -15,7 +15,7 @@
 //! where the rest adds 0:
 //!
 //! - in the loss, for values that `batch.mask` multiplies, since the mask of
-//!   padding is 0, or `batch.adv` in GRPO, which is 0 there too,
+//!   padding is 0, or `batch.adv` or `batch.reward` in GRPO, which are 0 there too,
 //! - in an attention, for the weights of a softmax of scores under a causal
 //!   mask, which gives later keys a weight of 0.
 //!
@@ -24,7 +24,7 @@
 
 use crate::grpo::reply_budget;
 use crate::kv::reshape_axis;
-use crate::{ADV, MASK, Source, Trainer, replies, step_options};
+use crate::{ADV, MASK, REWARD, Source, Trainer, replies, step_options};
 use frugl_autodiff::{build_template_step_with, count_of_batch};
 use frugl_front::Module;
 use frugl_ir::{BinaryOp, Graph, Node, NodeId, Op, ReduceOp, dropout};
@@ -150,7 +150,7 @@ impl Trainer {
                         let one = |&(p, n): &(usize, usize)| (s + 1).saturating_sub(p).min(n);
                         replies::positions_of(b, rows.iter().map(one).max().unwrap_or(0))
                     };
-                    (ends, OF_REPLIES, Box::new(most), &[MASK, ADV])
+                    (ends, OF_REPLIES, Box::new(most), &[MASK, ADV, REWARD])
                 }
                 _ => return Ok(vec![t]),
             };
@@ -560,6 +560,9 @@ fn rest_is_zero(g: &Graph, x: NodeId, k: usize, cut: &[bool], zero: &[&str]) -> 
     match n.op {
         Op::Input(i) => k == 1 && zero.contains(&&g.inputs[i as usize].name[..]),
         Op::Binary(BinaryOp::Mul) => n.args.iter().any(|&a| rest_is_zero(g, a, k, cut, zero)),
+        Op::Binary(BinaryOp::Add | BinaryOp::Sub) => {
+            (n.args.iter()).all(|&a| rest_is_zero(g, a, k, cut, zero))
+        }
         Op::Softmax => k + 1 == cut.len() && masked(g, n, cut),
         _ => false,
     }

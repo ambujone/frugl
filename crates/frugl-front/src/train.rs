@@ -561,7 +561,10 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
         columns,
     } = match (table, find("batch")) {
         (true, clause) => read_columns(&mut lw, &sources, clause)?,
-        (false, None) => read_tokens(&mut lw, &sources, data.span)?,
+        (false, None) => {
+            lw.rewards = find("reward").is_some();
+            read_tokens(&mut lw, &sources, data.span)?
+        }
         (false, Some(c)) => {
             return err(
                 c.span,

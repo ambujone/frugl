@@ -210,6 +210,8 @@ pub(crate) struct Lowerer<'a> {
     pub image: Option<usize>,
     /// The channels of `batch.grams`, if the batch has n-gram embeddings.
     pub grams: Option<usize>,
+    /// Whether a `reward` command scores the rows of the batch.
+    pub rewards: bool,
     /// Whether the batch has the columns of a `batch` clause and no others.
     pub columns: bool,
     /// The sizes that name the axes of values in errors.
@@ -229,8 +231,9 @@ pub(crate) struct Lowerer<'a> {
 
 /// The f32 fields of a batch that are inputs only once the loss reads
 /// them, so that the steps of other programs keep their two inputs:
-/// `batch.mask`, 1 where a target counts in the loss, and `batch.adv`, the
-/// weight of each target, such as the advantage of a reply.
+/// `batch.mask`, 1 where a target counts in the loss, `batch.adv`, the
+/// weight of each target, such as the advantage of a reply, and `batch.reward`,
+/// the reward of the reply that it is in.
 ///
 /// A batch with pictures also has `batch.image`, for each token the vector
 /// that a picture puts in its place, and `batch.at`, the token's three
@@ -238,7 +241,7 @@ pub(crate) struct Lowerer<'a> {
 ///
 /// A batch with n-gram embeddings also has `batch.grams`, for each token the
 /// rows of the model file's table that it and the tokens before it pick.
-const LAZY_FIELDS: [&str; 5] = ["mask", "adv", "image", "at", "grams"];
+const LAZY_FIELDS: [&str; 6] = ["mask", "adv", "reward", "image", "at", "grams"];
 
 fn err<T>(span: Span, msg: impl Into<String>) -> R<T> {
     Err(Diagnostic::new(span, msg))
@@ -271,6 +274,7 @@ impl<'a> Lowerer<'a> {
             lazy: Vec::new(),
             image: None,
             grams: None,
+            rewards: false,
             columns: false,
             written: Written::new(),
             warnings: Vec::new(),
@@ -1152,6 +1156,13 @@ impl<'a> Lowerer<'a> {
                         let mut shape = self.ty(fields[0].1).shape.clone();
                         match (field, self.image) {
                             ("mask" | "adv", _) => {}
+                            ("reward", _) if self.rewards => {}
+                            ("reward", _) => {
+                                return err(
+                                    name.span,
+                                    "`batch.reward` needs a `reward` clause, such as `reward \"python3 reward.py\";`",
+                                );
+                            }
                             ("grams", _) => match self.grams {
                                 Some(channels) => shape.push(channels),
                                 None => {
@@ -1191,7 +1202,7 @@ impl<'a> Lowerer<'a> {
                                 "did you mean `tgt`, the token after each input token?"
                             }
                             _ => {
-                                "it has idx (the input tokens), tgt (the token after each), mask (1 where a target counts in the loss) and adv (the weight of each target)"
+                                "it has idx (the input tokens), tgt (the token after each), mask (1 where a target counts in the loss), adv (the weight of each target) and reward (that of its reply)"
                             }
                         };
                         let msg = format!("a batch has no field `{}`, {hint}", name.name);
