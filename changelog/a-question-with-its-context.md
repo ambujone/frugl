@@ -1,0 +1,1 @@
+- `frugl new --job answers` stops if your table has a column `context`, `input` or `system` next to the question, as the model would not read it, and says how to give it both. Before it learned to answer without the text that holds the answer.

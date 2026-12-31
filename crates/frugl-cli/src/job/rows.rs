@@ -893,6 +893,44 @@ pub fn of_fields<'a>(names: &[&str], values: impl Iterator<Item = &'a Json>) -> 
     format!("{{{}}}", members.join(","))
 }
 
+/// Fails if a question in the column `text` misses what is next to it, in a column
+/// whose name says that the model has to read it. Who names the column with --text
+/// knows.
+fn complete(o: &Options, table: &Table, text: usize, label: Option<usize>) -> Result<(), String> {
+    const GOES_WITH: [&str; 5] = ["context", "input", "system", "instruction", "history"];
+    // These can be an id or a file too, and a label can go without the others.
+    const TEXTS_TOO: [&str; 3] = ["context", "passage", "document"];
+    let more = (0..table.names.len()).find(|&c| {
+        let is = |list: &[&str]| {
+            let name = table.names[c].trim();
+            list.iter().any(|n| name.eq_ignore_ascii_case(n))
+        };
+        let words =
+            |r: &(usize, Vec<Json>)| cell(&r.1[c]).map_or(0, |t| t.split_whitespace().count());
+        let some = table.rows.iter().any(|r| words(r) > 0) || table.open.iter().any(|o| o.0 == c);
+        let long = table.rows.iter().filter(|r| words(r) > 2).count() * 2 > table.rows.len();
+        let goes = o.job == Job::Answers && is(&GOES_WITH) && some || is(&TEXTS_TOO) && long;
+        goes && c != text && Some(c) != label
+    });
+    let asks = matches!(o.job, Job::Answers | Job::Labels) && o.text.is_none();
+    let Some(more) = more.filter(|_| asks) else {
+        return Ok(());
+    };
+    let (text, more) = (&table.names[text], &table.names[more]);
+    let without = Options {
+        text: Some(text.clone()),
+        label: label.iter().map(|&l| table.names[l].clone()).collect(),
+        ..o.clone()
+    };
+    Err(format!(
+        "{} has the columns {text:?} and {more:?} and the model would read only {text:?}, also if \
+         the answer is in {more:?}. Put both texts into the column {text:?}. If the answers need \
+         no {more:?} learn without it:\n  {}",
+        o.data,
+        without.command()
+    ))
+}
+
 /// The column with the text or the question and those with the answer:
 /// those that the person named, or else the ones whose names say it.
 fn columns(
@@ -955,6 +993,7 @@ fn columns(
     let what = match (text, labels.is_empty()) {
         (Some(text), false) => {
             headed(o, table, text, labels[0])?;
+            complete(o, table, text, Some(labels[0]))?;
             return Ok((text, labels));
         }
         (None, false) => "is the text",
@@ -967,6 +1006,17 @@ fn columns(
             (what.replace("the text", "the question")).replace("the label", "the answer")
         }
     };
+    // The usual names of a table of instructions, whose input the command below would
+    // leave out.
+    let instruction = |n: &String| n.trim().eq_ignore_ascii_case("instruction");
+    if let Some(c) = names.iter().position(instruction) {
+        complete(
+            o,
+            table,
+            c,
+            labels.first().copied().or(names.len().checked_sub(1)),
+        )?;
+    }
     let what = format!("frugl cannot tell which column of {} {what}", o.data);
     // A guess would teach a language model the number of a customer.
     if text.is_none() && of_numbers(table) {
