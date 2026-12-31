@@ -1,0 +1,1 @@
+- `frugl sample --prompts` reads what your prompts start with once for all of them and up to 16 replies to a prompt together, so many questions about the same text or tables take a small part of the work.
