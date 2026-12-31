@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
 
-const K: [u32; 64] = [
+static K: [u32; 64] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
     0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
     0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
@@ -49,13 +49,11 @@ impl Sha256 {
             if self.filled < 64 {
                 return;
             }
-            compress(&mut self.state, &self.block);
+            compress(&mut self.state, &[self.block]);
             self.filled = 0;
         }
         let (blocks, rest) = bytes.as_chunks::<64>();
-        for b in blocks {
-            compress(&mut self.state, b);
-        }
+        compress(&mut self.state, blocks);
         self.block[..rest.len()].copy_from_slice(rest);
         self.filled = rest.len();
     }
@@ -80,7 +78,107 @@ impl Sha256 {
     }
 }
 
-fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
+fn compress(state: &mut [u32; 8], blocks: &[[u8; 64]]) {
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("sha")
+        && is_x86_feature_detected!("ssse3")
+        && is_x86_feature_detected!("sse4.1")
+    {
+        // SAFETY: the processor has the instructions.
+        return unsafe { x86::compress(state, blocks) };
+    }
+    #[cfg(target_arch = "aarch64")]
+    if std::arch::is_aarch64_feature_detected!("sha2") {
+        // SAFETY: the processor has the instructions.
+        return unsafe { arm::compress(state, blocks) };
+    }
+    for block in blocks {
+        compress_one(state, block);
+    }
+}
+
+/// The rounds with the SHA instructions of x86, which hash about ten times as
+/// fast. They take the state as the words a, b, e, f and c, d, g, h.
+#[cfg(target_arch = "x86_64")]
+mod x86 {
+    use super::K;
+    use std::arch::x86_64::*;
+
+    #[target_feature(enable = "sha,ssse3,sse4.1")]
+    pub unsafe fn compress(state: &mut [u32; 8], blocks: &[[u8; 64]]) {
+        // SAFETY: each load and store is one of 16 bytes inside its array.
+        let load = |p: *const u32| unsafe { _mm_loadu_si128(p.cast()) };
+        let big_endian = _mm_set_epi64x(0x0c0d_0e0f_0809_0a0b, 0x0405_0607_0001_0203);
+        let cdab = _mm_shuffle_epi32(load(&raw const state[0]), 0xb1);
+        let efgh = _mm_shuffle_epi32(load(&raw const state[4]), 0x1b);
+        let mut abef = _mm_alignr_epi8(cdab, efgh, 8);
+        let mut cdgh = _mm_blend_epi16(efgh, cdab, 0xf0);
+        for block in blocks {
+            let before = (abef, cdgh);
+            let mut w = [0, 16, 32, 48]
+                .map(|i| _mm_shuffle_epi8(load((&raw const block[i]).cast()), big_endian));
+            for i in 0..16 {
+                if i >= 4 {
+                    let sum = _mm_add_epi32(
+                        _mm_sha256msg1_epu32(w[0], w[1]),
+                        _mm_alignr_epi8(w[3], w[2], 4),
+                    );
+                    w = [w[1], w[2], w[3], _mm_sha256msg2_epu32(sum, w[3])];
+                }
+                let k = _mm_add_epi32(w[i.min(3)], load(&raw const K[4 * i]));
+                cdgh = _mm_sha256rnds2_epu32(cdgh, abef, k);
+                abef = _mm_sha256rnds2_epu32(abef, cdgh, _mm_shuffle_epi32(k, 0x0e));
+            }
+            abef = _mm_add_epi32(abef, before.0);
+            cdgh = _mm_add_epi32(cdgh, before.1);
+        }
+        let feba = _mm_shuffle_epi32(abef, 0x1b);
+        let dchg = _mm_shuffle_epi32(cdgh, 0xb1);
+        // SAFETY: as above.
+        unsafe {
+            let to = state.as_mut_ptr();
+            _mm_storeu_si128(to.cast(), _mm_blend_epi16(feba, dchg, 0xf0));
+            _mm_storeu_si128(to.add(4).cast(), _mm_alignr_epi8(dchg, feba, 8));
+        }
+    }
+}
+
+/// The rounds with the SHA instructions of ARM, as in Apple's processors.
+#[cfg(target_arch = "aarch64")]
+mod arm {
+    use super::K;
+    use std::arch::aarch64::*;
+
+    #[target_feature(enable = "neon,sha2")]
+    pub unsafe fn compress(state: &mut [u32; 8], blocks: &[[u8; 64]]) {
+        // SAFETY: each load and store is one of 16 bytes inside its array.
+        unsafe {
+            let mut abcd = vld1q_u32(&raw const state[0]);
+            let mut efgh = vld1q_u32(&raw const state[4]);
+            for block in blocks {
+                let before = (abcd, efgh);
+                let mut w = [0, 16, 32, 48]
+                    .map(|i| vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(&raw const block[i]))));
+                for i in 0..16 {
+                    if i >= 4 {
+                        let next = vsha256su1q_u32(vsha256su0q_u32(w[0], w[1]), w[2], w[3]);
+                        w = [w[1], w[2], w[3], next];
+                    }
+                    let k = vaddq_u32(w[i.min(3)], vld1q_u32(&raw const K[4 * i]));
+                    let old = abcd;
+                    abcd = vsha256hq_u32(abcd, efgh, k);
+                    efgh = vsha256h2q_u32(efgh, old, k);
+                }
+                abcd = vaddq_u32(abcd, before.0);
+                efgh = vaddq_u32(efgh, before.1);
+            }
+            vst1q_u32(&raw mut state[0], abcd);
+            vst1q_u32(&raw mut state[4], efgh);
+        }
+    }
+}
+
+fn compress_one(state: &mut [u32; 8], block: &[u8; 64]) {
     let mut w = [0u32; 64];
     for (w, c) in w.iter_mut().zip(block.as_chunks::<4>().0) {
         *w = u32::from_be_bytes(*c);
@@ -221,6 +319,20 @@ mod tests {
             assert_eq!(sum, ends.then(|| sha(b"abc")));
             std::fs::remove_file(&path).unwrap();
         }
+    }
+
+    /// The instructions of the processor and the plain code agree.
+    #[test]
+    fn every_way_to_hash_agrees() {
+        let blocks: Vec<[u8; 64]> = (0..50u32)
+            .map(|b| std::array::from_fn(|i| (b * 131 + i as u32 * 7 + 3) as u8))
+            .collect();
+        let (mut fast, mut plain) = (Sha256::new().state, Sha256::new().state);
+        compress(&mut fast, &blocks);
+        for block in &blocks {
+            compress_one(&mut plain, block);
+        }
+        assert_eq!(fast, plain);
     }
 
     /// Bytes fed in pieces of any size give the checksum of the whole.
