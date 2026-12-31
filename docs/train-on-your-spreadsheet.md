@@ -1,12 +1,14 @@
 # Fine-tune an LLM on your Excel or CSV file
 
-**You give it 60 rows and it sorts 467 of 500 new reviews right.** You build an AI that you own from the
+**You give frugl 60 rows and a small AI sorts 467 of 500 new reviews right.** You build an AI that you own from the
 rows that you already have. It runs on your computer and no bill comes for a call. Give frugl
 your Excel or CSV file:
 
 ```
 frugl new mail.csv --job labels -o mail
 ```
+
+It writes the folder `mail` and prints the commands that [train, test and ask your AI](#train-it-test-it-ask-it).
 
 Would you rather click? Run `frugl app`, drop in your spreadsheet, click the column you want filled in
 and train.
@@ -49,7 +51,8 @@ more column. A model of fields also gives a column for each. `frugl score` asks 
 
 ## Let it answer alone when it is sure
 
-**You need about 900 rows for this.** A promise of 5 wrong answers in 100 takes 90 kept rows without a
+**frugl needs about 900 rows to let your AI answer alone when it is sure.** A promise of 5
+wrong answers in 100 takes 90 kept rows without a
 wrong answer and frugl keeps a tenth of your file back. With fewer rows give it other labelled ones with
 `--test FILE`, or every text goes to a person.
 
@@ -67,7 +70,7 @@ allow more. [How the promise works](did-it-learn.md#how-many-texts-can-it-answer
 
 ## Make the next version and see if it is better
 
-**See which mistakes are gone and which are new, in one command.** Correct wrong labels in your file, add the
+**`frugl score` with `--last` shows which mistakes are gone and which are new.** Correct wrong labels in your file, add the
 rows that came in since and make the next version from the whole file:
 
 ```
@@ -98,16 +101,20 @@ The new version has 8 more right. That is more than luck.
 - The next version after this one is `--last mail2 -o mail3`.
 - `-o answers.jsonl` after `frugl score` writes every question with both answers.
 
-## Then
+<a id="then"></a>
+## Use your fine-tuned model
 
 - [Show it to your boss with one page](did-it-learn.md#did-it-learn): add `--page report.html` to `frugl score`.
 - [Call it from your app](use-your-llm-in-your-app.md) or [run it in Ollama](run-your-model-in-ollama.md).
 - Take a larger model with `--model`, such as [one of the newest](newest-models.md).
 - [The score is too low?](own-your-ai.md#now-with-your-own-file)
 
-## The rules for your file
+<a id="the-rules-for-your-file"></a>
+## Dataset format for fine-tuning an LLM
 
-**The file.** A table (.xlsx, .csv or .tsv) names its columns in the first line. An empty
+frugl fine-tunes an LLM on a table with one example in each row or on a JSONL file with one on each line.
+
+**The file.** A table (.xlsx, .csv or .tsv) has a line with the names of its columns at the top. An empty
 row or a title above that line does no harm. Of an Excel file frugl reads the first sheet with a
 table. A JSONL file has
 one object on each line, with the same names as keys, or one conversation as in

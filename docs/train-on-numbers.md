@@ -1,13 +1,9 @@
 # Train a model on a CSV table of numbers
 
 <a id="train-on-columns-of-numbers"></a>
-You train a model that guesses a number or a class from a table.
-Run the commands in the folder that [holds `examples`](install.md#get-the-examples).
-
-## Your own columns
-
-A model can train on numbers of any shape. The wine example guesses the grade
-that tasters gave a wine from twelve numbers about it:
+**You train a model that guesses a number or a class from a table.** This example guesses the grade
+that tasters gave a wine from twelve numbers about it. Run it in the folder that [holds `examples`](install.md#get-the-examples).
+On Ubuntu and Debian [prepare `pip`](#your-own-columns) once before:
 
 ```
 pip install numpy safetensors
@@ -15,6 +11,12 @@ python3 examples/wine/wine.py
 frugl train examples/wine/wine.frugl --save wine.ck
 frugl export examples/wine/wine.frugl --load wine.ck -o wine.safetensors
 ```
+
+You see the loss on the test wines and get the trained params in `wine.safetensors`.
+
+## Your own columns
+
+A model can train on numbers of any shape. The wine example above reads twelve numbers for each wine.
 
 On Ubuntu and Debian run this once before `pip`. The last line is for each new
 terminal:

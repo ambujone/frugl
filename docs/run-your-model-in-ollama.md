@@ -1,12 +1,9 @@
 # Fine-tune a model in Ollama with your own data
 
 **You fine-tune the model that you already run in Ollama with two commands and a table of your own data.**
-`frugl new` reads the table, `frugl train` teaches your model and Ollama gets it back under a new name. It
-learns on your computer and no bill comes for a call. In our [receipts test](../examples/jobs/README.md#in-your-ollama) `qwen3:0.6b` went from 86
-to 153 of 187 new receipts fully right. You need [Ollama](https://ollama.com/download) and
-[frugl](install.md#install) 0.5.17 or newer. Both are free and open source.
-
-Take our table of questions and answers about a made-up cafe:
+In our [receipts test](../examples/jobs/README.md#in-your-ollama) `qwen3:0.6b` went from 86 to 153 of 187 new
+receipts fully right. You need [Ollama](https://ollama.com/download) and [frugl](install.md#install) 0.5.17 or
+newer. Both are free and open source. Take our table of questions and answers about a made-up cafe:
 
 ```
 curl -fLO https://ambujone.github.io/frugl/cafe/cafe.csv
@@ -26,10 +23,14 @@ The table teaches it to say:
 Take bus 58 to Cafe Lumo.
 ```
 
-## Teach it your own facts
+`frugl new` reads the table, `frugl train` teaches your model and Ollama gets it back under a
+new name. It learns on your computer and no bill comes for a call.
 
-`cafe.csv` is a table with a question and an answer in each row. Make one in Excel, Numbers or any
-editor and save it as CSV:
+<a id="teach-it-your-own-facts"></a>
+## Teach an Ollama model your own facts
+
+To teach an Ollama model your own facts you give frugl a table with a question and an answer in each row.
+Make one like `cafe.csv` in Excel, Numbers or any editor and save it as CSV:
 
 ```
 question,answer
@@ -41,8 +42,10 @@ Write 50 rows or more. Ask for each fact in five ways, as our table does, with t
 use. More ways help it when you ask in new words. frugl keeps some rows back to test your model and teaches
 it the others.
 
-## What you see
+<a id="what-you-see"></a>
+## How to fine-tune an Ollama model step by step
 
+frugl checks your table, teaches the model and gives it back to Ollama.
 `ollama:qwen3:0.6b` is the model with the name that `ollama list` shows. No such model yet? Get it with
 `ollama pull qwen3:0.6b`.
 
@@ -60,7 +63,7 @@ If Ollama does not run at the end then open it and paste the line that frugl pri
 
 ## Fix a wrong answer
 
-Ask your model the rows that it did not learn. You see how many it gets right and what it said:
+`frugl score` asks your model the rows that it did not learn. You see how many it gets right and what it said:
 
 ```
 frugl score cafe
@@ -82,17 +85,19 @@ ollama run reviews "The soup was cold and nobody came."
 `--job fields` pulls fields such as a name and a date out of a text.
 [What each job reads](train-on-your-spreadsheet.md#pick-the-job)
 
-## Teach a model that Ollama has already
+<a id="teach-a-model-that-ollama-has-already"></a>
+## Which Ollama models can you fine-tune?
 
-Take a Qwen 3.5, Qwen3, Qwen2.5, Gemma 3 or Llama model from Ollama. Start with a small one such as
-`qwen3:0.6b`.
+With frugl you can fine-tune the Qwen 3.5, Qwen3, Qwen2.5, Gemma 3 and Llama models that you have in Ollama.
+Start with a small one such as `qwen3:0.6b`.
 
 Do you have a GGUF file that you downloaded? `frugl new FILE.gguf --chat --lora 16 -o my-ai/chat.frugl` writes
 the training for it. [Which models and files frugl takes](export.md#train-a-gguf-file-further)
 
-## Bring a model that you trained before
+<a id="bring-a-model-that-you-trained-before"></a>
+## Run your fine-tuned Hugging Face model in Ollama
 
-You trained a model from Hugging Face with frugl? One command gives it to Ollama:
+One command gives Ollama the model from Hugging Face that you trained with frugl:
 
 ```
 frugl export my-ai --merge-lora --ollama -o my-ai.gguf
