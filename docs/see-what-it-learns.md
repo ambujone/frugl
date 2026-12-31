@@ -9,13 +9,18 @@ model reads when it answers. You see it in seconds and not after a night of trai
 frugl check Nanbeige/Nanbeige4.3-3B --chat chats.jsonl --page learns.html
 ```
 
+The page `learns.html` shows your chat with the learned words marked and the others grey.
+
 You need [frugl](install.md#install), which is free and open source. The model
 ([Nanbeige 4.3](https://huggingface.co/Nanbeige/Nanbeige4.3-3B) of 8 December 2026 here) can be any id on
 Hugging Face, a folder with a `tokenizer.json` and a chat template or your `.frugl` program. Only the
 tokenizer and the template download and never the weights. You need no GPU and no Python. The
 command needs frugl 0.5.16 or newer.
 
-## What you see
+<a id="what-you-see"></a>
+## Which tokens does Unsloth train on? An example
+
+With Unsloth Nanbeige 4.3 learns from 13 of the 42 tokens of this chat and `frugl check` shows which:
 
 ```
 $ frugl check Nanbeige/Nanbeige4.3-3B --chat chats.jsonl --tool unsloth
@@ -37,7 +42,7 @@ warning: Unsloth also learns `<think>\n` at the start of the reply. In chat the 
   Fix: give train_on_responses_only `instruction_part = "<|im_start|>user\n", response_part = "<|im_start|>assistant\n<think>\n"`.
 ```
 
-`learns` marks what the model is trained to write and `reads` what it only sees. Each warning names a
+`learns` marks what the model is trained to write and `reads` what it sees and does not learn. Each warning names a
 place where training is not what the model gets in chat and says what to change. Here the model would
 learn to open its thoughts again although the prompt has done that already. The line after `Fix:` holds
 the options to paste into your training script. You also see what a template adds on its own, such as a system

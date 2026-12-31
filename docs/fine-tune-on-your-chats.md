@@ -17,8 +17,8 @@ Ask the pirate `Where should I go on holiday?` and you get an answer such as:
 Arr, I recommend the beach, matey, where the sun be golden and the waves be calm.
 ```
 
-<a id="your-file"></a>
-## Your own chats
+<a id="your-file"></a><a id="your-own-chats"></a>
+## The dataset format for your own chats
 
 Put your chats in `chats.jsonl` with one on each line, as in OpenAI's fine-tuning files:
 
@@ -39,11 +39,13 @@ pirate.
 <a id="train-it-test-it-talk-to-it"></a>
 ## Test it
 
+`frugl score` tests your AI on chats that it did not learn:
+
 ```
 frugl score my-ai
 ```
 
-frugl kept a tenth of your chats back, or a fifth if you have fewer than 100. This tests your AI on them. It counts
+frugl kept a tenth of your chats back, or a fifth if you have fewer than 100. It counts
 a reply as right if it is the same word for word. That fits labels, names and steps. A pirate can say one thing in
 many ways. Then 0 right is normal. Read the replies that it prints. [Did it learn?](did-it-learn.md) shows how to
 judge them.

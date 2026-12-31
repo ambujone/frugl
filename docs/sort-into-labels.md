@@ -1,7 +1,7 @@
 # Sort texts into labels
 
-**You give a small AI 60 reviews and it sorts 467 of 500 new ones right.** Your texts can be mail, tickets or
-complaints. It learns from a list that you sorted by hand. Try it first with 60 customer reviews:
+**You give a small AI 60 reviews and it sorts 467 of 500 new ones right.** This is text classification with an LLM.
+Your texts can be mail, tickets or complaints. The AI learns from a list that you sorted by hand. Try it first with 60 customer reviews:
 
 ```
 pip install frugl
@@ -27,11 +27,11 @@ The food was cold and nobody said sorry.,unhappy
 
 Put as many texts as you like in `new.txt`, one on each line. Add `-o answers.csv` to get a file.
 
-<a id="1-get-the-model"></a><a id="2-keep-some-rows-back-and-count-the-labels"></a><a id="3-write-the-program-and-train"></a><a id="sort-text-into-labels-with-a-small-model"></a>
-## Use your own texts
+<a id="1-get-the-model"></a><a id="2-keep-some-rows-back-and-count-the-labels"></a><a id="3-write-the-program-and-train"></a><a id="sort-text-into-labels-with-a-small-model"></a><a id="use-your-own-texts"></a>
+## Text classification with your own data
 
-Save your table as CSV or Excel. Put the text in one column and its label in another. The first line has the names
-of the columns:
+To classify your own texts you give frugl a table with the text in one column and its label in another. Save it as
+CSV or Excel. The first line has the names of the columns:
 
 ```
 text,label
@@ -56,7 +56,7 @@ file](train-on-your-spreadsheet.md#the-rules-for-your-file) say what it does wit
 <a id="4-ask-each-kept-back-text-on-its-own"></a><a id="5-score-it"></a><a id="6-see-what-your-model-gains"></a>
 ## See if it learned
 
-This tests your AI on 500 reviews that it never saw. It takes some minutes:
+`frugl score` tests your AI on 500 reviews that it never saw. It takes some minutes:
 
 ```
 curl -fLO https://ambujone.github.io/frugl/own-your-ai/new-reviews.csv

@@ -1,10 +1,8 @@
 # Use your OpenAI fine-tuning file to train a model that you own
 
-**The JSONL file that you made for OpenAI also trains a small model of your own.** It runs on your computer and
-your app calls it as it calls OpenAI. OpenAI ended self-serve fine-tuning on 15 December 2026 and its fine-tuned
-GPT-4o and GPT-4.1 text models stop in its standard API on 14 January 2027 at the latest
-([OpenAI's list](https://developers.openai.com/api/docs/deprecations.md)). [Install frugl](install.md#install),
-which is free and open source. Then run:
+**The JSONL file that you made for OpenAI also trains a small model of your own.** OpenAI ended self-serve
+fine-tuning on 15 December 2026 and frugl is an alternative: the model runs on your computer and your app calls it as
+it calls OpenAI. [Install frugl](install.md#install), which is free and open source. Then run:
 
 ```
 frugl new training.jsonl --job answers -o my-model
@@ -20,22 +18,26 @@ your labels. The last command answers at `http://127.0.0.1:8080/v1` until you st
 it. Give your app that base URL and send the same system message as in your file.
 [Serve a model](serve.md) shows it with the OpenAI SDK.
 
+The fine-tuned GPT-4o and GPT-4.1 text models of OpenAI stop in its standard API on 14 January 2027 at the latest
+([OpenAI's list](https://developers.openai.com/api/docs/deprecations.md)).
+
 ## Score it before you switch
 
 `frugl new` keeps rows back that the model never
 learns and `frugl score` counts its right answers on them.
 [Did it learn?](did-it-learn.md#did-it-learn) explains the count.
 
-## What works
+<a id="what-works"></a>
+## Which parts of the OpenAI format work
 
-Conversations with the roles `system`, `user` and `assistant` whose
+frugl learns from conversations with the roles `system`, `user` and `assistant` whose
 `content` is a text. A reply with `"weight": 0` is only context: the model reads it
 but does not learn it and it is never scored. A reply with `"weight": 1` or no
 weight is learned. `parallel_tool_calls` changes nothing.
 
 ## What to change in your file
 
-The error names the line and the field. Add `--skip-bad` to
+If frugl cannot use a line the error names the line and the field. Add `--skip-bad` to
 leave those lines out.
 
 | In your file | What to do |

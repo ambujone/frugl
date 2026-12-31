@@ -1,7 +1,20 @@
 # Test your fine-tuned LLM on questions it never saw
 
 <a id="see-if-your-model-learned"></a>
-You count the right answers of your model on questions that it never saw.
+**`frugl score` counts the right answers of your model on questions that it never saw.** SmolLM2-135M-Instruct
+got 49 of 54 right in one run after it learned from 200 requests to a home assistant:
+
+```
+frugl score job.frugl --load learned.safetensors
+```
+
+```
+49 of 54 right
+always "play": 8 of 54
+before training: 0 of 54. It had not learned your answers yet.
+```
+
+[The whole output](#did-it-learn) also lists the mistakes.
 
 ## Did it learn?
 

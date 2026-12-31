@@ -1,17 +1,21 @@
 # Fine-tune an LLM on your own data
 
 <a id="teach-a-model-your-own-data"></a>
-You turn a table, chats, scans or a handbook into a model that learned from them.
-Run the commands in the folder that [holds `examples`](install.md#get-the-examples).
-
-## From a data file to a model
-
-[Train an LLM on your spreadsheet](train-on-your-spreadsheet.md) has the commands and the rules for your
-file. `frugl new` takes a CSV or JSONL file and writes a folder that is ready to train:
+**You turn a table, chats, scans or a handbook into a model that learned from them.** One that learned from 100
+receipts got 125 of 143 fields right on 39 that it never saw. Start with a file of your own data:
 
 ```
 frugl new tickets.csv --job labels -o tickets
 ```
+
+You get the folder `tickets`, which is ready to train. Run the commands below that name `examples/` in the folder that
+[holds it](install.md#get-the-examples).
+
+<a id="from-a-data-file-to-a-model"></a>
+## Fine-tune an LLM on a CSV or JSONL file
+
+`frugl new` takes a CSV or JSONL file and writes a folder that is ready to train.
+[Train an LLM on your spreadsheet](train-on-your-spreadsheet.md) has the commands and the rules for your file.
 
 **With a coding agent.** `frugl skill` prints a page that takes Claude Code, Codex,
 Cursor or another agent through these steps up to the score. Agents often do not
@@ -143,9 +147,11 @@ and makes the steps with long chats slower.
 
 ## Teach a model facts from your own text
 
-The pirate learns a style and 100 steps are enough for that. Facts need more. These
-runs taught 100 invented facts about an island to SmolLM2-135M-Instruct, the model of
-the [quick start](pirate.md). The 20 test questions use other
+SmolLM2-135M-Instruct got 16 of 20 test questions right in one run after 400 steps on 100 invented facts with three
+questions each.
+
+The pirate learns a style and 100 steps are enough for that. Facts need more. The facts in
+these runs are about an island and the model is that of the [quick start](pirate.md). The 20 test questions use other
 words than the training does:
 
 | What it learned from | Steps | Island questions right | Everyday questions right |
