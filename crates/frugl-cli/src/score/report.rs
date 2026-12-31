@@ -493,7 +493,27 @@ impl Report<'_> {
             writeln!(s, "{rule} Wrong ones, and -o FILE writes all:")?;
             write_answers(s, all.iter().copied().filter(|r| !r.is_right(&r.given)))?;
         }
-        let rows = if self.own { &all } else { &new };
+        // The same question again is no more proof. With another right answer it
+        // is one more that the model has to miss.
+        let mut asked = HashSet::new();
+        let (once, again): (Vec<&Row>, Vec<&Row>) = (new.iter())
+            .partition(|r| asked.insert((super::same_question(&r.question), meaning(&r.right))));
+        if !self.own && !again.is_empty() {
+            let right: Vec<bool> = once.iter().map(|r| r.is_right(&r.given)).collect();
+            writeln!(
+                s,
+                "{} test question{} the same as one before (line{} {} of {}). Each counted once: \
+                 {} of {} right",
+                again.len(),
+                if again.len() == 1 { " is" } else { "s are" },
+                if again.len() == 1 { "" } else { "s" },
+                first_lines(&again.iter().map(|r| r.line).collect::<Vec<_>>()),
+                self.test_file,
+                count(&right),
+                once.len()
+            )?;
+        }
+        let rows = if self.own { &all } else { &once };
         if !rows.is_empty() {
             self.write_verdict(s, rows, sentences)?;
         }
@@ -1184,6 +1204,35 @@ mod tests {
             text.contains(
                 "wrong on 30 of 40.\nOf new ones like these expect 12% to 42% to be right.\nTo make it better"
             ),
+            "{text}"
+        );
+    }
+
+    /// Exports of tickets are full of texts that come again.
+    #[test]
+    fn a_question_that_comes_again_is_no_more_proof() {
+        let mut rows = sorted(10);
+        // The 30 with the answer "a" ask 10 things.
+        for (i, r) in rows.iter_mut().enumerate().take(30) {
+            r.question = format!("Q {}", i % 10);
+        }
+        let text = report(&rows, &TRAIN).text();
+        assert!(text.starts_with("40 of 40 right\n"), "{text}");
+        assert!(
+            text.contains(
+                "20 test questions are the same as one before (lines 11, 12, 13, 14, 15, ... of \
+                 val.jsonl). Each counted once: 20 of 20 right\n"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("expect 83% to 100% to be right"), "{text}");
+        // The same text with another right answer is no proof that the model is right.
+        for r in rows.iter_mut().take(10) {
+            r.right = "b".into();
+        }
+        let text = report(&rows, &TRAIN).text();
+        assert!(
+            text.contains("Each counted once: 20 of 30 right\n"),
             "{text}"
         );
     }
