@@ -557,7 +557,8 @@ pub fn missing_hint(module: &Module, dir: &Path, files: &[&Missing]) -> Option<S
         }
         (false, true) => {
             return Some(format!(
-                "The .jsonl files are your examples, some to learn and some to test. {chats}"
+                "The .jsonl files are your examples, some to learn and some to test. If you \
+                 moved them, put them back. {chats}"
             ));
         }
         (true, false) if files.len() == 1 => return Some(model.into()),

@@ -2020,6 +2020,7 @@ fn missing_files_are_all_named_in_their_source() {
     std::fs::write(&prog, chats).unwrap();
     let e = train(&[]);
     assert!(e.contains(" files are your examples, some to learn"), "{e}");
+    assert!(e.contains("If you moved them, put them back."), "{e}");
     std::fs::write(&prog, &from).unwrap();
     assert_eq!(
         train(&["--load", "x.ck"]),
