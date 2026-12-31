@@ -4,7 +4,7 @@
 //! what the model predicts for each out.
 
 use crate::datafile::{self, INSIDE, Quotes, TEXTS, called, names_again, records, shared_system};
-use crate::folder::Columns;
+use crate::folder::{self, Columns};
 use crate::help::unknown_option;
 use crate::job::{ends_in, in_files, is_text_file, lines, read_text};
 use crate::options::{Backend, Common, check_files, check_output, check_writable};
@@ -226,7 +226,12 @@ impl Texts {
         let several = learned.map_or(Ok(None), |l| l.several(name, &names))?;
         let text_at = match (&several, learned) {
             (Some(all), _) => all[0],
-            (None, l) => text_column(name, &names, column, l.map(|l| &l.text[0][..]))?,
+            (None, l) => {
+                if names.len() > 1 && column.is_none() {
+                    folder::there(l.map(|l| &l.text[0]), &TEXTS, name, &names)?;
+                }
+                text_column(name, &names, column, l.map(|l| &l.text[0][..]))?
+            }
         };
         if let Some(again) = added.iter().find(|a| names.iter().any(|n| n.trim() == **a)) {
             return Err(format!(
@@ -1074,6 +1079,19 @@ mod tests {
             let read = Texts::read("a.csv", text, column, Some(&learned), &[COLUMN]);
             assert_eq!(read.unwrap().rows[0].2, want, "{text}");
         }
+        // A `message` is something else than what was said.
+        let e = Texts::read(
+            "a.csv",
+            "id,message\n7,good\n",
+            None,
+            Some(&learned),
+            &[COLUMN],
+        );
+        let e = e.err().unwrap();
+        assert!(
+            e.starts_with("the model learned the column \"said\" and a.csv has no"),
+            "{e}"
+        );
         // A run of `frugl app` can read several columns together.
         let several = Columns {
             text: vec!["Mail".into(), "Notes".into()],
