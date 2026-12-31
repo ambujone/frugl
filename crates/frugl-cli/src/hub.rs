@@ -184,7 +184,7 @@ pub fn download(path: &str, args: &[String]) -> Result<(), String> {
     let dir = match args {
         [] => local(path, Need::All)?,
         [o, name] if o == "--weights" => match Weights::parse(name) {
-            Some(w) if w.dtype().is_quantized() => rounded(path, w)?,
+            Some(w @ (Weights::Q4 | Weights::Q8)) => rounded(path, w)?,
             _ => return Err(format!("`--weights` of download is q4 or q8, not `{name}`")),
         },
         [o] if o == "--no-weights" => local(path, Need::Chat)?,

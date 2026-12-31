@@ -16,6 +16,7 @@
 use crate::json::{Json, quote};
 use crate::native::Fnv;
 use crate::quantized::{self, Packed};
+pub use frugl_interp::f16_to_f32;
 use frugl_interp::to_bf16;
 use frugl_ir::DType;
 use std::borrow::Cow;
@@ -796,23 +797,6 @@ fn tensor_info(name: &str, v: &Json) -> Result<TensorInfo, String> {
         end,
         packed: None,
     })
-}
-
-/// The f32 of the half-precision value with bits `h`.
-pub fn f16_to_f32(h: u16) -> f32 {
-    let sign = ((h & 0x8000) as u32) << 16;
-    let exp = ((h >> 10) & 0x1f) as u32;
-    let man = (h & 0x3ff) as u32;
-    let bits = match exp {
-        0 => {
-            // Zero or subnormal: man * 2^-24, exact in f32.
-            let v = man as f32 * f32::from_bits(0x3380_0000);
-            return f32::from_bits(sign | v.to_bits());
-        }
-        31 => sign | 0x7f80_0000 | (man << 13),
-        _ => sign | ((exp + 127 - 15) << 23) | (man << 13),
-    };
-    f32::from_bits(bits)
 }
 
 /// The f32 of the bfloat16 value with bits `b`.

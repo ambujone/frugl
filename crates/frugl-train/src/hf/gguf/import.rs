@@ -162,7 +162,12 @@ pub fn store_as_gguf(src: &str, dir: &Path) -> Result<Option<String>, String> {
         .map(|t| (&t.name[..], kinds_of(t)))
         .collect();
     let (mut four, mut eight, mut floats) = (false, Vec::new(), Vec::new());
-    for (p, ok) in m.graph.params.iter().zip(quantizable(&m.graph, true)) {
+    for (p, ok) in m
+        .graph
+        .params
+        .iter()
+        .zip(quantizable(&m.graph, DType::Q4, true))
+    {
         if !ok || !train.frozen.contains(&p.name) {
             continue;
         }

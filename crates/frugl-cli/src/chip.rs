@@ -157,7 +157,7 @@ impl Model {
         count_once(&mut g);
         prune(&mut g);
         check(src, &g)?;
-        let whole = quantizable(&g, false);
+        let whole = quantizable(&g, weights, false);
         let filters = filters(&g);
         let g = store_params(&g, |p| match whole[p] || filters[p] {
             true => weights,

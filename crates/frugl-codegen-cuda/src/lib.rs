@@ -37,8 +37,8 @@
 //! [`frugl_sched::Target::Cuda`], so that few kernels need one thread. A
 //! GEMM is a cuBLAS call, unless its C has few rows: then it is a kernel
 //! that reads B once at the speed of memory (see `gemv.rs`), in bf16, f16,
-//! q8 or q4 as stored. Both stop at the filled part of a KV cache. Any
-//! other GEMM whose B is a bf16, q8 or q4 param widens B to f32 or f16 a
+//! a quantized one as stored. Both stop at the filled part of a KV cache. Any
+//! other GEMM whose B is a param in bf16 or quantized widens B to f32 or f16 a
 //! slice at a time for cuBLAS (see [`Widen`]), and one whose B is in f16,
 //! such as a KV cache, widens the filled part of it to f32. An attention
 //! that reads a prompt into such a cache is one kernel instead of two or
@@ -70,7 +70,7 @@ mod rows;
 mod together;
 
 use frugl_codegen_c::{CSource, CgError, Options, addresses, comment_safe, emit_host};
-use frugl_ir::{DType, Phase, QBLOCK, SCALE};
+use frugl_ir::{DType, Phase, SCALE};
 use frugl_sched::{
     Access, Fetch, Gemm, Inst, Kernel, KernelBody, KernelProgram, Layout, Limit, LoopNest, Matrix,
     Pass, Rows, Store, Touch, Way,
@@ -272,8 +272,8 @@ pub enum Launch {
     Serial,
 }
 
-/// What cuBLAS gets for a GEMM with a B of weights in bf16, f16, q8 or
-/// q4, which it cannot multiply with an f32 A as stored, and for one with
+/// What cuBLAS gets for a GEMM with a B of weights in bf16, f16, q8, q4
+/// or ternary, which it cannot multiply with an f32 A as stored, and for one with
 /// a B in f32.
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
 pub enum Widen {
@@ -283,8 +283,8 @@ pub enum Widen {
     /// A and B in f16 and the sums in f32, on the tensor cores of the GPU,
     /// for a prompt. A is first scaled by a power of two, so no value
     /// overflows, and rounded, so each product is off by up to 2^-12 of its
-    /// size. A B in f16 is read where it lies and one in bf16, q8 or q4 is
-    /// unpacked. f16 holds a bf16 value and a q4 one but rounds a q8 one,
+    /// size. A B in f16 is read where it lies and any other is
+    /// unpacked. f16 holds a bf16, a q4 and a ternary value but rounds a q8 one,
     /// which doubles the error.
     F16,
     /// As [`Widen::F16`] with a q8 B in f32, for a training step.
@@ -1086,7 +1086,7 @@ fn fetch(p: &KernelProgram, addr: &[u64], f: &Fetch) -> Vec<(u64, u64, u64)> {
     let (src, dst, q) = (addr[f.from.index()], addr[f.to.index()], to.dtype);
     if q.is_quantized() {
         let codes = q.code_bytes(to.elems);
-        let scales = src + q.code_bytes(from.elems) + 2 * (f.first / QBLOCK) as u64;
+        let scales = src + q.code_bytes(from.elems) + q.scale_bytes(f.first);
         vec![
             (dst, src + q.code_bytes(f.first), codes),
             (dst + codes, scales, to.bytes() - codes),
@@ -1101,7 +1101,7 @@ fn rows(p: &KernelProgram, addr: &[u64], f: &Fetch, r: Rows) -> String {
     let (from, to) = (p.buffer(f.from), addr[f.to.index()]);
     let (src, q, row) = (addr[f.from.index()], from.dtype, from.elems / r.bound);
     let (codes, scales) = match q.is_quantized() {
-        true => (q.code_bytes(row), 2 * (row / QBLOCK) as u64),
+        true => (q.code_bytes(row), q.scale_bytes(row)),
         false => (q.bytes(row), 0),
     };
     let by = src + r.bound as u64 * codes;
@@ -1245,7 +1245,7 @@ fn gemm(
         ),
         None => n.to_string(),
     };
-    // A bf16, q8 or q4 B has a GEMM of its own, which takes the offsets
+    // A B in bf16 or quantized has a GEMM of its own, which takes the offsets
     // of B's first value or code and of its block's scale.
     let q = g.b.dtype;
     let half = half(g, widen);
@@ -1453,6 +1453,7 @@ fn b_of(p: &KernelProgram, addr: &[u64], g: &Gemm) -> Result<(usize, u64, u64), 
         DType::Q4 => 2,
         DType::F32 => 3,
         DType::F16 => 4,
+        DType::Ternary => 5,
         d => return Err(CgError(format!("a GEMM cannot multiply by {d}"))),
     };
     if !q.is_quantized() {
@@ -1462,7 +1463,7 @@ fn b_of(p: &KernelProgram, addr: &[u64], g: &Gemm) -> Result<(usize, u64, u64), 
     Ok((
         kind,
         at + q.code_bytes(first),
-        scales + 2 * (first / QBLOCK) as u64,
+        scales + q.scale_bytes(first),
     ))
 }
 

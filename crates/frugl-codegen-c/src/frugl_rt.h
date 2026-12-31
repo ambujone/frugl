@@ -211,7 +211,7 @@ static inline void frugl_cblas_one_thread(void)
 #endif
 
 /* Storage dtypes, in the order of the Graph IR. */
-enum { FRUGL_F32, FRUGL_BF16, FRUGL_F16, FRUGL_I32, FRUGL_I8, FRUGL_BOOL, FRUGL_Q8, FRUGL_Q4 };
+enum { FRUGL_F32, FRUGL_BF16, FRUGL_F16, FRUGL_I32, FRUGL_I8, FRUGL_BOOL, FRUGL_Q8, FRUGL_Q4, FRUGL_TERNARY };
 
 /* Step errors reported by <model>_error(). */
 enum { FRUGL_OK = 0, FRUGL_ERR_INDEX = 1, FRUGL_ERR_CROSS = 4 };
@@ -662,8 +662,11 @@ FRUGL_FN float frugl_tanhf(float x)
  * scale each, as frugl_ir::DType describes: a tensor's codes, then its
  * scales. Element i is its code times its block's scale, in f32. A q8 code
  * is a byte. In each block of q4, byte j holds code j plus 8 in its low 4
- * bits and code j + 16 plus 8 in its high 4 bits. */
+ * bits and code j + 16 plus 8 in its high 4 bits. ternary has 4 codes plus 1
+ * in a byte, the first in the lowest bits, and one f16 scale for
+ * FRUGL_TERNARY_BLOCK values. */
 #define FRUGL_QBLOCK 32
+#define FRUGL_TERNARY_BLOCK 128
 
 /* Element i of a tensor whose codes start at c and scales at s. */
 FRUGL_FN float frugl_q8_at(const uint8_t *c, const uint16_t *s, ptrdiff_t i)
@@ -678,6 +681,11 @@ FRUGL_FN float frugl_q4_at(const uint8_t *c, const uint16_t *s, ptrdiff_t i)
     return (float)q * frugl_bf16_load(s[i / FRUGL_QBLOCK]);
 }
 
+FRUGL_FN float frugl_ternary_at(const uint8_t *c, const uint16_t *s, ptrdiff_t i)
+{
+    return (float)((c[i / 4] >> (i % 4 * 2) & 3) - 1) * frugl_f16_load(s[i / FRUGL_TERNARY_BLOCK]);
+}
+
 /* Element i of the tensor at p, whose scales start `scales` bytes after
  * it. */
 FRUGL_FN float frugl_q8_load(const uint8_t *p, ptrdiff_t scales, ptrdiff_t i)
@@ -688,6 +696,11 @@ FRUGL_FN float frugl_q8_load(const uint8_t *p, ptrdiff_t scales, ptrdiff_t i)
 FRUGL_FN float frugl_q4_load(const uint8_t *p, ptrdiff_t scales, ptrdiff_t i)
 {
     return frugl_q4_at(p, (const uint16_t *)(p + scales), i);
+}
+
+FRUGL_FN float frugl_ternary_load(const uint8_t *p, ptrdiff_t scales, ptrdiff_t i)
+{
+    return frugl_ternary_at(p, (const uint16_t *)(p + scales), i);
 }
 
 /* Checks a runtime index. Out-of-range values set the step error and read
@@ -703,6 +716,23 @@ FRUGL_FN ptrdiff_t frugl_index(int *status, int32_t i, ptrdiff_t bound)
 
 /* End of the helpers that kernels call. */
 #if !defined(FRUGL_KERNELS_ONLY)
+/* Stores the FRUGL_TERNARY_BLOCK values x as the block of element i of the ternary
+ * tensor at p, as frugl_q_store does. */
+static inline void frugl_ternary_store(const float *x, uint8_t *p, ptrdiff_t scales, ptrdiff_t i)
+{
+    float top = 0.0f, half;
+    uint16_t h;
+    int j;
+    for (j = 0; j < FRUGL_TERNARY_BLOCK; j++)
+        top = fmaxf(top, fabsf(x[j]));
+    h = frugl_f16_store(top);
+    half = frugl_f16_load(h) / 2.0f;
+    memcpy(p + scales + i / FRUGL_TERNARY_BLOCK * 2, &h, 2);
+    memset(p + i / 4, 0, FRUGL_TERNARY_BLOCK / 4);
+    for (j = 0; j < FRUGL_TERNARY_BLOCK; j++)
+        p[(i + j) / 4] |= (uint8_t)((1 + (x[j] > half) - (x[j] < -half)) << j % 4 * 2);
+}
+
 /* Stores the FRUGL_QBLOCK values x as the block of element i, a multiple
  * of FRUGL_QBLOCK, of the q8 (q4 = 0) or q4 tensor at p, whose scales start
  * `scales` bytes after it. The bits are those of frugl_interp::quantize. */
@@ -1097,10 +1127,10 @@ FRUGL_HIDDEN void frugl_sgemm_bf16_split(frugl_pool *pool, int ta, int tb, int m
                                          float alpha, const float *a, int lda,
                                          const uint16_t *b, int ldb, float beta, float *c,
                                          int ldc);
-FRUGL_HIDDEN void frugl_sgemm_q(int q4, int ta, int tb, int m, int n, int k, float alpha,
+FRUGL_HIDDEN void frugl_sgemm_q(int q, int ta, int tb, int m, int n, int k, float alpha,
                                 const float *a, int lda, const uint8_t *b, const uint16_t *s,
                                 int ldb, float beta, float *c, int ldc);
-FRUGL_HIDDEN void frugl_sgemm_q_split(frugl_pool *pool, int q4, int ta, int tb, int m, int n,
+FRUGL_HIDDEN void frugl_sgemm_q_split(frugl_pool *pool, int q, int ta, int tb, int m, int n,
                                       int k, float alpha, const float *a, int lda,
                                       const uint8_t *b, const uint16_t *s, int ldb, float beta,
                                       float *c, int ldc);
@@ -1185,7 +1215,7 @@ static inline void frugl_f8_store(float *p, frugl_f8 v)
 #define FRUGL_MR 6
 #endif
 #if defined(FRUGL_GEMM_CBLAS) && defined(FRUGL_GEMM_BLAS) && defined(FRUGL_GEMM_VECTORS)
-/* Next to a library this GEMM only multiplies frozen bf16, q8 and q4 weights,
+/* Next to a library this GEMM only multiplies frozen bf16 and quantized weights,
  * as in a LoRA step. Longer blocks pack B fewer times and let the threads
  * wait for each other less often. */
 #define FRUGL_KC 512
@@ -1209,9 +1239,9 @@ typedef struct {
     float alpha, beta;
     const float *a, *b;
     const uint16_t *bh; /* B in bf16, read instead of b if set */
-    const uint8_t *bq;  /* the codes of B in q8 or q4, read instead of b if set */
+    const uint8_t *bq;  /* the codes of a quantized B, read instead of b if set */
     const uint16_t *bs; /* the scales of bq */
-    int q4;             /* whether bq is q4 */
+    int bits;           /* of a code: 8 for q8, 4 for q4 and 2 for ternary */
     float *c;
     /* Tiles in a column of tiles, or row blocks for a library, or the first
      * row of a run of rows of B. */
@@ -1223,11 +1253,20 @@ typedef struct {
     float *ap; /* room for a block of op(A), or NULL if each thread takes its own */
 } frugl_gemm;
 
-/* Element i of B, which widens from bf16, q8 or q4 if B is stored so. */
+/* The scale of element i of a quantized B. */
+static inline float frugl_gemm_scale(const frugl_gemm *g, ptrdiff_t i)
+{
+    return g->bits == 2 ? frugl_f16_load(g->bs[i / FRUGL_TERNARY_BLOCK])
+                        : frugl_bf16_load(g->bs[i / FRUGL_QBLOCK]);
+}
+
+/* Element i of B, which widens if B is stored in less than f32. */
 static inline float frugl_gemm_b(const frugl_gemm *g, ptrdiff_t i)
 {
     if (g->bq)
-        return g->q4 ? frugl_q4_at(g->bq, g->bs, i) : frugl_q8_at(g->bq, g->bs, i);
+        return g->bits == 2   ? frugl_ternary_at(g->bq, g->bs, i)
+               : g->bits == 4 ? frugl_q4_at(g->bq, g->bs, i)
+                              : frugl_q8_at(g->bq, g->bs, i);
     return g->bh ? frugl_bf16_load(g->bh[i]) : g->b[i];
 }
 
@@ -1335,7 +1374,7 @@ static inline void frugl_pack_a(const frugl_gemm *g, int i0, int mc, int k0, int
 }
 
 #if defined(FRUGL_F8)
-/* Eight ints in an AVX2 register, for the codes of q8 and q4. */
+/* Eight ints in an AVX2 register, for the codes of a quantized B. */
 typedef int32_t frugl_i8 __attribute__((vector_size(32)));
 
 /* Eight bytes as signed ints. */
@@ -1357,11 +1396,37 @@ static inline frugl_i8 frugl_i8_bytes(const uint8_t *q)
     return (frugl_i8)__builtin_ia32_pmovsxbd256((codes)c);
 #endif
 }
+
+/* Eight ternary codes from two bytes. */
+static inline frugl_i8 frugl_i8_ternary(const uint8_t *q)
+{
+    int32_t w = q[0] | q[1] << 8;
+    frugl_i8 all = {w, w, w, w, w, w, w, w}, by = {0, 2, 4, 6, 8, 10, 12, 14};
+    return (all >> by & 3) - 1;
+}
+
+/* The next FRUGL_QBLOCK codes of a B whose codes have `bits` bits, in the
+ * order that frugl_q_dot adds their products in. */
+static inline void frugl_i8_codes(int bits, const uint8_t *q, frugl_i8 *c)
+{
+    if (bits == 2) {
+        c[0] = frugl_i8_ternary(q), c[1] = frugl_i8_ternary(q + 2);
+        c[2] = frugl_i8_ternary(q + 4), c[3] = frugl_i8_ternary(q + 6);
+        return;
+    }
+    c[0] = frugl_i8_bytes(q), c[1] = frugl_i8_bytes(q + 8);
+    if (bits == 4) {
+        c[2] = (c[0] >> 4 & 15) - 8, c[3] = (c[1] >> 4 & 15) - 8;
+        c[0] = (c[0] & 15) - 8, c[1] = (c[1] & 15) - 8;
+    } else {
+        c[2] = frugl_i8_bytes(q + 16), c[3] = frugl_i8_bytes(q + 24);
+    }
+}
 #endif
 
 #if defined(FRUGL_GEMM_VECTORS)
 /* Writes the n values of B from i on as floats. The loops of bf16 values and
- * of a block of q8 or q4 have a fixed length, so compilers make vectors of
+ * of FRUGL_QBLOCK codes have a fixed length, so compilers make vectors of
  * them. */
 static inline void frugl_gemm_widen(const frugl_gemm *g, ptrdiff_t i, int n, float *to)
 {
@@ -1373,24 +1438,20 @@ static inline void frugl_gemm_widen(const frugl_gemm *g, ptrdiff_t i, int n, flo
     else if (g->bq && i % FRUGL_QBLOCK == 0)
         for (; l + FRUGL_QBLOCK <= n; l += FRUGL_QBLOCK) {
             enum { H = FRUGL_QBLOCK / 2 };
-            float scale = frugl_bf16_load(g->bs[(i + l) / FRUGL_QBLOCK]);
+            float scale = frugl_gemm_scale(g, i + l);
 #if defined(FRUGL_F8) && FRUGL_QBLOCK == 32
             /* GCC 13 runs the loops below at a quarter of this speed. */
-            const uint8_t *q = g->bq + (g->q4 ? (i + l) / 2 : i + l);
-            frugl_i8 c0 = frugl_i8_bytes(q), c1 = frugl_i8_bytes(q + 8), c2, c3;
-            if (g->q4) {
-                c2 = (c0 >> 4 & 15) - 8, c3 = (c1 >> 4 & 15) - 8;
-                c0 = (c0 & 15) - 8, c1 = (c1 & 15) - 8;
-            } else {
-                c2 = frugl_i8_bytes(q + 16), c3 = frugl_i8_bytes(q + 24);
-            }
-            frugl_f8_store(to + l, __builtin_convertvector(c0, frugl_f8) * scale);
-            frugl_f8_store(to + l + 8, __builtin_convertvector(c1, frugl_f8) * scale);
-            frugl_f8_store(to + l + H, __builtin_convertvector(c2, frugl_f8) * scale);
-            frugl_f8_store(to + l + H + 8, __builtin_convertvector(c3, frugl_f8) * scale);
+            frugl_i8 c[4];
+            frugl_i8_codes(g->bits, g->bq + (i + l) * g->bits / 8, c);
+            for (r = 0; r < 4; r++)
+                frugl_f8_store(to + l + 8 * r, __builtin_convertvector(c[r], frugl_f8) * scale);
 #else
             int32_t c[FRUGL_QBLOCK];
-            if (g->q4) {
+            if (g->bits == 2) {
+                const uint8_t *q = g->bq + (i + l) / 4;
+                for (r = 0; r < FRUGL_QBLOCK; r++)
+                    c[r] = (q[r / 4] >> r % 4 * 2 & 3) - 1;
+            } else if (g->bits == 4) {
                 const uint8_t *q = g->bq + (i + l) / 2;
                 for (r = 0; r < H; r++) {
                     c[r] = (q[r] & 15) - 8;
@@ -1417,7 +1478,7 @@ static inline void frugl_pack_b(const frugl_gemm *g, int j0, int nc, int k0, int
     int jr, jj, l;
 #if defined(FRUGL_GEMM_VECTORS)
     if (!g->tb && !g->b) {
-        /* The rows of B widen in whole blocks of q8 and q4, which
+        /* The rows of B widen FRUGL_QBLOCK codes at a time, which
          * frugl_gemm_widen takes at once. A panel can be narrower. */
         for (jj = 0; jj < nc; jj += FRUGL_QBLOCK)
             for (l = 0; l < kc; l++) {
@@ -1450,7 +1511,7 @@ static inline void frugl_pack_b(const frugl_gemm *g, int j0, int nc, int k0, int
             frugl_gemm_turn(g->b + at, g->ldb, nr, kc, FRUGL_NR, bp);
 #if defined(FRUGL_GEMM_VECTORS)
         else
-            /* Whole blocks of q8 and q4, which frugl_gemm_widen takes at once. */
+            /* FRUGL_QBLOCK codes, which frugl_gemm_widen takes at once. */
             for (l = 0; l < kc; l += FRUGL_QBLOCK) {
                 float w[FRUGL_NR * FRUGL_QBLOCK];
                 int n = kc - l < FRUGL_QBLOCK ? kc - l : FRUGL_QBLOCK;
@@ -1750,7 +1811,7 @@ static inline void frugl_gemm_init(frugl_gemm *g, int ta, int tb, int m, int n, 
     g->ta = ta, g->tb = tb, g->m = m, g->n = n, g->k = k;
     g->lda = lda, g->ldb = ldb, g->ldc = ldc;
     g->alpha = alpha, g->beta = beta;
-    g->a = a, g->b = b, g->bh = NULL, g->bq = NULL, g->bs = NULL, g->q4 = 0, g->c = c;
+    g->a = a, g->b = b, g->bh = NULL, g->bq = NULL, g->bs = NULL, g->bits = 0, g->c = c;
     g->tiles_m = 1;
 }
 
@@ -2052,9 +2113,9 @@ static inline float frugl_bf16_dot(const frugl_gemm *g, int i, int j)
 }
 
 /* The dot product of the k values of op(A) row i and op(B) column j, for
- * B in q8 or q4. If A's rows and B's rows as stored run along k, each
- * block of B adds the products of its codes in FRUGL_QBLOCK / 2 partial
- * sums, which compilers vectorize, and multiplies them by its scale once.
+ * a quantized B. If A's rows and B's rows as stored run along k, each
+ * FRUGL_QBLOCK values of B add the products of their codes in FRUGL_QBLOCK / 2 partial
+ * sums, which compilers vectorize, and multiply them by their scale once.
  * Otherwise each product widens its value of B. */
 static inline float frugl_q_dot(const frugl_gemm *g, int i, int j)
 {
@@ -2067,33 +2128,32 @@ static inline float frugl_q_dot(const frugl_gemm *g, int i, int j)
     for (r = 0; r < H; r++)
         acc[r] = 0.0f;
     if (sa == 1 && sb == 1) {
-        const uint16_t *s = g->bs + b0 / FRUGL_QBLOCK;
 #if defined(FRUGL_F8) && FRUGL_QBLOCK == 32
         /* The blocks as below, with the partial sums in two registers:
          * the same products and sums in the same order, so the same bits.
          * GCC 13 kept them in memory. */
-        const uint8_t *q = g->bq + (g->q4 ? b0 / 2 : b0);
+        const uint8_t *q = g->bq + b0 * g->bits / 8;
         frugl_f8 lo = frugl_f8_zero(), hi = frugl_f8_zero();
-        for (; l + 32 <= g->k; l += 32, a += 32, q += g->q4 ? 16 : 32) {
-            float scale = frugl_bf16_load(*s++);
-            frugl_i8 c0 = frugl_i8_bytes(q), c1 = frugl_i8_bytes(q + 8), c2, c3;
-            if (g->q4) {
-                c2 = (c0 >> 4 & 15) - 8, c3 = (c1 >> 4 & 15) - 8;
-                c0 = (c0 & 15) - 8, c1 = (c1 & 15) - 8;
-            } else {
-                c2 = frugl_i8_bytes(q + 16), c3 = frugl_i8_bytes(q + 24);
-            }
-            lo = lo + (frugl_f8_load(a) * __builtin_convertvector(c0, frugl_f8) +
-                       frugl_f8_load(a + 16) * __builtin_convertvector(c2, frugl_f8)) * scale;
-            hi = hi + (frugl_f8_load(a + 8) * __builtin_convertvector(c1, frugl_f8) +
-                       frugl_f8_load(a + 24) * __builtin_convertvector(c3, frugl_f8)) * scale;
+        for (; l + 32 <= g->k; l += 32, a += 32, q += 4 * g->bits) {
+            float scale = frugl_gemm_scale(g, b0 + l);
+            frugl_i8 c[4];
+            frugl_i8_codes(g->bits, q, c);
+            lo = lo + (frugl_f8_load(a) * __builtin_convertvector(c[0], frugl_f8) +
+                       frugl_f8_load(a + 16) * __builtin_convertvector(c[2], frugl_f8)) * scale;
+            hi = hi + (frugl_f8_load(a + 8) * __builtin_convertvector(c[1], frugl_f8) +
+                       frugl_f8_load(a + 24) * __builtin_convertvector(c[3], frugl_f8)) * scale;
         }
         frugl_f8_store(acc, lo);
         frugl_f8_store(acc + 8, hi);
 #endif
         for (; l + FRUGL_QBLOCK <= g->k; l += FRUGL_QBLOCK, a += FRUGL_QBLOCK) {
-            float p[H], scale = frugl_bf16_load(*s++);
-            if (g->q4) {
+            float p[H], scale = frugl_gemm_scale(g, b0 + l);
+            if (g->bits == 2) {
+                const uint8_t *q = g->bq + (b0 + l) / 4, *t = q + H / 4;
+                for (r = 0; r < H; r++)
+                    p[r] = a[r] * (float)((q[r / 4] >> r % 4 * 2 & 3) - 1) +
+                           a[r + H] * (float)((t[r / 4] >> r % 4 * 2 & 3) - 1);
+            } else if (g->bits == 4) {
                 const uint8_t *q = g->bq + (b0 + l) / 2;
                 for (r = 0; r < H; r++)
                     p[r] = a[r] * (float)((q[r] & 15) - 8) + a[r + H] * (float)((q[r] >> 4) - 8);
@@ -2166,7 +2226,6 @@ static inline void frugl_q_dot4(const frugl_gemm *g, int i, int j, float *d)
     const float *a[4];
     float acc[4][H];
     ptrdiff_t b0 = (ptrdiff_t)j * g->ldb;
-    const uint16_t *s = g->bs + b0 / FRUGL_QBLOCK;
     int l = 0, r, t;
     for (t = 0; t < 4; t++)
         a[t] = g->a + (ptrdiff_t)(i + t) * g->lda;
@@ -2175,22 +2234,19 @@ static inline void frugl_q_dot4(const frugl_gemm *g, int i, int j, float *d)
             acc[t][r] = 0.0f;
 #if defined(FRUGL_F8) && FRUGL_QBLOCK == 32
     {
-        const uint8_t *q = g->bq + (g->q4 ? b0 / 2 : b0);
+        const uint8_t *q = g->bq + b0 * g->bits / 8;
         frugl_f8 lo[4], hi[4];
         for (t = 0; t < 4; t++)
             lo[t] = hi[t] = frugl_f8_zero();
-        for (; l + 32 <= g->k; l += 32, q += g->q4 ? 16 : 32) {
-            float scale = frugl_bf16_load(*s++);
-            frugl_i8 c0 = frugl_i8_bytes(q), c1 = frugl_i8_bytes(q + 8), c2, c3;
+        for (; l + 32 <= g->k; l += 32, q += 4 * g->bits) {
+            float scale = frugl_gemm_scale(g, b0 + l);
+            frugl_i8 c[4];
             frugl_f8 w0, w1, w2, w3;
-            if (g->q4) {
-                c2 = (c0 >> 4 & 15) - 8, c3 = (c1 >> 4 & 15) - 8;
-                c0 = (c0 & 15) - 8, c1 = (c1 & 15) - 8;
-            } else {
-                c2 = frugl_i8_bytes(q + 16), c3 = frugl_i8_bytes(q + 24);
-            }
-            w0 = __builtin_convertvector(c0, frugl_f8), w1 = __builtin_convertvector(c1, frugl_f8);
-            w2 = __builtin_convertvector(c2, frugl_f8), w3 = __builtin_convertvector(c3, frugl_f8);
+            frugl_i8_codes(g->bits, q, c);
+            w0 = __builtin_convertvector(c[0], frugl_f8);
+            w1 = __builtin_convertvector(c[1], frugl_f8);
+            w2 = __builtin_convertvector(c[2], frugl_f8);
+            w3 = __builtin_convertvector(c[3], frugl_f8);
             for (t = 0; t < 4; t++) {
                 const float *x = a[t] + l;
                 frugl_f8 p0 = frugl_f8_load(x) * w0 + frugl_f8_load(x + 16) * w2;
@@ -2206,8 +2262,12 @@ static inline void frugl_q_dot4(const frugl_gemm *g, int i, int j, float *d)
     }
 #endif
     for (; l + FRUGL_QBLOCK <= g->k; l += FRUGL_QBLOCK) {
-        float w[FRUGL_QBLOCK], scale = frugl_bf16_load(*s++);
-        if (g->q4) {
+        float w[FRUGL_QBLOCK], scale = frugl_gemm_scale(g, b0 + l);
+        if (g->bits == 2) {
+            const uint8_t *q = g->bq + (b0 + l) / 4;
+            for (r = 0; r < FRUGL_QBLOCK; r++)
+                w[r] = (float)((q[r / 4] >> r % 4 * 2 & 3) - 1);
+        } else if (g->bits == 4) {
             const uint8_t *q = g->bq + (b0 + l) / 2;
             for (r = 0; r < H; r++) {
                 w[r] = (float)((q[r] & 15) - 8);
@@ -2286,11 +2346,11 @@ static inline void frugl_bf16_add_rows(const frugl_gemm *g, ptrdiff_t lo, ptrdif
 static inline void frugl_bf16_dot_cols(uint8_t *args, ptrdiff_t lo, ptrdiff_t hi, int *status)
 {
     const frugl_gemm *g = (const frugl_gemm *)args;
-    /* The rows of a transposed B as stored: bf16 values, or the codes of
-     * q8 or q4. The scales of a row are few. */
+    /* The rows of a transposed B as stored: bf16 values, or the codes of a
+     * quantized one. The scales of a row are few. */
     const uint8_t *b = g->bq ? g->bq : (const uint8_t *)g->bh;
-    ptrdiff_t row = g->bq ? (g->q4 ? g->ldb / 2 : g->ldb) : 2 * (ptrdiff_t)g->ldb;
-    ptrdiff_t used = g->bq ? (g->q4 ? g->k / 2 : g->k) : 2 * (ptrdiff_t)g->k;
+    ptrdiff_t row = (ptrdiff_t)g->ldb * (g->bq ? g->bits : 16) / 8;
+    ptrdiff_t used = (ptrdiff_t)g->k * (g->bq ? g->bits : 16) / 8;
     ptrdiff_t ahead = FRUGL_ROWS_AHEAD(row), j;
     int i;
     (void)status;
@@ -2552,7 +2612,7 @@ frugl_prompt_dots(int bf16, int k, const float *a, ptrdiff_t lda, const void *b,
 
 /* Blocks [lo, hi) of g->tiles_m columns of C, for an A and a B whose rows as
  * stored run along k, as those of a weight do. A bf16 value widens where it
- * is read and the rows of q8 or q4 widen a block at a time. The last loop
+ * is read and the rows of a quantized B widen a block at a time. The last loop
  * over some rows or columns starts early enough to have all of its rows and
  * stores only the new ones. */
 static inline void frugl_prompt_blocks(uint8_t *args, ptrdiff_t lo, ptrdiff_t hi, int *status)
@@ -2923,7 +2983,7 @@ static inline int frugl_amx_run(frugl_pool *pool, const frugl_gemm *g)
 }
 #endif
 
-/* Runs the GEMM g whose B is in bf16, q8 or q4, split over the pool's threads
+/* Runs the GEMM g whose B is in bf16 or quantized, split over the pool's threads
  * if there is a pool. */
 static inline void frugl_narrow_run(frugl_pool *pool, frugl_gemm *g)
 {
@@ -2989,27 +3049,27 @@ FRUGL_GEMM_FN void frugl_sgemm_bf16(int ta, int tb, int m, int n, int k, float a
     frugl_sgemm_bf16_split(NULL, ta, tb, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
 }
 
-/* C = alpha * op(A) * op(B) + beta * C with B in q8 (q4 = 0) or q4, as a
- * param that a model keeps quantized: codes b and scales s. It runs as
+/* C = alpha * op(A) * op(B) + beta * C with B in q8 (q = 0), q4 (q = 1) or ternary
+ * (q = 2), as a param that a model keeps quantized: codes b and scales s. It runs as
  * the bf16 GEMM does, with each value of B widened by frugl_gemm_b, so
  * the portable GEMM gives the same bits as frugl_sgemm on the widened B.
  * The dot products of a few rows of C use frugl_q_dot. */
-FRUGL_GEMM_FN void frugl_sgemm_q_split(frugl_pool *pool, int q4, int ta, int tb, int m, int n,
+FRUGL_GEMM_FN void frugl_sgemm_q_split(frugl_pool *pool, int q, int ta, int tb, int m, int n,
                                        int k, float alpha, const float *a, int lda,
                                        const uint8_t *b, const uint16_t *s, int ldb, float beta,
                                        float *c, int ldc)
 {
     frugl_gemm g;
     frugl_gemm_init(&g, ta, tb, m, n, k, alpha, a, lda, NULL, ldb, beta, c, ldc);
-    g.bq = b, g.bs = s, g.q4 = q4;
+    g.bq = b, g.bs = s, g.bits = 8 >> q;
     frugl_narrow_run(pool, &g);
 }
 
-FRUGL_GEMM_FN void frugl_sgemm_q(int q4, int ta, int tb, int m, int n, int k, float alpha,
+FRUGL_GEMM_FN void frugl_sgemm_q(int q, int ta, int tb, int m, int n, int k, float alpha,
                                  const float *a, int lda, const uint8_t *b, const uint16_t *s,
                                  int ldb, float beta, float *c, int ldc)
 {
-    frugl_sgemm_q_split(NULL, q4, ta, tb, m, n, k, alpha, a, lda, b, s, ldb, beta, c, ldc);
+    frugl_sgemm_q_split(NULL, q, ta, tb, m, n, k, alpha, a, lda, b, s, ldb, beta, c, ldc);
 }
 
 /* GEMMs that each pick their B from a table of matrices, as the tokens of a
@@ -3036,7 +3096,7 @@ static inline frugl_gemm frugl_picked(const frugl_picks *x, ptrdiff_t p, int *st
     else if (x->kind == 1)
         g.bh += at;
     else
-        g.bq += g.q4 ? at / 2 : at, g.bs += at / FRUGL_QBLOCK;
+        g.bq += at * g.bits / 8, g.bs += at / (g.bits == 2 ? FRUGL_TERNARY_BLOCK : FRUGL_QBLOCK);
     return g;
 }
 
@@ -3108,7 +3168,8 @@ static inline void frugl_picked_joined(uint8_t *args, ptrdiff_t lo, ptrdiff_t hi
 /* For each batch p: C = alpha * op(A) * op(B) + beta * C, where B is matrix
  * ix[p * next_ix] of the `bound` ones at b. A, B and C of the next batch or
  * matrix start next_a, next_b and next_c values later. The kind of B is 0 for
- * f32, 1 for bf16, 2 for q8 and 3 for q4, with the scales s for the last two.
+ * f32, 1 for bf16, 2 for q8, 3 for q4 and 4 for ternary, with the scales s for
+ * the last three.
  *
  * Each batch has few rows, often the one of a token, and reading B takes
  * longer than multiplying it. So the batches that pick a matrix run as one GEMM
@@ -3132,7 +3193,7 @@ FRUGL_GEMM_FN void frugl_sgemm_picked(frugl_pool *pool, int *status, const int32
     else if (kind == 1)
         g.bh = (const uint16_t *)b;
     else
-        g.bq = (const uint8_t *)b, g.bs = s, g.q4 = kind == 3;
+        g.bq = (const uint8_t *)b, g.bs = s, g.bits = 8 >> (kind - 2);
     x.status = FRUGL_OK, x.g = &g, x.kind = kind;
     x.next_a = next_a, x.next_b = next_b, x.next_c = next_c;
     x.ix = ix, x.next_ix = next_ix, x.bound = bound, x.order = x.start = NULL;

@@ -2,7 +2,7 @@
 //! as in the C backend.
 
 use crate::gemm::Product;
-use crate::value::{Loads, Mem, bf16};
+use crate::value::{Loads, Mem, bf16, f16};
 use frugl_ir::{DType, QBLOCK};
 use std::cell::Cell;
 use std::ffi::c_int;
@@ -106,10 +106,11 @@ impl Loads for Dots<'_> {
                 // SAFETY: the rows and columns lie in the matrices.
                 unsafe {
                     let a = self.a.add(i * self.lda);
-                    let sum = match p.b.dtype.is_quantized() && first.is_multiple_of(QBLOCK) {
-                        true => dot_of_blocks(&at, a, &p.b, first, p.k),
-                        false => dot(&at, a, first, p.k),
-                    };
+                    let sum =
+                        match p.b.dtype.is_quantized() && first.is_multiple_of(p.b.dtype.block()) {
+                            true => dot_of_blocks(&at, a, &p.b, first, p.k),
+                            false => dot(&at, a, first, p.k),
+                        };
                     let c = p.c.add(i * p.ldc + j);
                     let old = if p.beta == 0.0 { 0.0 } else { p.beta * *c };
                     *c = p.alpha * sum + old;
@@ -170,10 +171,20 @@ unsafe fn dot_of_blocks(
     unsafe {
         for t in 0..blocks {
             let at = first / QBLOCK + t;
-            let scale = bf16(*b.scales.add(at));
+            let scale = match b.dtype {
+                DType::Ternary => f16(*b.scales.add(at * QBLOCK / b.dtype.block())),
+                _ => bf16(*b.scales.add(at)),
+            };
             let [low, high] = *a.add(t * QBLOCK).cast::<[[f32; LANES]; 2]>();
             let mut part = [0f32; LANES];
-            if b.dtype == DType::Q4 {
+            if b.dtype == DType::Ternary {
+                let codes = b.data.add(at * QBLOCK / 4);
+                for r in 0..LANES {
+                    let [x, y] = [r, r + LANES]
+                        .map(|r| ((*codes.add(r / 4) >> (r % 4 * 2) & 3) as i32 - 1) as f32);
+                    part[r] = low[r] * x + high[r] * y;
+                }
+            } else if b.dtype == DType::Q4 {
                 let codes = *b.data.add(at * LANES).cast::<[u8; LANES]>();
                 for r in 0..LANES {
                     let [x, y] = [codes[r] & 15, codes[r] >> 4].map(|q| (q as i32 - 8) as f32);
@@ -495,7 +506,13 @@ mod tests {
     #[test]
     fn few_rows_are_dot_products() {
         let (m, n, k, lda, ldb, ldc) = (3, 21, 77, 80, 96, 22);
-        let types = [DType::BF16, DType::F16, DType::Q8, DType::Q4];
+        let types = [
+            DType::BF16,
+            DType::F16,
+            DType::Q8,
+            DType::Q4,
+            DType::Ternary,
+        ];
         for (dtype, b_at, ta) in types
             .iter()
             .flat_map(|t| [(t, 0, false), (t, 32, true), (t, 5, false)])
@@ -511,6 +528,13 @@ mod tests {
                     .flat_map(|&v| frugl_interp::to_f16(v as f32).to_ne_bytes())
                     .collect(),
                 DType::Q8 => codes.iter().map(|&v| v as i8 as u8).collect(),
+                DType::Ternary => (codes.chunks(4))
+                    .map(|c| {
+                        (0..)
+                            .zip(c)
+                            .fold(0, |b, (j, &v)| b | (v.rem_euclid(3) as u8) << (2 * j))
+                    })
+                    .collect(),
                 _ => {
                     let mut b = vec![0; codes.len().next_multiple_of(QBLOCK) / 2];
                     for (i, v) in codes.iter().enumerate() {
@@ -520,8 +544,12 @@ mod tests {
                     b
                 }
             };
+            let scale = |v: i32| match dtype {
+                DType::Ternary => frugl_interp::to_f16(v as f32),
+                _ => half(v),
+            };
             let scales: Vec<u16> = (0..=codes.len() / QBLOCK)
-                .map(|i| half(1 + i as i32 % 3))
+                .map(|i| scale(1 + i as i32 % 3))
                 .collect();
             let start: Vec<f32> = (0..ldc * m).map(|i| (i % 5) as f32).collect();
             let mut want = start.clone();

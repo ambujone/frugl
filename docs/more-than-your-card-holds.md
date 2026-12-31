@@ -65,7 +65,7 @@ frozen weights in host memory: 3.89 GiB of wte, q_w, k_w, o_w, gate_w, up_w, dow
 on a CUDA GPU 6.47 GiB in all, with 100.00 MiB for matmuls outside the arena and 512.00 MiB for CUDA itself
 ```
 
-- **What waits.** The frozen weights of a LoRA, stored in f16, bf16, q8 or q4, on an NVIDIA GPU.
+- **What waits.** The frozen weights of a LoRA, stored in f16, bf16, q8, q4 or ternary, on an NVIDIA GPU.
 - **What a step copies.** One layer of a weight at a time to the GPU. It reuses that memory for the next layer. Nothing is
   copied back, since a frozen weight never changes. Of the token embedding it copies only the rows of the tokens in the batch.
 - **Your computer's memory.** It holds the weights that wait. `--host-memory 8GiB` gives them at most that much and

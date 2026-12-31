@@ -11,8 +11,8 @@ use crate::kir::{
 use crate::masked::fuse_masked;
 use crate::shared::{by_frozen, losses, may_be_f16, numbers, read_halves, share, store_halves};
 use frugl_ir::{
-    BinaryOp, DType, Graph, Node, NodeId, Op, Origin, ParamSource, Persistent, Phase, QBLOCK,
-    ReduceOp, TINY, TensorType, UnaryOp, Update, contiguous_strides, dropout,
+    BinaryOp, DType, Graph, Node, NodeId, Op, Origin, ParamSource, Persistent, Phase, ReduceOp,
+    TINY, TensorType, UnaryOp, Update, contiguous_strides, dropout,
 };
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -30,12 +30,13 @@ impl fmt::Display for SchedError {
 impl std::error::Error for SchedError {}
 
 /// The register type used to compute on values stored as `d`. Values
-/// stored as bf16, f16, i8, q8 or q4 are computed in f32: a load widens
+/// stored as bf16, f16, i8, q8, q4 or ternary are computed in f32: a load widens
 /// them exactly and a store converts with the rules of `Op::Cast`.
 pub fn compute_dtype(d: DType) -> Option<DType> {
     match d {
         DType::F32 | DType::I32 | DType::Bool => Some(d),
-        DType::BF16 | DType::F16 | DType::I8 | DType::Q8 | DType::Q4 => Some(DType::F32),
+        DType::BF16 | DType::F16 | DType::I8 => Some(DType::F32),
+        DType::Q8 | DType::Q4 | DType::Ternary => Some(DType::F32),
     }
 }
 
@@ -3275,7 +3276,7 @@ impl Sched<'_> {
                     batch_stride: bs,
                 };
                 let at_blocks = |ld: isize| {
-                    let q = QBLOCK as isize;
+                    let q = dtype.block() as isize;
                     !dtype.is_quantized()
                         || (offset as isize % q == 0 && ld % q == 0 && bs as isize % q == 0)
                 };

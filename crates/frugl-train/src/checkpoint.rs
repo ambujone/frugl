@@ -953,7 +953,7 @@ fn round_pieces(stored: &[DType], wait: &mut [Vec<f32>], piece: Piece, f: &mut d
     }
     piece.extend_f32(now);
     let rest = match dtype.is_quantized() {
-        true => now.split_off(now.len() / QBLOCK * QBLOCK),
+        true => now.split_off(now.len() / dtype.block() * dtype.block()),
         false => Vec::new(),
     };
     let whole = round_values(*dtype, std::mem::replace(now, rest));
@@ -963,7 +963,7 @@ fn round_pieces(stored: &[DType], wait: &mut [Vec<f32>], piece: Piece, f: &mut d
 /// Rounds `x` to `dtype`, whole blocks of it on each core. The copies that
 /// rounding makes are of a small part.
 fn round_parts(dtype: DType, x: &mut [f32]) {
-    in_parallel(x.chunks_mut(2048 * QBLOCK), |x| {
+    in_parallel(x.chunks_mut(1 << 16), |x| {
         x.copy_from_slice(&round_values(dtype, x.to_vec()));
     });
 }
@@ -1276,10 +1276,10 @@ impl Resume {
                 ["base", h] => hash = Some(h.to_string()),
                 ["frozen", name, stored, ref dims @ ..] => {
                     let shape = shape(dims)?;
-                    let blocks = shape.last().is_some_and(|d| d % QBLOCK == 0);
+                    let blocks = |d: DType| shape.last().is_some_and(|n| n % d.block() == 0);
                     let stored = stored.split(',').map(|d| {
                         DType::from_name(d)
-                            .filter(|d| d.is_float() || d.is_quantized() && blocks)
+                            .filter(|d| d.is_float() || d.is_quantized() && blocks(*d))
                             .ok_or_else(|| damaged(&format!("the line `{line}` in its header")))
                     });
                     frozen.push(Frozen {
@@ -1619,11 +1619,20 @@ impl Trainer {
             }
             // A param stored in bf16 takes each value rounded to nearest
             // even, and one stored in q8 or q4 the values its codes give,
-            // as the compiled step stores them.
-            None => round_values(
-                ty.dtype,
-                values.into_iter().map(|x| F::from_f64(x as f64)).collect(),
-            ),
+            // as the compiled step stores them. Ternary rounds nothing.
+            None => {
+                let x: Vec<F> = values.into_iter().map(|x| F::from_f64(x as f64)).collect();
+                match (ty.dtype, p) {
+                    (DType::Ternary, Persistent::Param(i)) => {
+                        let stored = round_values(ty.dtype, x.clone());
+                        if stored != x {
+                            return Err(not_ternary(&g.params[i as usize].name));
+                        }
+                        stored
+                    }
+                    _ => round_values(ty.dtype, x),
+                }
+            }
         };
         Ok(Tensor::new(ty.shape.clone(), data))
     }
@@ -2888,6 +2897,14 @@ fn param_seed(seed: u64, name: &str) -> u64 {
     name.bytes().fold(seed ^ 0xCBF2_9CE4_8422_2325, |h, b| {
         (h ^ b as u64).wrapping_mul(0x0100_0000_01B3)
     })
+}
+
+/// Why the values of the param `name` cannot be stored in ternary.
+pub(crate) fn not_ternary(name: &str) -> String {
+    format!(
+        "`{name}` has more than three values in a row of 128, so ternary does not hold them. \
+         Write `store q4 for frozen;` in the train block or use `--weights q4`"
+    )
 }
 
 /// The initial value of optimizer state `name` in a run that starts from

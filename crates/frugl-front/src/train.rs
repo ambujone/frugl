@@ -963,7 +963,7 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
                 let names: Vec<&str> = exact.iter().map(|p| &*p.name).collect();
                 let (d, names) = (dtype.name(), names.join(", "));
                 let what = format!(
-                    "`except` keeps params out of q8 and q4 only, so these are stored in {d} too"
+                    "`except` keeps params out of q8, q4 and ternary only, so these are stored in {d} too"
                 );
                 let fix = format!(
                     "write `store {d} for frozen;`, or `store q4 for frozen except {names};` to \
@@ -1243,11 +1243,13 @@ fn storage_of(a: &AllowItem) -> R<DType> {
         return Ok(DType::Q4);
     }
     match DType::from_name(&a.dtype.name) {
-        Some(d @ (DType::BF16 | DType::F16 | DType::F32 | DType::Q8 | DType::Q4)) => Ok(d),
+        Some(
+            d @ (DType::BF16 | DType::F16 | DType::F32 | DType::Q8 | DType::Q4 | DType::Ternary),
+        ) => Ok(d),
         _ => err(
             a.dtype.span,
             format!(
-                "cannot store frozen params in `{}`, use bf16, f16, f32, q8, q4 or k4",
+                "cannot store frozen params in `{}`, use bf16, f16, f32, q8, q4, k4 or ternary",
                 a.dtype.name
             ),
         ),

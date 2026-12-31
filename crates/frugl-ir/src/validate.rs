@@ -1,7 +1,7 @@
 //! Type rules for every op and whole-graph validation.
 
 use crate::graph::{Graph, Init, Leaf, NodeId, Op, ParamSource, Persistent};
-use crate::types::{DType, QBLOCK, TensorType};
+use crate::types::{DType, TensorType};
 use std::collections::HashSet;
 use std::fmt;
 
@@ -566,10 +566,11 @@ impl Graph {
             if ty.shape.contains(&0) {
                 err(None, format!("`{name}` has a zero-sized dim: {ty}"));
             }
-            if ty.dtype.is_quantized() && !ty.shape.last().is_some_and(|d| d % QBLOCK == 0) {
+            let block = ty.dtype.block();
+            if ty.dtype.is_quantized() && !ty.shape.last().is_some_and(|d| d % block == 0) {
                 err(
                     None,
-                    format!("`{name}` is {ty}, whose last dim is not a multiple of {QBLOCK}"),
+                    format!("`{name}` is {ty}, whose last dim is not a multiple of {block}"),
                 );
             }
             if !names.insert(name.as_str()) {

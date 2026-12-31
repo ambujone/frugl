@@ -8,7 +8,7 @@
 //! Matrix `i` of every table shares a slot, so the GEMMs of an expert that
 //! run one after another need this once.
 
-use frugl_ir::{DType, QBLOCK};
+use frugl_ir::DType;
 use frugl_sched::{BufKind, Buffer, BufferId, KernelBody, KernelProgram, Pick};
 use std::fmt::Write;
 use std::sync::Arc;
@@ -92,7 +92,7 @@ pub fn through_cache(p: &mut KernelProgram, addr: &mut Vec<u64>) -> Cache {
             [t.buf, *held].map(|b| addr[b.index()]),
         );
         let (codes, scales) = match d.is_quantized() {
-            true => (d.code_bytes(t.elems), 2 * (t.elems / QBLOCK) as u64),
+            true => (d.code_bytes(t.elems), d.scale_bytes(t.elems)),
             false => (d.bytes(t.elems), 0),
         };
         writeln!(

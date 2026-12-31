@@ -613,6 +613,23 @@ fn random_frugl_programs() {
     report(&failures, &counts);
 }
 
+/// Programs with ternary weights, which few seeds have. Each fails if the C reads
+/// one bit of a code wrong.
+#[test]
+fn random_programs_with_ternary_weights() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let end = Instant::now() + Duration::from_secs(600);
+    for seed in [1_006_691, 1_011_013, 1_011_113, 1_011_848, 1_012_187] {
+        let ternary = |p: &frugl_ir::ParamInfo| p.ty.dtype == DType::Ternary;
+        assert!(generate(seed).graph.params.iter().any(ternary), "{seed}");
+        let (failures, counts) = search(&Programs::Graphs, seed..seed + 1, end, 1, 50);
+        report(&failures, &counts);
+    }
+}
+
 /// The loss of this program divides by the largest number of a batch, which
 /// `accumulate` refuses.
 #[test]

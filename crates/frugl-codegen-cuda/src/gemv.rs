@@ -8,8 +8,8 @@
 //! its own sums, so B is read once for all of them. A GEMV follows the
 //! limits of its GEMM, which stop it at the filled part of a KV cache.
 //!
-//! A transposed B may be q8 or q4 weights. A thread then loads the codes
-//! of a whole block of [`QBLOCK`] values at once, adds its products with
+//! A transposed B may be quantized weights. A thread then loads the codes
+//! of a whole block of values at once, adds its products with
 //! A and multiplies the sum by the block's scale, so the weights are
 //! never widened in memory.
 //!
@@ -119,7 +119,7 @@ pub fn fits(g: &Gemm) -> bool {
     let b = match g.b.dtype {
         DType::F32 | DType::BF16 | DType::F16 => true,
         d if d.is_quantized() => {
-            let blocks = |d: &[usize]| d.iter().all(|d| d.is_multiple_of(QBLOCK));
+            let blocks = |v: &[usize]| v.iter().all(|v| v.is_multiple_of(d.block()));
             blocks(&[g.b.ld, g.b.offset, g.b.batch_stride])
                 && match g.tb {
                     true => blocks(&[g.k]),
@@ -171,7 +171,7 @@ fn operand(w: &mut String, o: usize, name: &str, m: &Matrix, written: bool, batc
         (Some(p), s) => format!(" + (long){p} * {s}"),
     };
     let (step, scales) = match m.dtype {
-        d if d.is_quantized() => (d.code_bytes(m.batch_stride), m.batch_stride / QBLOCK),
+        d if d.is_quantized() => (d.code_bytes(m.batch_stride), m.batch_stride / d.block()),
         _ => (m.batch_stride as u64, 0),
     };
     writeln!(
@@ -263,6 +263,7 @@ fn y(g: &Gemm, e: &str) -> String {
         DType::F16 => format!("frugl_cuda_f16(b[{e}])"),
         DType::Q8 => format!("frugl_q8_at(b, bs, {e})"),
         DType::Q4 => format!("frugl_q4_at(b, bs, {e})"),
+        DType::Ternary => format!("frugl_ternary_at(b, bs, {e})"),
         _ => format!("b[{e}]"),
     }
 }
@@ -311,7 +312,7 @@ pub fn kernel(p: &KernelProgram, addr: &[u64], g: &Gemm, guard: bool) -> Result<
     let q = g.b.dtype;
     if q.is_quantized() {
         let scales = addr[g.b.buf.index()] + q.code_bytes(p.buffer(g.b.buf).elems);
-        offsets.push((scales + 2 * (g.b.offset / QBLOCK) as u64) as i64);
+        offsets.push((scales + q.scale_bytes(g.b.offset)) as i64);
     }
     let mut w = String::new();
     let (blocks, block, phases) = if g.tb {
@@ -372,7 +373,7 @@ fn along_rows(
     let vec = if quantized { 1 } else { vector(addr, g) };
     let chunks = if quantized { 0 } else { k / vec };
     let lanes = match quantized {
-        true => lanes(k / QBLOCK),
+        true => lanes(k / g.b.dtype.block()),
         false => lanes(chunks.max(k % vec)),
     };
     if !quantized && (2..=ALONE).contains(&chunks) && chunks == lanes && k.is_multiple_of(vec) {
@@ -424,7 +425,7 @@ fn along_rows(
     }
     operands(w, offsets, addr, g, batches);
     if quantized {
-        let (codes, scales) = (g.b.dtype.code_bytes(g.b.ld), g.b.ld / QBLOCK);
+        let (codes, scales) = (g.b.dtype.code_bytes(g.b.ld), g.b.ld / g.b.dtype.block());
         writeln!(
             w,
             "    b += (long)j_ * {codes};\n    bs += (long)j_ * {scales};"
@@ -745,7 +746,7 @@ fn shared(g: &Gemm, lanes: usize) -> usize {
     share
 }
 
-/// The loop of a lane over its blocks of a transposed B in q8 or q4: lane
+/// The loop of a lane over its blocks of a transposed quantized B: lane
 /// `l` takes blocks `l`, `l + lanes`, ... of the rows of B of its `share`
 /// columns in order. It first loads the codes and the scale of the block
 /// of every column, each block's codes at once, and then the block of A.
@@ -758,18 +759,19 @@ fn shared(g: &Gemm, lanes: usize) -> usize {
 /// the cache, so B is loaded first: with A first q8 decode of Qwen3-0.6B
 /// on a T4 takes 9% longer. The codes of a block start at a multiple of
 /// 16 bytes, since a buffer starts at one of [`frugl_sched::ALIGN`] and a
-/// block has 16 bytes of codes in q4 and 32 in q8. A q4 block keeps code
+/// block has 16 bytes of codes in q4 and 32 in q8 and ternary. A q4 block keeps code
 /// `r` in the low half of byte `r` and code `r + 16` in the high half.
 fn block_sums(w: &mut String, addr: &[u64], g: &Gemm, lanes: usize, share: usize, pad: &str) {
     const WORD: [&str; 4] = ["x", "y", "z", "w"];
-    let nb = g.k / QBLOCK;
+    let size = g.b.dtype.block();
+    let nb = g.k / size;
     writeln!(w, "{pad}for (unsigned q = l_; q < {nb}u; q += {lanes}u) {{").unwrap();
-    // The codes of a block, in 16 bytes of q4 or 32 of q8, and byte `r` of
+    // The codes of a block, in 16 bytes of q4 or 32 of the others, and byte `r` of
     // them shifted down to bit `bit` of it.
-    let bytes = g.b.dtype.code_bytes(QBLOCK) as usize;
+    let bytes = g.b.dtype.code_bytes(size) as usize;
     let byte =
         |r: usize, bit: usize| format!("y{}.{} >> {}", r / 16, WORD[r / 4 % 4], 8 * (r % 4) + bit);
-    let (codes, scales) = (g.b.dtype.code_bytes(g.b.ld), g.b.ld / QBLOCK);
+    let (codes, scales) = (g.b.dtype.code_bytes(g.b.ld), g.b.ld / size);
     // A column past the last one of C loads what the first one does, so
     // that no load depends on a branch.
     let past = |c: usize, at: u64| match c {
@@ -798,10 +800,10 @@ fn block_sums(w: &mut String, addr: &[u64], g: &Gemm, lanes: usize, share: usize
     let a4 = !g.ta && aligned(addr, &g.a);
     let whole = g.b.dtype == DType::Q4 && share >= WHOLE;
     for i in (0..g.m).filter(|_| a4) {
-        for h in 0..QBLOCK / 4 {
+        for h in 0..size / 4 {
             writeln!(
                 w,
-                "{pad}    frugl_f4 x{i}_{h} = frugl_load_f4(a + {} + q * {QBLOCK}u);",
+                "{pad}    frugl_f4 x{i}_{h} = frugl_load_f4(a + {} + q * {size}u);",
                 i * g.a.ld + 4 * h
             )
             .unwrap();
@@ -810,7 +812,7 @@ fn block_sums(w: &mut String, addr: &[u64], g: &Gemm, lanes: usize, share: usize
     // Element `r` of the block in row `i` of A.
     let xs = |i: usize, r: usize| match a4 {
         true => format!("x{i}_{}.{}", r / 4, WORD[r % 4]),
-        false => x(g, i, &format!("q * {QBLOCK}u + {r}")),
+        false => x(g, i, &format!("q * {size}u + {r}")),
     };
     if whole {
         for i in 0..g.m {
@@ -832,22 +834,25 @@ fn block_sums(w: &mut String, addr: &[u64], g: &Gemm, lanes: usize, share: usize
     }
     for c in 0..share {
         writeln!(w, "{pad}    {{").unwrap();
-        writeln!(w, "{pad}        float e = frugl_bf16_load(e{c});").unwrap();
+        let load = match g.b.dtype {
+            DType::Ternary => "frugl_f16_load",
+            _ => "frugl_bf16_load",
+        };
+        writeln!(w, "{pad}        float e = {load}(e{c});").unwrap();
         for h in 0..bytes / 16 {
             writeln!(w, "{pad}        frugl_u4 y{h} = y{c}_{h};").unwrap();
         }
-        for r in 0..QBLOCK {
+        for r in 0..size {
             let y = match g.b.dtype {
                 DType::Q4 if r < QBLOCK / 2 => format!("(float)((int)({} & 15u) - 8)", byte(r, 0)),
                 DType::Q4 => format!("(float)((int)({} & 15u) - 8)", byte(r - QBLOCK / 2, 4)),
+                DType::Ternary => format!("(float)((int)({} & 3u) - 1)", byte(r / 4, r % 4 * 2)),
                 _ => format!("(float)(int8_t)({})", byte(r, 0)),
             };
             writeln!(w, "{pad}        float y{r}_ = {y};").unwrap();
         }
         for i in 0..g.m {
-            let terms: Vec<String> = (0..QBLOCK)
-                .map(|r| format!("{} * y{r}_", xs(i, r)))
-                .collect();
+            let terms: Vec<String> = (0..size).map(|r| format!("{} * y{r}_", xs(i, r))).collect();
             writeln!(
                 w,
                 "{pad}        s{i}_{c} = s{i}_{c} + ({}) * e;",

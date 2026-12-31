@@ -82,7 +82,7 @@ fn the_validator_accepts_the_spirv() {
     .map(|g| format!("frugl-codegen-metal/tests/graphs/{g}.fgir"))
     .into_iter()
     .chain(
-        ["quant", "xent_narrow", "picked"]
+        ["quant", "ternary", "xent_narrow", "picked"]
             .map(|g| format!("frugl-codegen-c/tests/graphs/{g}.fgir")),
     );
     let mut skipped = false;

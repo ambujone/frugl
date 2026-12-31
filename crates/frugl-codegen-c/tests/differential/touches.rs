@@ -49,10 +49,11 @@ impl Bytes<'_> {
                 .iter_mut()
                 .for_each(|x| *x |= bits);
         };
-        let block = frugl_ir::QBLOCK;
+        let block = buf.dtype.block();
         match buf.dtype {
             DType::Q8 => bytes(i, 1),
             DType::Q4 => bytes(i / block * (block / 2) + i % (block / 2), 1),
+            DType::Ternary => bytes(i / 4, 1),
             d => return bytes(i * d.size(), d.size()),
         }
         let scales = buf.dtype.code_bytes(buf.elems) as usize;

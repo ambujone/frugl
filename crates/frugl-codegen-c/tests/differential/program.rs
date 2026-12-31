@@ -240,7 +240,7 @@ impl Gen {
         match self.rng.pick(if big { 30 } else { 60 }) {
             0 => 33,
             1 => 17,
-            2 => self.rng.of(&[70, 64, 9]),
+            2 => self.rng.of(&[70, 64, 9, 128]),
             n => [1, 1, 2, 2, 3, 3, 4, 5, 6, 8][n % 10],
         }
     }
@@ -281,6 +281,7 @@ impl Gen {
             0 => DType::BF16,
             1 => DType::F16,
             2 | 3 if quantizes => self.rng.of(&[DType::Q8, DType::Q4]),
+            4 | 5 if shape.last().is_some_and(|d| d % 128 == 0) => DType::Ternary,
             _ => DType::F32,
         };
         self.declare(TensorType::new(dtype, shape), init)

@@ -2,7 +2,7 @@
 
 use crate::c_ident;
 use crate::expr::{element, inst, literal, reg_ty, storage_ty, store};
-use frugl_ir::{BinaryOp, DType, Init, Origin, QBLOCK, ReduceOp, UnaryOp};
+use frugl_ir::{BinaryOp, DType, Init, Origin, ReduceOp, UnaryOp};
 use frugl_sched::{
     ALIGN, Access, Arena, BufKind, BufferId, Conv, ConvOf, DISK_ALIGN, Gemm, Inst, Kernel,
     KernelBody, KernelProgram, Layout, LoopNest, Pass, Reduction, Store, moves, parts_on_disk,
@@ -164,6 +164,7 @@ fn dtype_enum(d: DType) -> &'static str {
         DType::Bool => "FRUGL_BOOL",
         DType::Q8 => "FRUGL_Q8",
         DType::Q4 => "FRUGL_Q4",
+        DType::Ternary => "FRUGL_TERNARY",
     }
 }
 
@@ -317,7 +318,7 @@ impl<'a> Model<'a> {
     /// matrices that they read.
     fn parallel_tiles(&self, g: &Gemm) -> bool {
         let min = match g.b.dtype {
-            DType::BF16 | DType::Q8 | DType::Q4 => PARALLEL_MIN_BF16,
+            DType::BF16 | DType::Q8 | DType::Q4 | DType::Ternary => PARALLEL_MIN_BF16,
             _ if few_rows(g) => PARALLEL_MIN_BF16,
             _ => PARALLEL_MIN_FLOPS,
         };
@@ -925,7 +926,7 @@ impl<'a> Model<'a> {
             writeln!(
                 w,
                 "    const uint16_t *s = (const uint16_t *)({});",
-                self.at(at, scales + 2 * (g.b.offset / QBLOCK) as u64)
+                self.at(at, scales + q.scale_bytes(g.b.offset))
             )
             .unwrap();
         } else {
@@ -946,17 +947,20 @@ impl<'a> Model<'a> {
             None => n.to_string(),
         };
         let (n, k) = (dim("n_", g.n, &g.n_limit), dim("k_", g.k, &g.k_limit));
-        // A bf16, q8 or q4 B has a GEMM of its own.
+        // A B in bf16 or quantized has a GEMM of its own.
         let split = self.parallel_tiles(g);
         let pool = format!("&{pool}, ");
         let callee = match q {
             q if self.on_chip.is_some() => format!("frugl_gemm_{q}("),
             DType::BF16 if split => format!("frugl_sgemm_bf16_split({pool}"),
             DType::BF16 => "frugl_sgemm_bf16(".into(),
-            DType::Q8 if split => format!("frugl_sgemm_q_split({pool}0, "),
-            DType::Q8 => "frugl_sgemm_q(0, ".into(),
-            DType::Q4 if split => format!("frugl_sgemm_q_split({pool}1, "),
-            DType::Q4 => "frugl_sgemm_q(1, ".into(),
+            q if q.is_quantized() => {
+                let kind = kind_of(q) - 2;
+                match split {
+                    true => format!("frugl_sgemm_q_split({pool}{kind}, "),
+                    false => format!("frugl_sgemm_q({kind}, "),
+                }
+            }
             _ if few_rows(g) && split => format!("frugl_sgemm_few_split({pool}"),
             _ if few_rows(g) => "frugl_sgemm_few(".into(),
             _ if split => format!("frugl_sgemm_split({pool}"),
@@ -977,7 +981,7 @@ impl<'a> Model<'a> {
                 true => format!(
                     "b{}, s{}",
                     bat(q.code_bytes(g.b.batch_stride)),
-                    bat((g.b.batch_stride / QBLOCK) as u64)
+                    bat((g.b.batch_stride / q.block()) as u64)
                 ),
                 false => format!("b{}", bat(g.b.batch_stride as u64)),
             };
@@ -1018,12 +1022,8 @@ impl<'a> Model<'a> {
                 writeln!(w, "        {}\n    }}", call("p")).unwrap();
                 return;
             }
-            let (kind, s) = match q {
-                DType::BF16 => (1, "NULL"),
-                DType::Q8 => (2, "s"),
-                DType::Q4 => (3, "s"),
-                _ => (0, "NULL"),
-            };
+            let kind = kind_of(q);
+            let s = if q.is_quantized() { "s" } else { "NULL" };
             writeln!(
                 w,
                 "    frugl_sgemm_picked({}, (int *)A_, ix, {}, {}, {}, {kind}, {}, {}, {}, {n}, {k}, {}, a, {}, {}, b, {s}, {}, {}, {}, c, {}, {});",
@@ -1614,17 +1614,21 @@ impl<'a> Model<'a> {
                     }
                 };
                 writeln!(body, "    /* {} */", comment_safe(&buf.name)).unwrap();
+                let (block, store) = match buf.dtype {
+                    DType::Ternary => ("FRUGL_TERNARY_BLOCK", "frugl_ternary_store("),
+                    DType::Q4 => ("FRUGL_QBLOCK", "frugl_q_store(1, "),
+                    _ => ("FRUGL_QBLOCK", "frugl_q_store(0, "),
+                };
                 writeln!(
                     body,
-                    "    for (i = 0; i < {}; i += FRUGL_QBLOCK) {{
-        float x_[FRUGL_QBLOCK];
+                    "    for (i = 0; i < {}; i += {block}) {{
+        float x_[{block}];
         int j_;
-        for (j_ = 0; j_ < FRUGL_QBLOCK; j_++)
+        for (j_ = 0; j_ < {block}; j_++)
             x_[j_] = {x};
-        frugl_q_store({}, x_, A_ + {at}, {}, i);
+        {store}x_, A_ + {at}, {}, i);
     }}",
                     buf.elems,
-                    (buf.dtype == DType::Q4) as u8,
                     buf.dtype.code_bytes(buf.elems)
                 )
                 .unwrap();
@@ -1725,7 +1729,7 @@ impl<'a> Model<'a> {
             if b.dtype.is_quantized() {
                 // The codes and then the scales.
                 row(b.dtype.code_bytes(start), b.dtype.code_bytes(end));
-                let scales = |n: usize| b.dtype.code_bytes(b.elems) + 2 * (n / QBLOCK) as u64;
+                let scales = |n: usize| b.dtype.code_bytes(b.elems) + b.dtype.scale_bytes(n);
                 row(scales(start), scales(end));
             } else {
                 row(b.dtype.bytes(start), b.dtype.bytes(end));
@@ -2040,6 +2044,18 @@ fn stops_at_limit(p: &KernelProgram, pass: &Pass) -> bool {
         !s.accumulate && s.access.index.is_none() && p.buffer(s.access.buf).dtype == DType::F32
     };
     pass.inner.len() == 1 && pass.stores.iter().all(plain)
+}
+
+/// The kind of a B in `d` for `frugl_sgemm_picked` of `frugl_rt.h`. Those of the
+/// quantized ones less 2 are the first argument of `frugl_sgemm_q`.
+fn kind_of(d: DType) -> usize {
+    match d {
+        DType::BF16 => 1,
+        DType::Q8 => 2,
+        DType::Q4 => 3,
+        DType::Ternary => 4,
+        _ => 0,
+    }
 }
 
 /// Whether `g` with an f32 B has so few rows of C that a CBLAS library is

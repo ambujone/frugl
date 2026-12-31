@@ -995,6 +995,7 @@ mod tests {
                 Weights::Bf16 | Weights::F16 => 16,
                 Weights::Q8 => 8,
                 Weights::Q4 => 4,
+                Weights::Ternary => 2,
             };
             Ok(100 * bits + 10 * t as u64)
         };

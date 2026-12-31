@@ -36,6 +36,10 @@ pub enum Weights {
     Q8,
     /// q4: as q8, with codes from -8 to 7, 4.5 bits per value.
     Q4,
+    /// ternary: for a model whose weights are 0 and one size with either
+    /// sign, in blocks of 128 values with an f16 scale, 2.125 bits per
+    /// value. It holds such weights exactly, so the other params stay f32.
+    Ternary,
 }
 
 impl Weights {
@@ -48,6 +52,15 @@ impl Weights {
             Weights::F16 => DType::F16,
             Weights::Q8 => DType::Q8,
             Weights::Q4 => DType::Q4,
+            Weights::Ternary => DType::Ternary,
+        }
+    }
+
+    /// The dtype of the params that quantized weights leave alone.
+    pub(crate) fn others(self) -> DType {
+        match self {
+            Weights::Ternary => DType::F32,
+            _ => DType::BF16,
         }
     }
 
@@ -72,23 +85,23 @@ impl Weights {
     }
 
     /// The weights that `--weights NAME` asks for: `f32`, `bf16`, `f16`,
-    /// `q8` or `q4`.
+    /// `q8`, `q4` or `ternary`.
     pub fn parse(name: &str) -> Option<Weights> {
-        use Weights::{Bf16, F16, F32, Q4, Q8};
-        let all = [F32, Bf16, F16, Q8, Q4];
+        use Weights::{Bf16, F16, F32, Q4, Q8, Ternary};
+        let all = [F32, Bf16, F16, Q8, Q4, Ternary];
         all.into_iter().find(|w| w.dtype().name() == name)
     }
 
     /// The dtype of each param of `graphs`, which share their params, in
-    /// models that sample with these weights. q8 and q4 quantize the
+    /// models that sample with these weights. q8, q4 and ternary quantize the
     /// params that every graph can read quantized (see
-    /// [`frugl_plan::quantizable`]) and store the others in bf16.
+    /// [`frugl_plan::quantizable`]) and store the others as [`Self::others`].
     pub(crate) fn dtypes(self, graphs: &[&Graph]) -> Vec<DType> {
         let d = self.dtype();
         let n = graphs[0].params.len();
         let mut ok = vec![true; n];
         for g in graphs {
-            for (ok, q) in ok.iter_mut().zip(quantizable(g, false)) {
+            for (ok, q) in ok.iter_mut().zip(quantizable(g, d, false)) {
                 *ok &= q;
             }
         }
@@ -97,7 +110,7 @@ impl Weights {
                 Some(DType::F32) => DType::F32,
                 _ if !d.is_quantized() => d,
                 own if q => own.unwrap_or(d),
-                _ => DType::BF16,
+                _ => self.others(),
             })
             .collect()
     }

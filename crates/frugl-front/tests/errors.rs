@@ -1161,7 +1161,7 @@ fn train_blocks() {
     fails(
         &train("SGD(lr = 0.1);", "SGD(lr = 0.1);\n  store q3 for frozen;"),
         "q3 for",
-        "cannot store frozen params in `q3`, use bf16, f16, f32, q8, q4 or k4",
+        "cannot store frozen params in `q3`, use bf16, f16, f32, q8, q4, k4 or ternary",
     );
     fails(
         &train("SGD(lr = 0.1);", "SGD(lr = 0.1);\n  store q4 for params;"),
