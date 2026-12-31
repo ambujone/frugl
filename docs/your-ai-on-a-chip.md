@@ -20,7 +20,8 @@ The last line it prints:
 The C file allocates nothing and needs no math library. These numbers come from emulators of the chips and
 not from a board: there each model gave the same bits as on an x86-64 Linux computer for 100 inputs.
 
-## Train it and flash it
+<a id="train-it-and-flash-it"></a>
+## Train a model and flash it to the chip
 
 You need [frugl](install.md#install), Python and
 [arduino-cli](https://arduino.github.io/arduino-cli/latest/installation/). Get the examples:
@@ -79,7 +80,8 @@ Send it a line such as `0 298.9 309.1 2861 4.6 143` and it answers `fails`. The 
 type of the product, two temperatures, turns a minute, torque and minutes of wear. arduino-cli counts
 its own serial port and system into the memory. The model takes the 260 bytes of `machine.h`.
 
-## Three models to start from
+<a id="three-models-to-start-from"></a>
+## Three models for a microcontroller
 
 | Example | It does | Static buffer | Weights |
 |---|---|---|---|
@@ -89,7 +91,8 @@ its own serial port and system into the memory. The model takes the 260 bytes of
 
 `story` keeps 256 letters in the memory inside the chip. It needs no extra memory chip.
 
-## Your own model
+<a id="your-own-model"></a>
+## Run your own model on a microcontroller
 
 Start from one of these or from a program that reads [your own columns](train-on-numbers.md#your-own-columns).
 frugl names the line of anything that a chip cannot run. Call the model from your

@@ -28,7 +28,8 @@ free. Set up each computer once with [three lines for CUDA](use-your-graphics-ca
 
 ## See if it fits before you buy or rent
 
-This needs no GPU. It downloads the config of the model, a few kB, and prints what each card holds:
+`frugl plan` shows what each of two GPUs holds before you have one. These lines need no GPU and download the config of the
+model, a few kB:
 
 ```
 frugl new Qwen/Qwen4-35B-A3B --lora 16 --chat --weights q4 --batch 1 --context 1024 -o qwen4.frugl
@@ -39,7 +40,8 @@ Qwen4 with 35 billion parameters plans 13.88 GiB on each of two cards with 16 GB
 leaves room for CUDA on such a card. The computer holds 37.12 GiB of the weights for that. If yours has less
 than 49.50 GiB of memory, frugl puts half of the layers on each card, with 14 GiB on the fuller one. For cards of 24 GB write `--budget 21GiB`.
 
-## Go on after a stop
+<a id="go-on-after-a-stop"></a>
+## Stop and resume the training
 
 Give `--save` a name that ends in `.ck`, such as `my-ai/learned.ck`. Press Ctrl-C when you like. frugl saves
 what it learned and prints the command that trains the rest.
