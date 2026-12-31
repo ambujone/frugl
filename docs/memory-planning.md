@@ -152,7 +152,7 @@ GPT-2.
 <a id="train-or-run-more-than-your-card-holds"></a>
 ## Train or run a model larger than your GPU memory
 
-Weights, experts and optimizer states can wait in the computer's memory. frugl does it by itself when no other plan fits:
+Weights, experts and optimizer states can wait in the computer's memory. frugl does it by itself when your budget needs it:
 
 | Model | On the GPU | How |
 |---|---|---|

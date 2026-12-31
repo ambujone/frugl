@@ -322,7 +322,7 @@ frugl plan olmo3.frugl --sample --weights q4
 
 ## Muse Glimmer 1.5
 
-frugl plans a LoRA step of [Muse Glimmer 1.5 30B](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B) on 1,024 tokens in 6.90 GiB of a GPU with `--budget 6.5GiB`. 11.57 GiB of the weights then wait in the memory of the computer. A larger budget keeps more of them on the GPU.
+frugl plans a LoRA step of [Muse Glimmer 1.5 30B](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B) on 1,024 tokens in 6.99 GiB of a GPU with `--budget 6.5GiB`. 13.89 GiB of the weights then wait in the memory of the computer. A larger budget keeps more of them on the GPU.
 The model reads text, images and video.
 frugl writes a program for its text model with 27,854,780,928 params:
 
