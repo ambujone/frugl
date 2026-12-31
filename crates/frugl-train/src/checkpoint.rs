@@ -1758,6 +1758,15 @@ impl Trainer {
         Ok(ck)
     }
 
+    /// Writes to the learned file `out` what the run that saved the checkpoint
+    /// `state` had learned by then, as that run writes it.
+    pub fn write_learned_of(&self, state: &Path, out: &Path) -> Result<(), String> {
+        let (ck, _) = Resume::open(state).map_err(|e| format!("{}: {e}", state.display()))?;
+        let mut from = self.base.as_ref().map(|b| self.open_from(b)).transpose()?;
+        let learned = self.learned(out, from.as_mut())?;
+        self.write_learned(&ck.params.read()?, &learned, out, ck.step)
+    }
+
     /// The checkpoint at `path`, whose optimizer state may be another
     /// program's.
     fn open_params(&self, path: &Path) -> Result<Resume, String> {

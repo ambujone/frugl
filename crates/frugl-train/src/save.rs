@@ -7,7 +7,7 @@ use frugl_interp::{Env, Float};
 use frugl_ir::{DType, Graph, Leaf, Persistent};
 use std::fs::File;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// What a run saves of its model.
@@ -47,9 +47,31 @@ impl std::fmt::Debug for Keep<'_> {
     }
 }
 
+/// Saves the state of a run every few steps, each to a file of its own.
+#[derive(Clone, Copy)]
+pub struct States<'a> {
+    /// The steps between two states. The last step has one too.
+    pub every: u64,
+    pub saves: &'a Saves,
+    /// The file for the state after a step.
+    pub path: &'a dyn Fn(u64) -> PathBuf,
+    /// Gets the step of each state and whether it was saved.
+    pub told: &'a dyn Fn(u64, Result<(), String>),
+}
+
+impl std::fmt::Debug for States<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("States")
+            .field("every", &self.every)
+            .field("saves", &self.saves)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Looks after the model of a run between its steps.
 pub(crate) struct Keeper<'a> {
     keep: Option<Keep<'a>>,
+    states: Option<States<'a>>,
     /// The steps before the run and its last one.
     done: u64,
     end: u64,
@@ -61,6 +83,7 @@ impl<'a> Keeper<'a> {
     pub fn new(o: &RunOptions<'a>, done: u64) -> Keeper<'a> {
         Keeper {
             keep: o.keep,
+            states: o.states,
             done,
             end: done + o.steps,
             last: Instant::now(),
@@ -75,9 +98,16 @@ impl<'a> Keeper<'a> {
     /// after its steps 1, 2, 4, 8 and so on.
     pub fn ends(&mut self, engine: &mut dyn Engine, step: u64, loss: f64) -> bool {
         let due = (self.keep).filter(|_| step < self.end && self.last.elapsed() >= self.wait);
-        let look = due.is_some() || !loss.is_finite() || (step - self.done).is_power_of_two();
+        let state = (self.states).filter(|s| step == self.end || step.is_multiple_of(s.every));
+        let look = due.is_some()
+            || state.is_some()
+            || !loss.is_finite()
+            || (step - self.done).is_power_of_two();
         if look && engine.is_broken() {
             return true;
+        }
+        if let Some(s) = state {
+            (s.told)(step, engine.write(s.saves, &(s.path)(step), step));
         }
         if let Some(k) = due {
             let start = Instant::now();
