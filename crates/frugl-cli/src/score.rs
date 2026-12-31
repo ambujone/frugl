@@ -28,6 +28,7 @@ use crate::train::{chat_command, saved_command};
 use crate::{file_error, shell_arg};
 use frugl_front::{Eval, Module};
 use frugl_train::json::Json;
+use frugl_train::names::{TOKENIZER, model_file};
 use frugl_train::{
     Chats, Conversation, End, Message, Params, Picture, Placed, Role, RunOptions, Sampled, Source,
     Stop, TokenSampling, Told, Trainer, Weights, last_learned, question_and_answer,
@@ -1020,8 +1021,8 @@ pub fn own_tokenizer(program: &str, m: &Module) -> Option<PathBuf> {
     let dir = program_dir(program);
     let start = m.train.as_ref().and_then(|t| t.checkpoint.as_ref());
     let beside = match start {
-        Some(weights) => dir.join(weights).with_file_name("tokenizer.json"),
-        None => dir.join("tokenizer.json"),
+        Some(weights) => model_file(crate::dir_of(&dir.join(weights)), TOKENIZER),
+        None => model_file(dir, TOKENIZER),
     };
     beside.exists().then_some(beside)
 }

@@ -13,6 +13,7 @@ use crate::hub;
 use crate::interrupt::sys::{SIGHUP, SIGINT, SIGTERM, raise, signal};
 use crate::tune::{self, BATCH_TOKENS, ROWS, bring_model, context_of, set_up};
 use frugl_train::json::{Json, quote};
+use frugl_train::names::{CONFIG, TOKENIZER, model_file};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -446,7 +447,8 @@ fn stages(
         });
     }
     let path = |name: &str| dir.join(name).display().to_string();
-    let (config, weights) = (path("config.json"), weights.dtype().to_string());
+    let own = |name| model_file(dir, name).display().to_string();
+    let (config, weights) = (own(CONFIG), weights.dtype().to_string());
     // One program trains on rows that fit the examples. The other one talks,
     // with room for a longer chat. The first has the name that lets the commands
     // take the folder, as in `frugl score run-1`.
@@ -465,7 +467,7 @@ fn stages(
     let kept = kept.map_or(0, |text| text.lines().count());
     set_up(&program, ROWS / batch, steps, kept)?;
     app.run(|r| r.phase = Phase::Train);
-    let (tokenizer, learned, log) = (path("tokenizer.json"), path(LEARNED), path("log.jsonl"));
+    let (tokenizer, learned, log) = (own(TOKENIZER), path(LEARNED), path("log.jsonl"));
     let (steps, budget) = (steps.to_string(), app.limit.map(|b| b.to_string()));
     let mut train = vec!["train", &program, "--tokenizer", &tokenizer];
     train.extend(["--steps", &steps, "--save", &learned, "--log", &log]);
@@ -509,7 +511,7 @@ fn stages(
 /// The length of the rows that holds every example in `dir`, or the
 /// longest there is, and how many examples it cuts.
 fn context_for(dir: &Path) -> Result<(usize, usize), String> {
-    let path = dir.join("tokenizer.json");
+    let path = model_file(dir, TOKENIZER);
     let mut lengths = Vec::new();
     for name in ["train.jsonl", "val.jsonl"] {
         lengths.extend(tune::lengths(

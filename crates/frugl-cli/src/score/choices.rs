@@ -15,6 +15,7 @@ use crate::options::{Common, check_output, check_writable, positive};
 use crate::sample::{SAMPLE_ROWS, open_params, with_logits, with_row_logits};
 use crate::{file_error, hub};
 use frugl_train::json::Json;
+use frugl_train::names::model_file;
 use frugl_train::{Feed, Feeds, Kv, Logits, Params, RowLogits, Tokenizer, Trainer, Weights};
 use std::ops::Range;
 use std::path::Path;
@@ -413,8 +414,10 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     let path = &hub::local(path, hub::Need::Text)?;
     o.pick_backend(false);
     let dir = Path::new(path).is_dir();
-    let tk_file =
-        (o.tokenizer).map_or_else(|| Path::new(path).join("tokenizer.json"), Path::to_path_buf);
+    let tk_file = (o.tokenizer).map_or_else(
+        || model_file(Path::new(path), "tokenizer.json"),
+        Path::to_path_buf,
+    );
     let tk = Tokenizer::read(&tk_file)?;
     let mut encoded = Vec::with_capacity(questions.len());
     for q in &questions {

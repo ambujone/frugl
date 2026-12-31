@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use crate::app::in_terminal;
 use frugl_front::Module;
+use frugl_train::names::{TOKENIZER, model_file};
 
 /// The line of a file of conversations that the errors show.
 const CHAT: &str = r#"{"messages": [{"role": "user", "content": "QUESTION"}, {"role": "assistant", "content": "ANSWER"}]}"#;
@@ -16,7 +17,7 @@ fn is(path: &Path, ext: &str) -> bool {
 
 /// The tokenizer next to the model file `weights`.
 fn beside(weights: &Path) -> Option<PathBuf> {
-    Some(weights.with_file_name("tokenizer.json")).filter(|f| f.exists())
+    Some(model_file(crate::dir_of(weights), TOKENIZER)).filter(|f| f.exists())
 }
 
 /// The file that program `m` in `dir` starts from, if it is a downloaded

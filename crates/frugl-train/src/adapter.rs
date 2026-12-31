@@ -15,6 +15,7 @@ use crate::hf::{GATE, HEAD, text_name};
 use crate::json::Json;
 use crate::learned::{PEFT_CONFIG, PEFT_FILE, PEFT_PREFIX, SCALE_KEY, places};
 use crate::lora::{Update, updates};
+use crate::names::{INDEX, TOKENIZER, WEIGHTS, model_file, name_of};
 use crate::safetensors::{SafeTensors, TensorInfo};
 use crate::{Lora, Trainer, io_message};
 use frugl_ir::ParamInfo;
@@ -109,7 +110,7 @@ impl Adapter {
             return Ok(None);
         }
         let file = dir.join(PEFT_FILE);
-        let whole = ["model.safetensors", "model.safetensors.index.json"];
+        let whole = [WEIGHTS, INDEX].map(|f| name_of(has, f));
         if let Some(whole) = whole.into_iter().find(|f| has(f)) {
             if !file.is_file() {
                 return Ok(None);
@@ -150,7 +151,7 @@ impl Adapter {
             let e = format!("the weights of {base:?} are in a 4-bit format that frugl cannot read");
             return Err(write(e, id));
         }
-        let tokenizer = Some(dir.join("tokenizer.json")).filter(|t| t.is_file());
+        let tokenizer = Some(model_file(dir, TOKENIZER)).filter(|t| t.is_file());
         Ok(Some(Adapter {
             file,
             base,

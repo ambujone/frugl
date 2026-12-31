@@ -16,6 +16,7 @@ use crate::table::{self, Bad, Over};
 use crate::web::TempDir;
 use crate::{hub, pictures, sha256, shell_arg, tune};
 use frugl_train::json::Json;
+use frugl_train::names::{CONFIG, TOKENIZER, WEIGHTS, model_file, with_names};
 use frugl_train::{Conversation, Rng, Role, Weights};
 use rows::{Found, Row, Source};
 pub use rows::{in_files, is_text_file, of_fields};
@@ -1310,7 +1311,7 @@ fn same_pictures(o: &Options, rows: &mut Vec<Row>) -> Result<Vec<Bad>, String> {
 /// Reads the pictures that `rows` name, for the model in `dir`.
 /// Takes out those that it cannot use and gives why.
 fn see(o: &Options, rows: &mut Vec<Row>, model: &str, dir: &Path) -> Result<Vec<Bad>, String> {
-    let config = dir.join("config.json");
+    let config = model_file(dir, CONFIG);
     let bytes = std::fs::read(&config).map_err(|e| crate::file_error(&config, &e))?;
     let vision = frugl_train::Vision::new(&bytes).map_err(|e| {
         format!(
@@ -1433,7 +1434,7 @@ fn open(o: &Options, mut found: Found) -> Result<Next, String> {
         .map(|r| r.line)
         .collect();
     if !tools.is_empty()
-        && !tune::template(&dir.join("tokenizer.json"))?
+        && !tune::template(&model_file(dir, TOKENIZER))?
             .1
             .writes_tools()
     {
@@ -1451,7 +1452,7 @@ fn open(o: &Options, mut found: Found) -> Result<Next, String> {
         let chats: Vec<String> = rows.iter().map(|r| r.line_of(system)).collect();
         let chats = frugl_train::parse_shown_chats(chats.join("\n").as_bytes())
             .map_err(|e| format!("{}{e}", o.data))?;
-        let lengths = tune::each_length(&dir.join("tokenizer.json"), &chats)?;
+        let lengths = tune::each_length(&model_file(dir, TOKENIZER), &chats)?;
         // A picture is one token there.
         let whole =
             |(n, r): (Result<usize, String>, &Row)| n.map(|n| n + r.picture.saturating_sub(1));
@@ -1646,10 +1647,10 @@ fn open(o: &Options, mut found: Found) -> Result<Next, String> {
                 std::fs::copy(from.join(&r.question), &to).map_err(error)?;
             }
         }
-        let path = o.out.join("config.json");
+        let path = model_file(&o.out, CONFIG);
         // The copy says only how the model reads text.
         let config = match found.pictures {
-            true => dir.join("config.json"),
+            true => model_file(dir, CONFIG),
             false => path.clone(),
         };
         let config = std::fs::read(&config).map_err(|e| crate::file_error(&config, &e))?;
@@ -1662,7 +1663,7 @@ fn open(o: &Options, mut found: Found) -> Result<Next, String> {
             batch,
             context,
             file: "job.frugl".into(),
-            sharded: !o.out.join("model.safetensors").exists(),
+            sharded: !model_file(&o.out, WEIGHTS).exists(),
             lora: Some(frugl_train::Lora {
                 weights: o.weights,
                 ..frugl_train::Lora::new(16, targets)
@@ -1674,7 +1675,8 @@ fn open(o: &Options, mut found: Found) -> Result<Next, String> {
             false => frugl_train::hf_program,
         };
         let write = |new: &frugl_train::NewOptions| {
-            program(&config, new).map_err(|e| format!("{}: {e}", path.display()))
+            let src = program(&config, new).map_err(|e| format!("{}: {e}", path.display()))?;
+            Ok::<_, String>(with_names(src, &o.out))
         };
         let mut src = match gguf {
             Some(_) => frugl_train::beside_gguf(&lora_on_gguf(&o.out, &new, write)?),

@@ -4,6 +4,7 @@ use crate::help::unknown_option;
 use crate::options::{base_model, count, parse_weights};
 use crate::train::unused;
 use crate::{dir_of, file_error, hub, job, list, shell_arg, tune};
+use frugl_train::names::{CONFIG, INDEX, TOKENIZER, WEIGHTS, model_file, name_of, with_names};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -25,8 +26,8 @@ pub fn new(path: &str, args: &[String]) -> Result<(), String> {
     if job::is_data(path) {
         return Err(job::choose(path));
     }
-    if folder.is_dir() && adapter.is_none() && !folder.join("config.json").exists() {
-        if folder.join("tokenizer.json").exists() {
+    if folder.is_dir() && adapter.is_none() && !model_file(folder, CONFIG).exists() {
+        if model_file(folder, TOKENIZER).exists() {
             return Err(format!(
                 "{path} has no config.json. Copy that file of the model into it"
             ));
@@ -137,10 +138,11 @@ pub fn new(path: &str, args: &[String]) -> Result<(), String> {
     // Larger models split their weights across several files with an
     // index. The config's directory says which this model does.
     let dir = Path::new(path).parent().unwrap_or(Path::new("."));
-    o.sharded = dir.join("model.safetensors.index.json").exists()
-        && !dir.join("model.safetensors").exists();
+    o.sharded = model_file(dir, INDEX).exists() && !model_file(dir, WEIGHTS).exists();
     let config = std::fs::read(path).map_err(|e| file_error(Path::new(path), &e))?;
-    if hub::is_id(id) && !Path::new(id).exists() && !frugl_train::hf_knows(&config) {
+    // The library of Hugging Face reads no files that only Mistral has.
+    let library = path.ends_with(CONFIG);
+    if library && hub::is_id(id) && !Path::new(id).exists() && !frugl_train::hf_knows(&config) {
         let own =
             |a: &&String| a.starts_with("--") && !["--batch", "--context"].contains(&a.as_str());
         if let Some(a) = args.iter().find(own) {
@@ -171,7 +173,10 @@ pub fn new(path: &str, args: &[String]) -> Result<(), String> {
         true => frugl_train::hf_image_program,
         false => frugl_train::hf_program,
     };
-    let write = |o: &frugl_train::NewOptions| write(&config, o).map_err(|e| format!("{path}: {e}"));
+    let write = |o: &frugl_train::NewOptions| match write(&config, o) {
+        Ok(src) => Ok(with_names(src, dir)),
+        Err(e) => Err(format!("{path}: {e}")),
+    };
     let mut src = match unpacked.is_some() && lora.is_some() {
         true => lora_on_gguf(dir, &o, write)?,
         false => write(&o)?,
@@ -193,7 +198,7 @@ pub fn new(path: &str, args: &[String]) -> Result<(), String> {
     println!("wrote {}", out.display());
     // On stderr, as scripts read what was written.
     crate::warn_unseen(&config);
-    eprintln!("{}", new_next(out, &o, images, further));
+    eprintln!("{}", new_next(out, dir, &o, images, further));
     Ok(())
 }
 
@@ -385,14 +390,14 @@ fn train_further(
             false => Ok(s),
         }
     };
-    let weights = weights_name(sharded);
+    let weights = weights_name(dir, sharded);
     let model = full(&dir.join(weights))?;
     let from = |file: &str| format!(" from \"{file}\";\n  data ");
     tune::swap(src, "the program", &from(weights), &from(&model))?;
     let tokenizer = a
         .tokenizer
         .clone()
-        .unwrap_or_else(|| dir.join("tokenizer.json"));
+        .unwrap_or_else(|| model_file(dir, TOKENIZER));
     let train = format!(
         "frugl train {} --load {} --tokenizer {} --save {}",
         shell_arg(&out.display().to_string()),
@@ -402,8 +407,9 @@ fn train_further(
     );
     // The header's command would start LoRA anew.
     let anew = format!(
-        "//   frugl train {} --tokenizer tokenizer.json --save tuned.ck\n",
-        out.file_name().unwrap_or_default().to_string_lossy()
+        "//   frugl train {} --tokenizer {} --save tuned.ck\n",
+        out.file_name().unwrap_or_default().to_string_lossy(),
+        named(dir, TOKENIZER)
     );
     tune::swap(src, "the program", &anew, &format!("//   {train}\n"))?;
     src.insert_str(
@@ -541,19 +547,23 @@ fn program_name(out: &Path) -> Result<(), String> {
     }
 }
 
-/// The file that a program reads its weights from.
-fn weights_name(sharded: bool) -> &'static str {
-    match sharded {
-        true => "model.safetensors.index.json",
-        false => "model.safetensors",
-    }
+/// The name of the file `name` of the model in `dir`.
+fn named(dir: &Path, name: &'static str) -> &'static str {
+    name_of(|f| dir.join(f).exists(), name)
 }
 
-/// What to do with the program `out` that `frugl new` wrote with the options
-/// `o`: train it, or see its memory if it has no data or weights yet.
+/// The file that a program reads the weights of the model in `dir` from.
+fn weights_name(dir: &Path, sharded: bool) -> &'static str {
+    named(dir, if sharded { INDEX } else { WEIGHTS })
+}
+
+/// What to do with the program `out` that `frugl new` wrote for the model in
+/// `model` with the options `o`: train it, or see its memory if it has no data
+/// or weights yet.
 /// `further` is the command for an adapter, which has its weights.
 fn new_next(
     out: &Path,
+    model: &Path,
     o: &frugl_train::NewOptions,
     images: bool,
     further: Option<String>,
@@ -566,11 +576,11 @@ fn new_next(
     let dir = dir_of(out);
     let mut missing = match &further {
         Some(_) => vec![],
-        None => vec![weights_name(o.sharded), "tokenizer.json"],
+        None => vec![weights_name(model, o.sharded), named(model, TOKENIZER)],
     };
     // It says how the model reads pictures. That of an adapter is next to the
     // model it was made for.
-    missing.extend((images && further.is_none()).then_some("config.json"));
+    missing.extend((images && further.is_none()).then_some(named(model, CONFIG)));
     missing.extend(data);
     missing.retain(|f| !dir.join(f).exists());
     let arg = |p: &Path| shell_arg(&p.display().to_string());
@@ -578,7 +588,7 @@ fn new_next(
     let train = further.unwrap_or_else(|| {
         format!(
             "frugl train {program} --tokenizer {} --save {}",
-            arg(&out.with_file_name("tokenizer.json")),
+            arg(&out.with_file_name(named(model, TOKENIZER))),
             arg(&unused(out, "ck"))
         )
     });

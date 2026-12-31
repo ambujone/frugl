@@ -11,6 +11,7 @@ use crate::options::{Common, check_output, keep_data, parse_weights};
 use crate::program::program_dir;
 use crate::{dir_of, file_error, list, shell_arg};
 use frugl_front::Module;
+use frugl_train::names::{CONFIG, model_file, name_of};
 use frugl_train::{Saved, Trainer, Weights, same_file};
 use std::path::{Path, PathBuf};
 
@@ -315,7 +316,7 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
             )
         })?;
         // The file for Ollama holds what they say.
-        check_links(&model, MODEL_META)?;
+        check_links(&model, model_meta(&model))?;
         let modelfile = modelfile.as_deref().map(|path| {
             // Ollama looks for it from the folder of the Modelfile. `./`
             // works on every system, so the Modelfile can move with the
@@ -396,7 +397,7 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
     let other = model.as_deref().is_some_and(other_config);
     if let Some(model) = model.as_ref().filter(|_| !other) {
         if !same_file(model, dir_of(out)) {
-            check_links(model, MODEL_META)?;
+            check_links(model, model_meta(model))?;
         }
         check_config(dir_of(out))?;
         looped = looped_config(model, src, dir_of(out))?;
@@ -427,7 +428,7 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
             frugl_train::write_own(&config, text.as_bytes())?;
             println!("wrote config.json with the number of loops of the program");
         }
-        let config = dir_of(out).join("config.json");
+        let config = model_file(dir_of(out), CONFIG);
         if text || copied.contains(&"config.json") {
             say_floats(&config)?;
         }
@@ -533,7 +534,7 @@ pub fn unnamed_note(path: &str, m: &Module, other: Option<&Path>) -> String {
 /// files of an adapter have no place for the number.
 pub fn loops_note(path: &str, src: &str, m: &Module) -> Option<&'static str> {
     let from = m.train.as_ref()?.checkpoint.as_ref()?;
-    let config = dir_of(&program_dir(path).join(from)).join("config.json");
+    let config = model_file(dir_of(&program_dir(path).join(from)), CONFIG);
     // A pipe or a device has no end.
     let config = std::fs::read(Some(config).filter(|c| c.is_file())?).ok()?;
     let same = frugl_train::hf_config_of(&config, src) == Ok(None);
@@ -547,7 +548,7 @@ pub fn loops_note(path: &str, src: &str, m: &Module) -> Option<&'static str> {
 /// The `config.json` for `dst` if the program `src` runs the layers of the
 /// looped model in `model` another number of times than its config says.
 fn looped_config(model: &Path, src: &str, dst: &Path) -> Result<Option<String>, String> {
-    let file = model.join("config.json");
+    let file = model_file(model, CONFIG);
     if !file.is_file() {
         return Ok(None);
     }
@@ -661,7 +662,7 @@ fn source_model(path: &str, m: &Module, merge: bool) -> Option<PathBuf> {
 
 /// The files of a Hugging Face model's directory besides its weights,
 /// which transformers, Ollama and `frugl chat` read with them.
-pub const MODEL_META: [&str; 6] = [
+const MODEL_META: [&str; 6] = [
     "config.json",
     "generation_config.json",
     "tokenizer.json",
@@ -669,6 +670,11 @@ pub const MODEL_META: [&str; 6] = [
     "special_tokens_map.json",
     "chat_template.jinja",
 ];
+
+/// The names that those have in the folder `dir` of a model.
+pub fn model_meta(dir: &Path) -> [&'static str; 6] {
+    MODEL_META.map(|f| name_of(|f| dir.join(f).exists(), f))
+}
 
 /// Whether the `config.json` in `dir` is there and not one of a model.
 fn other_config(dir: &Path) -> bool {
@@ -707,9 +713,9 @@ pub fn check_links<'a>(src: &Path, names: impl IntoIterator<Item = &'a str>) -> 
     let blobs = repo.map(|d| d.join("blobs"));
     let of_a_model = |file: &Path, name: &str| {
         let dir = dir_of(file);
-        MODEL_META.contains(&name)
+        model_meta(dir).contains(&name)
             && file.file_name().is_some_and(|n| n == name)
-            && dir.join("config.json").is_file()
+            && model_file(dir, CONFIG).is_file()
             && !other_config(dir)
     };
     for name in names {
@@ -751,8 +757,8 @@ pub fn copy_model_files(src: &Path, dst: &Path) -> Result<(Vec<&'static str>, bo
     if same_file(src, dst) || other_config(src) {
         return Ok((Vec::new(), false));
     }
-    check_links(src, MODEL_META)?;
-    let config = src.join("config.json");
+    check_links(src, model_meta(src))?;
+    let config = model_file(src, CONFIG);
     let text = match std::fs::read(&config) {
         Ok(bytes) => {
             frugl_train::hf_text_config(&bytes).map_err(|e| format!("{}: {e}", config.display()))?
@@ -760,7 +766,7 @@ pub fn copy_model_files(src: &Path, dst: &Path) -> Result<(Vec<&'static str>, bo
         Err(_) => None,
     };
     let mut copied = Vec::new();
-    for f in MODEL_META {
+    for f in model_meta(src) {
         let (from, to) = (src.join(f), dst.join(f));
         let bytes = if let ("config.json", Some(text)) = (f, &text) {
             text.clone().into_bytes()

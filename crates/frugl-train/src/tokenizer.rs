@@ -224,7 +224,8 @@ impl Tokenizer {
     pub fn read(path: &Path) -> Result<Tokenizer, String> {
         let err = |e: String| format!("{}: {e}", path.display());
         let bytes = std::fs::read(path).map_err(|e| {
-            let of_model = path.file_name().is_some_and(|n| n == "tokenizer.json");
+            let of_model =
+                (path.file_name()).is_some_and(|n| n == "tokenizer.json" || n == "tekken.json");
             err(match e.kind() == std::io::ErrorKind::NotFound && of_model {
                 true => "No such file or directory. It is a file of the model. Copy it from the \
                          folder that `frugl download MODEL` prints"
