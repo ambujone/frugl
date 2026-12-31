@@ -1030,7 +1030,8 @@ fn tiny_in_parts(layers: usize, rows: usize) -> String {
 fn values_wait_in_the_host_memory_that_is_there() {
     let g = example_step(&tiny_in_parts(16, 64));
     let budget = 8 << 20;
-    let mut p = Planner::new(Cow::Borrowed(&g), Target::Cuda).host_memory(Some(1 << 30));
+    let mut p = Planner::new(Cow::Borrowed(&g), Target::Cuda);
+    p.host_memory(Some(1 << 30));
     let Ok(fit) = p.fit_as_allowed(Some(budget), Allow::default()) else {
         panic!("{budget} bytes do not fit")
     };

@@ -1114,9 +1114,8 @@ impl<'a> Planner<'a> {
     /// Keeps at most `most` bytes of host memory in use. The frozen weights
     /// that it has no room for lie on the disk. For the CPU the budget says how
     /// much memory there is, so there this only allows that.
-    pub fn host_memory(mut self, most: Option<u64>) -> Self {
+    pub fn host_memory(&mut self, most: Option<u64>) {
         self.host_memory = most;
-        self
     }
 
     /// Takes a plan in which more weights wait than have to only if it keeps at
