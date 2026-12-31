@@ -586,6 +586,9 @@ impl Graph {
             Init::Values(v) if ty.check_size().is_ok() && v.len() != ty.elems() => {
                 Some(format!("`{name}` has {} initial values for {ty}", v.len()))
             }
+            Init::Fill(v) if !v.is_finite() => {
+                Some(format!("`{name}` starts from {v}, use a finite number"))
+            }
             Init::Normal { std } if !std.is_finite() => Some(format!(
                 "`{name}` starts from normal({std}), use a finite number"
             )),

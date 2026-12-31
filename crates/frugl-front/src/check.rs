@@ -547,11 +547,11 @@ fn resolved(cx: &Ctx, e: &Expr) -> Result<(), Diagnostic> {
     errs.into_iter().next().map_or(Ok(()), Err)
 }
 
-/// Evaluates an initializer: `zeros`, `ones` or `normal(std)`.
+/// Evaluates an initializer: `zeros`, `ones`, a number or `normal(std)`.
 pub(crate) fn init(lw: &mut Lowerer, e: &Expr) -> Result<Init, Diagnostic> {
     match &e.kind {
         ExprKind::Name(n) if n == "zeros" => Ok(Init::Zeros),
-        ExprKind::Name(n) if n == "ones" => Ok(Init::Ones),
+        ExprKind::Name(n) if n == "ones" => Ok(Init::Fill(1.0)),
         ExprKind::Call(f, args)
             if f.name == "normal" && args.len() == 1 && args[0].name.is_none() =>
         {
@@ -576,7 +576,26 @@ pub(crate) fn init(lw: &mut Lowerer, e: &Expr) -> Result<Init, Diagnostic> {
         )),
         _ => {
             let hint = start_hint(e);
-            let msg = format!("expected an initializer: `zeros`, `ones` or `normal(std)`{hint}");
+            match lw.num(e).map(|v| v.to_f64()) {
+                Ok(0.0) => return Ok(Init::Zeros),
+                Ok(v) if (v as f32).is_finite() => return Ok(Init::Fill(v)),
+                Ok(v) => {
+                    let msg = format!("a param starts at a number that f32 can hold, got {v:e}");
+                    return Err(Diagnostic::new(e.span, msg));
+                }
+                // What is wrong inside a number, as in `log(1.0 / HAET)`.
+                Err(d)
+                    if hint.is_empty()
+                        && (matches!(e.kind, ExprKind::Binary(..) | ExprKind::Neg(_))
+                            || d.span.lo > e.span.lo) =>
+                {
+                    return Err(d);
+                }
+                Err(_) => {}
+            }
+            let msg = format!(
+                "expected an initializer: `zeros`, `ones`, a number or `normal(std)`{hint}"
+            );
             let d = Diagnostic::new(e.span, msg);
             Err(match idiom::written(&hint) {
                 Some(text) if hint.starts_with(", write") => d.with_fix(e.span, text),
@@ -589,7 +608,6 @@ pub(crate) fn init(lw: &mut Lowerer, e: &Expr) -> Result<Init, Diagnostic> {
 /// What to write for the initializer `e` of another framework.
 fn start_hint(e: &Expr) -> String {
     let (name, value, std) = match &e.kind {
-        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Neg(_) => ("full", Some(e), None),
         ExprKind::Name(n) => (n.as_str(), None, None),
         // `full(shape, c)` ends with the value. The deviation is the one named
         // `std` or a lone float, as other numbers are a shape or a mean. With a
@@ -627,10 +645,7 @@ fn start_hint(e: &Expr) -> String {
         "full" | "constant" | "constant_" | "fill" | "const" => match (number(value), value) {
             (Some(0.0), _) => ", write `zeros`".into(),
             (Some(1.0), _) => ", write `ones`".into(),
-            (_, Some(v)) => format!(
-                ", to start at {0} write `zeros` and add `{0}` where the param is read",
-                crate::print::expr(v)
-            ),
+            (_, Some(v)) => format!(", write `{}`", crate::print::expr(v)),
             _ => String::new(),
         },
         "randn" | "gaussian" | "normal_" => match number(std) {

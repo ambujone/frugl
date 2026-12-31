@@ -241,8 +241,8 @@ model GPT2 {
 ```
 
 A model is a named list of params. Each param has an `f32` tensor type
-and an initializer: `zeros`, `ones` or `normal(std)`, a normal
-distribution with mean 0. `frugl train --seed N` seeds the draws. Params
+and the values that it starts from: `zeros`, `ones`, a number such as `-3.0` or
+`log(10.0)` for every value or `normal(std)`, a normal distribution with mean 0. `frugl train --seed N` seeds the draws. Params
 that train are stored in f32, or in bf16 with
 [`store bf16 for params;`](#the-train-block). `allow store bf16 for params` is
 accepted but ignored. The planner says so when it fits a budget. Params that a
@@ -751,7 +751,7 @@ This is the full list, taken from `BUILTINS` in
 | `permute(x, a0, a1, ...)` | Reorders the axes, as `permute` does in PyTorch. |
 | `arange(n)` | `f32[n]` holding `0, 1, ..., n - 1`. |
 | `zeros(d0, d1, ...)` `ones(d0, d1, ...)` | An `f32` tensor of that shape full of 0 or 1. Each size is a compile-time integer. To give a tensor the shape of another, multiply it by `ones(...)`, as in `sink.reshape(1, H, 1, 1) * ones(B, H, T, 1)`. |
-| `zeros` `ones` `normal(std)` | Initializers after `=` in a `param` or `state` declaration. |
+| `zeros` `ones` `normal(std)` | First values after `=` in a `param` or `state` declaration. A number such as `0.5` stands for itself. |
 | `tokens("file", B, T)` `lines("file", B, T, answer_after = " > ")` | Data sources. Allowed only in a `data` clause. `tokens` of data with pictures also takes `image = C` and `tokens` of data with n-gram embeddings takes `grams = P, eos = TOKEN`. |
 | `columns("file.safetensors")` | A data source of [named columns](#data-in-columns). Allowed only in a `data` clause. |
 
@@ -1616,7 +1616,7 @@ Data and training:
 - No metrics other than the loss, or the mean reward with a `reward`
   clause. `frugl score` counts right answers after the training, and
   `frugl score --choices` scores multiple-choice benchmarks such as ARC.
-- Initializers are `zeros`, `ones` and `normal(std)`.
+- A param starts from `zeros`, `ones`, one number or `normal(std)`.
 
 Language:
 

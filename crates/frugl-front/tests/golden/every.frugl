@@ -10,13 +10,13 @@ const CUT = 3.9 as i32;  const BIG = 16777217;
 model Odd {
   param wte:    f32[V, C]    = normal(1.0);
   param w:      f32[2, C, C] = normal(0.3);
-  param half:   f32[C]       = ones;
+  param half:   f32[C]       = 0.5;
   param loss:   f32[1, C]    = normal(1.0);
   param _in:    f32[C]       = normal(0.5);
   param class:  f32[C]       = normal(0.5);
   param filter: f32[2, 1, 3, 3] = normal(0.5);
-  param scale:  f32          = ones;
-  param _1:     f32[C]       = ones;
+  param scale:  f32          = log(10.0);
+  param _1:     f32[C]       = -3;
   param wpe:    f32[T, C]    = normal(0.1);
   param mix:    f32[2, T, T] = normal(0.1);
   param cold:   f32[C]       = normal(0.1);

@@ -2,6 +2,7 @@
 //! where the error must point and the start of its message.
 
 use frugl_front::{compile, line_col, render_all};
+use frugl_ir::{Init, ParamSource};
 
 /// Asserts that the first error in `src` starts at the first occurrence of
 /// `at` and that its rendered message starts with `msg`.
@@ -2110,11 +2111,46 @@ fn initializers() {
         ),
         (
             "randn(2)",
-            "expected an initializer: `zeros`, `ones` or `normal(std)`",
+            "expected an initializer: `zeros`, `ones`, a number or `normal(std)`",
         ),
     ] {
         fails(&model(init), init, msg);
     }
+    fails(
+        &model("1.0 / 0.0"),
+        "1.0 /",
+        "a param starts at a number that f32 can hold, got inf",
+    );
+    fails(
+        &model("1e39"),
+        "1e39",
+        "a param starts at a number that f32 can hold, got 1e39",
+    );
+    // A number says what is wrong inside it.
+    fails(&model("log(1.0 / HAET)"), "HAET", "unknown name `HAET`");
+}
+
+/// A param starts at any number that is known before the run.
+#[test]
+fn a_number_as_the_first_value() {
+    let of = |init: &str| {
+        let src = format!(
+            "const HEAT = 0.5;\nmodel M {{ param w: f32[2] = {init}; }}\n\
+             fn f(m: M) -> f32[2] {{ return m.w; }}"
+        );
+        let g = frugl_front::compile_fn(&src, "f");
+        let e = |e: Vec<_>| panic!("{}", render_all(&e, "t.frugl", &src));
+        let g = g.unwrap_or_else(e).graph;
+        let ParamSource::Init(init) = &g.params[0].source else {
+            unreachable!("the param is whole")
+        };
+        init.clone()
+    };
+    assert_eq!(of("-3"), Init::Fill(-3.0));
+    assert_eq!(of("log(1.0 / HEAT)"), Init::Fill(2f64.ln()));
+    assert_eq!(of("HEAT"), Init::Fill(0.5));
+    assert_eq!(of("0.0"), Init::Zeros);
+    assert_eq!(of("1"), of("ones"));
 }
 
 #[test]
@@ -2859,13 +2895,9 @@ fn hints_for_reserved_words_and_types() {
 fn hints_for_first_values() {
     for (init, hint) in [
         ("full(1.0)", "write `ones`"),
-        ("0", "write `zeros`"),
         ("zeros_like(p)", "write `zeros`"),
         ("randn(0.1)", "write `normal(0.1)`"),
-        (
-            "constant(0.5)",
-            "to start at 0.5 write `zeros` and add `0.5` where the param is read",
-        ),
+        ("constant(0.5)", "write `0.5`"),
         ("uniform(1.0)", "as in `normal(0.02)`"),
         ("normal_(std = 0.1)", "write `normal(0.1)`"),
         // A shape, a mean and the deviation of 1 that PyTorch starts with.

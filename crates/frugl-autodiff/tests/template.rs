@@ -83,7 +83,7 @@ fn states_keep_their_first_values() {
     assert!(ours.graph.states.len() > 2);
     for s in &ours.graph.states {
         let want = match s.name.starts_with("v.") {
-            true => Init::Ones,
+            true => Init::Fill(1.0),
             false => Init::Zeros,
         };
         assert_eq!(s.init, want, "{}", s.name);
@@ -191,7 +191,7 @@ fn states_keep_their_initializer() {
         .unwrap()
         .graph;
     assert!(!g.states.is_empty());
-    assert!(g.states.iter().all(|s| s.init == Init::Ones));
+    assert!(g.states.iter().all(|s| s.init == Init::Fill(1.0)));
 }
 
 #[test]

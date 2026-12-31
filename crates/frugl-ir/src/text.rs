@@ -53,7 +53,8 @@ fn write_list(s: &mut String, v: &[usize]) {
 fn write_init(s: &mut String, init: &Init) {
     match init {
         Init::Zeros => s.push_str("zeros"),
-        Init::Ones => s.push_str("ones"),
+        Init::Fill(1.0) => s.push_str("ones"),
+        Init::Fill(v) => write_f64(s, *v),
         Init::Normal { std } => {
             s.push_str("normal(");
             write_f64(s, *std);
@@ -504,9 +505,12 @@ impl Parser {
         if *self.peek() == Tok::Punct('[') {
             return Ok(Init::Values(self.list(Self::f64)?));
         }
+        if matches!(self.peek(), Tok::Num(_) | Tok::Punct('-')) {
+            return Ok(Init::Fill(self.f64()?));
+        }
         match self.ident()?.as_str() {
             "zeros" => Ok(Init::Zeros),
-            "ones" => Ok(Init::Ones),
+            "ones" => Ok(Init::Fill(1.0)),
             "normal" => {
                 self.expect('(')?;
                 let std = self.f64()?;

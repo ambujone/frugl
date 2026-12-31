@@ -269,7 +269,8 @@ impl Gen {
     fn param(&mut self, shape: &[usize]) -> Option<NodeId> {
         let n: usize = shape.iter().product();
         let init = match self.rng.pick(8) {
-            0 => Init::Ones,
+            // No draw of its own, so that each seed keeps its program.
+            0 => Init::Fill([1.0, -3.0, 0.5][n % 3]),
             1 if !self.exact => Init::Zeros,
             2..=5 if !self.exact => Init::Normal {
                 std: self.rng.of(&[0.02, 0.5, 1.0]),
