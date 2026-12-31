@@ -447,7 +447,10 @@ chats.
 tokens took 12.89 GiB of the card and 31.7 seconds. In 68 minutes the model learned to turn sentences about video games into commands. After
 that it wrote 90 of 120 new ones exactly right. Before, with 8 examples in its prompt, it was 68.
 The weights in the matrices of [Ternary-Bonsai-2.5-27B](https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF) (2026-11-24) have one of
-three values each and stay as they are. Give `frugl new` the file that you chat with:
+three values each and stay as they are.
+
+This needs the newest code. `pip install --force-reinstall git+https://github.com/ambujone/frugl` [builds it with Rust](install.md#the-newest-code) in about two minutes.
+Give `frugl new` the file that you chat with:
 
 ```
 frugl new Ternary-Bonsai-2.5-27B-Q2_0.gguf --chat --lora 16 --batch 1 --context 1024 -o bonsai/tune.frugl
