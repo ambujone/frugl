@@ -1,0 +1,1 @@
+- Leave frozen weights on the disk on Windows too, from Windows 10 version 1803 on.
