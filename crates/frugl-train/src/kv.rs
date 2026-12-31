@@ -65,10 +65,12 @@
 //! in the same order. Each value is computed by the same ops on the same
 //! operands as in the forward graph, so with a GEMM whose sums do not
 //! depend on the matrix sizes, such as the portable one, the logits are the
-//! same bits. A cache in f16 holds half the bytes. Each cached value is
-//! then rounded to f16 where it is written, and every read of it, at its
-//! own position too, gets the rounded value, so the logits differ from
-//! the forward graph's within that rounding.
+//! same bits. Only a scan of the forward graph counts a decay or a state
+//! closer to 0 than [`frugl_ir::TINY`] as 0. The graphs here keep it, which
+//! can change a logit that is about as small. A cache in f16 holds half the
+//! bytes. Each cached value is then rounded to f16 where it is written, and
+//! every read of it, at its own position too, gets the rounded value, so the
+//! logits differ from the forward graph's within that rounding.
 //!
 //! A value may come from the cache only if no position reads a later one.
 //! An analysis checks this on the forward graph: it follows the row and
