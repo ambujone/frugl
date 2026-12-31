@@ -265,8 +265,10 @@ def main():
     print(json.dumps(result, indent=1))
     if code:
         stop("the run ended early. The same command goes on from its last save")
+    if large:
+        return  # Its files left the disk one after another.
     ask = [f"XDG_CACHE_HOME={shlex.quote(os.environ['XDG_CACHE_HOME'])}", shlex.quote(frugl)]
-    ask += ["chat home.frugl --load home.ck --tokenizer", shlex.quote(os.path.join(q4, "tokenizer.json"))]
+    ask += ["chat home.frugl --load home.ck --tokenizer", shlex.quote(os.path.join(files, "tokenizer.json"))]
     print(f"Ask it with: cd {shlex.quote(os.getcwd())} && {' '.join(ask)}")
 
 
