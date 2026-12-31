@@ -302,7 +302,7 @@ impl<'a> Model<'a> {
             }
             KernelBody::Gemm(g) => {
                 let enough = self.threads || g.work() >= PARALLEL_MIN_FLOPS;
-                (g.batch > 1 && enough).then_some(g.batch)
+                (g.batch > 1 && g.pick.is_none() && enough).then_some(g.batch)
             }
             // It splits its own work.
             KernelBody::Conv(_)
@@ -312,15 +312,16 @@ impl<'a> Model<'a> {
         }
     }
 
-    /// Whether `g` is a single GEMM, not a batch of them, with enough work to
-    /// split its tiles over the thread pool.
+    /// Whether `g` has enough work to split it over the thread pool itself:
+    /// a single GEMM its tiles and a batch of them that pick their B the
+    /// matrices that they read.
     fn parallel_tiles(&self, g: &Gemm) -> bool {
         let min = match g.b.dtype {
             DType::BF16 | DType::Q8 | DType::Q4 => PARALLEL_MIN_BF16,
             _ if few_rows(g) => PARALLEL_MIN_BF16,
             _ => PARALLEL_MIN_FLOPS,
         };
-        g.batch == 1 && g.pick.is_none() && (self.threads || g.work() >= min)
+        (g.batch == 1 || g.pick.is_some()) && (self.threads || g.work() >= min)
     }
 
     /// Whether `c` has enough work to split it over the thread pool.
@@ -1000,27 +1001,49 @@ impl<'a> Model<'a> {
         if let Some(i) = &g.pick {
             // Each batch reads the matrix of B that its index picks.
             let ix = self.at(at, self.addr(i.buf) + 4 * i.offset as u64);
-            let (lo, hi) = match rows {
-                true => ("lo".to_string(), "hi".to_string()),
-                false => {
-                    writeln!(w, "    int *status = (int *)A_;").unwrap();
-                    ("0".to_string(), g.batch.to_string())
-                }
-            };
             writeln!(w, "    const int32_t *ix = (const int32_t *)({ix});").unwrap();
-            writeln!(w, "    ptrdiff_t p;").unwrap();
-            writeln!(w, "    for (p = {lo}; p < {hi}; p++) {{").unwrap();
+            if self.on_chip.is_some() {
+                writeln!(w, "    int *status = (int *)A_;\n    ptrdiff_t p;").unwrap();
+                writeln!(w, "    for (p = 0; p < {}; p++) {{", g.batch).unwrap();
+                writeln!(
+                    w,
+                    "        ptrdiff_t x = frugl_index(status, ix[p * {}], {});",
+                    i.stride, i.bound
+                )
+                .unwrap();
+                if g.b.batch_stride == 0 {
+                    // A table of one matrix still checks its index.
+                    writeln!(w, "        (void)x;").unwrap();
+                }
+                writeln!(w, "        {}\n    }}", call("p")).unwrap();
+                return;
+            }
+            let (kind, s) = match q {
+                DType::BF16 => (1, "NULL"),
+                DType::Q8 => (2, "s"),
+                DType::Q4 => (3, "s"),
+                _ => (0, "NULL"),
+            };
             writeln!(
                 w,
-                "        ptrdiff_t x = frugl_index(status, ix[p * {}], {});",
-                i.stride, i.bound
+                "    frugl_sgemm_picked({}, (int *)A_, ix, {}, {}, {}, {kind}, {}, {}, {}, {n}, {k}, {}, a, {}, {}, b, {s}, {}, {}, {}, c, {}, {});",
+                if split { pool.trim_end_matches(", ") } else { "NULL" },
+                i.stride,
+                i.bound,
+                g.batch,
+                g.ta as u8,
+                g.tb as u8,
+                g.m,
+                literal(g.alpha as f64, DType::F32),
+                g.a.batch_stride,
+                g.a.ld,
+                g.b.batch_stride,
+                g.b.ld,
+                literal(g.beta as f64, DType::F32),
+                g.c.batch_stride,
+                g.c.ld
             )
             .unwrap();
-            if g.b.batch_stride == 0 {
-                // A table of one matrix still checks its index.
-                writeln!(w, "        (void)x;").unwrap();
-            }
-            writeln!(w, "        {}\n    }}", call("p")).unwrap();
         } else if rows {
             writeln!(w, "    ptrdiff_t p;\n    (void)status;").unwrap();
             writeln!(w, "    for (p = lo; p < hi; p++)").unwrap();
