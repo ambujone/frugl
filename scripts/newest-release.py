@@ -7,15 +7,16 @@
 The guides are written from main and a reader has the newest release. The script downloads that one, asks its
 `frugl help` for each option in README.md, docs/*.md and the README of each example and looks for each file of
 the repo that a command names. NEWER below has what help and files do not show. A page that needs newer code has
-LINE once, above the first command that needs it. A page that uses files of the repo names a clone above them.
+a LINE above the first command that needs it. A page that uses files of the repo names a clone above them.
 
-After a release the script names each LINE that can go. Delete those lines and what NEWER has for them.
+After a release the script names each LINE that can go. Delete those notes and what NEWER has for them.
 """
 import pathlib, platform, re, subprocess, sys, tarfile, tempfile, urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ARCHIVE = "https://github.com/ambujone/frugl/releases/latest/download/frugl-linux-{}.tar.gz"
-LINE = "needs the newest code"
+LINE = re.compile(r"needs the newest code|install\.md#the-newest-code")
+HELP = (ROOT / "crates/frugl-cli/src/help.rs").read_text(encoding="utf-8")
 CLONE = "git clone --depth 1 https://github.com/ambujone/frugl && cd frugl"
 
 # Commands whose options and files the release has and that still need newer code: the page, words of the command
@@ -48,9 +49,13 @@ def missing(command, frugl, folder, seen):
     """The options and the files of a command that the release does not have."""
     plain = re.sub(r"\"[^\"]*\"|'[^']*'", "", command)  # What stands in quotes is for the model or the shell.
     options = []
-    for name, rest in re.findall(r"(?:^|[|&;(] *)frugl ([a-z]+)\b([^|&;)]*)", plain):
+    for name, rest in re.findall(r"(?:^|[|&;(] *)(?:\w+=\S* +)*(?:\./)?frugl ([a-z]+)\b([^|&;)]*)", plain):
         if name not in seen:
-            seen[name] = set(re.split(r"[^\w-]+", subprocess.run([frugl, "help", name], capture_output=True, text=True).stdout))
+            help = subprocess.run([frugl, "help", name], capture_output=True, text=True).stdout
+            seen[name] = set(re.split(r"[^\w-]+", help)) if f"frugl {name}" in help else None
+        if seen[name] is None:  # A command that only main has, or no command but a line that one prints.
+            options += [f"frugl {name}"] * (f"  frugl {name}" in HELP)
+            continue
         options += [f"{name} {option}" for option in re.findall(r"(?<!\S)--[a-z][\w-]*", rest) if option not in seen[name]]
     files = re.findall(r"(?<![\w./-])(?:bench|crates|docs|examples|proofs|scripts)/[\w./-]+", plain)
     files += re.findall(r"cargo (?:build|run|test) .*", plain)
@@ -69,18 +74,18 @@ def main():
     for page in [ROOT / "README.md", *sorted(ROOT.glob("docs/*.md")), *sorted(ROOT.glob("examples/**/README.md"))]:
         name, text = page.relative_to(ROOT).as_posix(), page.read_text(encoding="utf-8")
         lines, needs, cloned = text.split("\n"), [], False
-        said = next((i for i, line in enumerate(lines, 1) if LINE in line), None)
+        said = [i for i, line in enumerate(lines, 1) if LINE.search(line)]
         for number, command in commands(text):
             options, files = missing(command, frugl, folder, seen)
             needs += [(number, w) for w in options + [w for p, part, w in NEWER if p == name and part in command]]
-            cloned = cloned or re.search("clone", "\n".join(lines[:number]), re.I)
+            cloned = cloned or "git clone " in "\n".join(lines[:number])
             if files and not cloned:
                 cloned = True  # Once for a page is enough.
                 bad.append(f"{name}:{number}: {version} comes without {files[0]}. Write above it: {CLONE}")
-        if needs and (said is None or said > needs[0][0]):
-            bad.append(f"{name}:{needs[0][0]}: {version} does not have {needs[0][1]}. Write above it that this {LINE}, as docs/more-than-your-card-holds.md does")
+        if needs and (not said or said[0] > needs[0][0]):
+            bad.append(f"{name}:{needs[0][0]}: {version} does not have {needs[0][1]}. Write above it that this needs the newest code, as docs/more-than-your-card-holds.md does")
         elif said and not needs:
-            done.append(f"{name}:{said}: {version} has all of this page. This line can go")
+            done += [f"{name}:{i}: {version} has all of this page. This note can go" for i in said]
     print("\n".join(done))
     if bad:
         sys.exit("\n".join(bad))
