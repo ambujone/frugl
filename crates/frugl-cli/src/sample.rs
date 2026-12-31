@@ -1,10 +1,10 @@
 //! `frugl sample` and the running of a trained model, which `chat` and `score` do too.
 
-use crate::file_error;
 use crate::help::unknown_option;
 use crate::job::lines;
 use crate::options::{Backend, Common, check_output, num, positive};
 use crate::train::missing_line;
+use crate::{file_error, from_disk};
 use frugl_front::Module;
 use frugl_interp::Env;
 use frugl_train::{Message, Role};
@@ -69,7 +69,7 @@ pub fn sample(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
     let params = open_params(&t, load)?;
     let text = if o.backend != Some(Backend::Interp) {
         // The params go straight into the sampler's memory.
-        t.sample_from(&o.build_sampler(&t, weights)?, params, &s)?
+        t.sample_from(&o.build_sampler(&t, weights, &params)?, params, &s)?
     } else {
         t.sample(&interp_env(&o, &t, params, weights)?, &s)?
     };
@@ -107,10 +107,18 @@ fn sample_rows(
     }
     let rows = rows.unwrap_or(all.len().min(SAMPLE_ROWS));
     let params = open_params(t, load)?;
-    let texts = with_rows(o, t, params, weights, rows, |model| match model {
-        Rows::Compiled(sampler, params) => t.sample_rows_from(sampler, params, o.seed, &all),
-        Rows::Interp(env) => t.sample_rows(env, &all, rows),
-    })?;
+    let texts = with_rows(
+        o,
+        t,
+        params,
+        weights,
+        rows,
+        usize::MAX,
+        |model| match model {
+            Rows::Compiled(sampler, params) => t.sample_rows_from(sampler, params, o.seed, &all),
+            Rows::Interp(env) => t.sample_rows(env, &all, rows),
+        },
+    )?;
     for (k, (s, text)) in all.iter().zip(texts).enumerate() {
         if k > 0 {
             println!("---");
@@ -187,20 +195,22 @@ pub fn with_logits<R>(
     f: impl FnOnce(&mut frugl_train::Logits, bool) -> Result<R, String>,
 ) -> Result<R, String> {
     if o.backend != Some(Backend::Interp) {
-        t.with_sampler(&o.build_sampler(t, weights)?, params, o.seed, f)
+        t.with_sampler(&o.build_sampler(t, weights, &params)?, params, o.seed, f)
     } else {
         t.with_env(&interp_env(o, t, params, weights)?, f)
     }
 }
 
-/// Runs `f` with a sampler of `rows` rows and `params`, or with
-/// `--backend interp`, with the params in the interpreter.
+/// Runs `f` with a sampler of `rows` rows and `params` for prompts of up to
+/// `longest` tokens, or with `--backend interp`, with the params in the
+/// interpreter.
 fn with_rows<R>(
     o: &Common,
     t: &frugl_train::Trainer,
     params: frugl_train::Params,
     weights: frugl_train::Weights,
     rows: usize,
+    longest: usize,
     f: impl FnOnce(Rows) -> Result<R, String>,
 ) -> Result<R, String> {
     if t.in_turn() && rows > 1 {
@@ -208,9 +218,10 @@ fn with_rows<R>(
     }
     if o.backend != Some(Backend::Interp) {
         let opts = o.c_options();
-        let sampler = t.build_row_sampler(&opts, o.device(), weights, rows, usize::MAX, || {
+        let sampler = t.build_row_sampler(&opts, o.device(), weights, rows, longest, || {
             o.compiling(&opts)
         })?;
+        from_disk::say(t, &sampler, &params, rows);
         o.say_no_blas(sampler.device, &sampler.gemm);
         f(Rows::Compiled(&sampler, params))
     } else {
@@ -229,10 +240,18 @@ pub fn with_row_logits<R>(
     rows: usize,
     f: impl FnOnce(&mut frugl_train::RowLogits) -> Result<R, String>,
 ) -> Result<R, String> {
-    with_rows(o, t, params, weights, rows, |model| match model {
-        Rows::Compiled(sampler, params) => t.with_row_sampler(sampler, params, o.seed, f),
-        Rows::Interp(env) => t.with_rows_env(env, rows, f),
-    })
+    with_rows(
+        o,
+        t,
+        params,
+        weights,
+        rows,
+        usize::MAX,
+        |model| match model {
+            Rows::Compiled(sampler, params) => t.with_row_sampler(sampler, params, o.seed, f),
+            Rows::Interp(env) => t.with_rows_env(env, rows, f),
+        },
+    )
 }
 
 /// Draws a reply to every prompt of `all`, `rows` at once. Gives `each` the
@@ -247,7 +266,8 @@ pub fn reply_rows(
     all: &[frugl_train::TokenSampling],
     each: impl FnMut(Vec<frugl_train::Sampled>) -> Result<(), String>,
 ) -> Result<Duration, String> {
-    with_rows(o, t, params, weights, rows, |model| {
+    let longest = all.iter().map(|s| s.prompt.len()).max().unwrap_or(1);
+    with_rows(o, t, params, weights, rows, longest, |model| {
         let start = Instant::now();
         match model {
             Rows::Compiled(sampler, params) => {

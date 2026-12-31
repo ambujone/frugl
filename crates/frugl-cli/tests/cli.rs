@@ -9658,10 +9658,10 @@ fn serve_keeps_experts_that_do_not_fit_in_host_memory() {
     // Without a tensor every param starts from its init.
     std::fs::write(model.join("model.safetensors"), b"\x02\0\0\0\0\0\0\0{}").unwrap();
     // What it says before it serves.
-    let serve = |option: &str, size: &str| {
+    let serve_on = |backend: &str, option: &str, size: &str| {
         let mut child = Command::new(env!("CARGO_BIN_EXE_frugl"))
             .args(["serve", model.to_str().unwrap(), "--port", "0"])
-            .args(["--backend", "cuda", "--weights", "q4", option, size])
+            .args(["--backend", backend, "--weights", "q4", option, size])
             .args(["--rows", "2"])
             .envs(vars.clone())
             .env("XDG_CACHE_HOME", dir.join("cache"))
@@ -9676,6 +9676,7 @@ fn serve_keeps_experts_that_do_not_fit_in_host_memory() {
         child.wait().unwrap();
         lines.join("\n")
     };
+    let serve = |option: &str, size: &str| serve_on("cuda", option, size);
     let whole = serve("--memory", "1GiB");
     assert!(whole.contains("fits in 1.00 GiB"), "{whole}");
     assert!(!whole.contains("experts"), "{whole}");
@@ -9701,6 +9702,17 @@ fn serve_keeps_experts_that_do_not_fit_in_host_memory() {
         "{none}"
     );
     assert_eq!(held(&none), 16, "{none}");
+    // Without a GPU they stay on the disk, in a file that has them in q4.
+    let on_disk = serve_on("c", "--budget", "8MiB");
+    assert!((17..64).contains(&held(&on_disk)), "{on_disk}");
+    assert!(
+        on_disk.contains("while all stay on the disk with 6.75 MiB"),
+        "{on_disk}"
+    );
+    assert!(
+        on_disk.contains("no file has `gate_w` in q4. Get the model with"),
+        "{on_disk}"
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
