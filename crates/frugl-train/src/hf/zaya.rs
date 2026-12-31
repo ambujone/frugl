@@ -370,7 +370,7 @@ fn forward(m: Zaya, idx: i32[B, T]) -> f32[B, T, V] {
 }
 
 /// The params, each with its type, how it starts and its tensor.
-fn params(layers: u64) -> Vec<Param> {
+fn params(layers: u64) -> Vec<Param<'static>> {
     // The first layer has no state to keep.
     let kept = format!("1..{layers}");
     on_layers(

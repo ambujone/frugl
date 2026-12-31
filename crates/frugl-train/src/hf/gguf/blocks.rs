@@ -1,8 +1,9 @@
 //! The values in the blocks of ggml that frugl reads and does not write: those
 //! of the files that llama.cpp makes with names such as Q4_K_M.
 //!
-//! The layouts are those of `ggml-quants.c` in llama.cpp, which has the MIT
-//! license. The code is frugl's own.
+//! The layouts are those of `ggml-quants.c` in llama.cpp and for PQ2_0 and PTQ1_0 in
+//! <https://github.com/PrismML-Eng/llama.cpp>, which both have the MIT license. The code is
+//! frugl's own.
 
 use super::{Stored, iq};
 use crate::safetensors::f16_to_f32;
@@ -25,7 +26,8 @@ pub(super) fn values(kind: Stored, b: &[u8]) -> Vec<f32> {
     let one = match kind {
         Stored::Q4_1 | Stored::Q5_1 => with_lowest,
         Stored::Q1_0 => q1_0,
-        Stored::Q2_0 => q2_0,
+        Stored::Q2_0 | Stored::Pq2_0 => q2_0,
+        Stored::Ptq1_0 => ptq1_0,
         Stored::Q2K => q2_k,
         Stored::Q3K => q3_k,
         Stored::Q4K | Stored::Q5K => q4_k,
@@ -98,11 +100,30 @@ fn q1_0(b: &[u8], out: &mut Vec<f32>) {
     out.extend((0..128).map(|i| if bit(i) == 1 { scale } else { -scale }));
 }
 
-/// Q2_0: a scale and the codes from -1 to 2.
+/// Q2_0 and PQ2_0: a scale and the codes from -1 to 2.
 fn q2_0(b: &[u8], out: &mut Vec<f32>) {
     let scale = half(b, 0);
     let code = |i: usize| b[2 + i / 4] >> (i % 4 * 2) & 3;
-    out.extend((0..64).map(|i| scale * (f32::from(code(i)) - 1.0)));
+    out.extend((0..4 * (b.len() - 2)).map(|i| scale * (f32::from(code(i)) - 1.0)));
+}
+
+/// PTQ1_0: the codes from -1 to 1 and a scale. A byte holds 5 digits to the base 3,
+/// or 4 in the last two bytes, as a fraction of 256. The bytes are in runs of 16, 8 and
+/// 2, each with the first digit of all its bytes before the second of all.
+fn ptq1_0(b: &[u8], out: &mut Vec<f32>) {
+    let scale = half(b, 26);
+    for (run, digits) in [(0..16, 5), (16..24, 5), (24..26, 4)] {
+        let mut rest = [0u8; 16];
+        let rest = &mut rest[..run.len()];
+        rest.copy_from_slice(&b[run]);
+        for _ in 0..digits {
+            for r in rest.iter_mut() {
+                let three = u16::from(*r) * 3;
+                out.push(scale * (f32::from(three >> 8) - 1.0));
+                *r = three as u8;
+            }
+        }
+    }
 }
 
 /// Q4_K and Q5_K: the scale of the scales, that of the offsets, for each 32 values

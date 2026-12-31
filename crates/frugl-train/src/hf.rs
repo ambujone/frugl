@@ -393,12 +393,12 @@ fn expert_linear(lora: Option<&Lora>, t: &str, x: &str) -> String {
 }
 
 /// A param: its name, its type, its initializer and the tensor it reads.
-type Param = (&'static str, &'static str, &'static str, String);
+type Param<'a> = (&'a str, &'a str, &'a str, String);
 
 /// The params in the lines of `text`, each `name | type | initializer | tensor`,
 /// where `std` is `normal(0.02)`. A tensor with `{}` in its name is one for each
 /// layer.
-fn table(text: &'static str) -> Vec<Param> {
+fn table(text: &str) -> Vec<Param<'_>> {
     let rows = text.lines().filter(|l| !l.is_empty());
     rows.map(|row| {
         let cells: Vec<&str> = row.split('|').map(str::trim).collect();
@@ -413,7 +413,7 @@ fn table(text: &'static str) -> Vec<Param> {
 
 /// `params` where a tensor with `{word}` in its name is one for each layer of
 /// the list that `lists` has for the word.
-fn on_layers(mut params: Vec<Param>, lists: &[(&str, &str)]) -> Vec<Param> {
+fn on_layers<'a>(mut params: Vec<Param<'a>>, lists: &[(&str, &str)]) -> Vec<Param<'a>> {
     for (_, _, _, tensor) in &mut params {
         for (word, list) in lists {
             *tensor = tensor.replace(&format!("{{{word}}}"), &format!("{{{list}}}"));
@@ -1851,7 +1851,7 @@ impl Moe {
 
 /// The params of the shared expert of a mixture: an MLP of SH channels, and
 /// the gate that scales its output.
-fn shared_params() -> Vec<Param> {
+fn shared_params() -> Vec<Param<'static>> {
     table(
         "
 shared_gate_w | f32[L, SH, C] | std | model.layers.{}.mlp.shared_expert.gate_proj.weight

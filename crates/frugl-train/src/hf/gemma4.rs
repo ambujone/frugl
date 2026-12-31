@@ -537,7 +537,7 @@ fn write(c: &Config, o: &NewOptions) -> String {
 }
 
 /// The params of the model.
-fn model(c: &Config) -> Vec<Param> {
+fn model(c: &Config) -> Vec<Param<'static>> {
     let mut params = table("wte | f32[V, C] | std | model.embed_tokens.weight");
     if c.side > 0 {
         params.extend(table(

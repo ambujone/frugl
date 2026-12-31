@@ -97,15 +97,16 @@ pub(super) fn read(h: &Head) -> Result<Family, String> {
 /// What changes nothing in the model, whatever a file says.
 const SAYS_NOTHING: [&str; 1] = ["vocab_size"];
 
-/// Fails if the file has metadata of its architecture or divisors of RoPE that no
-/// reader asked for, since llama.cpp could compute something else for them than the
+/// Fails if the file has metadata of its architecture, of the basis of its matrices or
+/// divisors of RoPE that no reader asked for, since llama.cpp could compute something else for them than the
 /// program.
 fn all_read(h: &Head) -> Result<(), String> {
     let start = format!("{}.", h.arch());
     let asked = h.asked.borrow();
     let mut left: Vec<String> = (h.meta.keys())
-        .filter(|k| k.starts_with(&start) && !asked.contains(*k))
-        .filter(|k| !SAYS_NOTHING.contains(&&k[start.len()..]))
+        .filter(|k| k.starts_with(&start) || k.starts_with(ternary::KEYS))
+        .filter(|k| !asked.contains(*k))
+        .filter(|k| !(k.strip_prefix(&start)).is_some_and(|k| SAYS_NOTHING.contains(&k)))
         .chain((h.floats.keys()).filter(|k| *k == ROPE_FREQS && !asked.contains(*k)))
         .map(|k| format!("`{k}`"))
         .collect();

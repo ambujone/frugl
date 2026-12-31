@@ -6,6 +6,9 @@ pub(super) fn read(h: &Head) -> Result<Family, String> {
     let f = Fields::new(h);
     let mut c = config(&f, "Qwen3_5ForCausalLM", "qwen3_5_text")?;
     c.push(("intermediate_size", f.n("feed_forward_length")?.to_string()));
+    if let Some(basis) = ternary::Basis::read(h)? {
+        c.push(("hadamard_block_size", basis.block.to_string()));
+    }
     of_config(object(&c))
 }
 

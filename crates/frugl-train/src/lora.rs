@@ -19,7 +19,8 @@
 //! `b` may each hold a matrix for each expert, read as `m.gate_w[l][idx]`
 //! with the same `idx`. Then the matrix of each expert is merged. The terms must have no other use and
 //! `w`, `a` and `b` no other read, or the merged model would compute
-//! something else. If the whole graph breaks these rules, only what the
+//! something else. A ternary `w` may read `x` in another basis, which gives an
+//! adapter and no merged weight. If the whole graph breaks these rules, only what the
 //! model's logits need counts: the reference model of a DPO loss reads `w`
 //! too.
 
@@ -54,6 +55,11 @@ pub(crate) struct Update {
     /// Whether an index picks the matrices of `w`, `a` and `b`, each of
     /// which then holds several.
     pub picked: bool,
+    /// Whether `w` reads its input in another basis: `x` times signs and an
+    /// orthogonal matrix, both params, as the ternary matrices of
+    /// [`crate::hf`]'s GGUF import do. The sum is then that of the matrix that
+    /// `w` stands for, and `w` itself cannot take up `b @ a`.
+    pub basis: bool,
 }
 
 /// The LoRA updates of `g`, a forward graph: those of all of it, or if that
@@ -341,8 +347,8 @@ fn update(g: &Graph, uses: &[usize], sum: NodeId, term: NodeId) -> Option<Update
     while let Some(n) = todo.pop() {
         let node = g.node(n);
         match linear(g, n) {
-            Some((x2, w, t)) if same(g, x2, x) && w.idx == a.idx && own(&w) => {
-                if base.replace((w, !t)).is_some() {
+            Some((x2, w, t)) if w.idx == a.idx && own(&w) && comes_from(g, x2, x).is_some() => {
+                if base.replace((w, !t, comes_from(g, x2, x)?)).is_some() {
                     return None;
                 }
             }
@@ -353,7 +359,7 @@ fn update(g: &Graph, uses: &[usize], sum: NodeId, term: NodeId) -> Option<Update
             return None;
         }
     }
-    let (w, turned) = base?;
+    let (w, turned, basis) = base?;
     Some(Update {
         w: w.part,
         a: a.part,
@@ -362,7 +368,29 @@ fn update(g: &Graph, uses: &[usize], sum: NodeId, term: NodeId) -> Option<Update
         turned,
         reads: vec![[w.read, a.read, b.read]],
         picked: a.idx.is_some(),
+        basis,
     })
+}
+
+/// Whether `y` is `x` in another basis, `((x * signs).reshape(..) @ h).reshape(..)`
+/// with the params `signs` and `h`. `None` if it is neither that nor `x`.
+fn comes_from(g: &Graph, y: NodeId, x: NodeId) -> Option<bool> {
+    if same(g, y, x) {
+        return Some(false);
+    }
+    let through = |mut n: NodeId| {
+        while let Op::Reshape | Op::Broadcast = g.node(n).op {
+            n = g.node(n).args[0];
+        }
+        n
+    };
+    let (y, h, _) = linear(g, through(y))?;
+    let y = g.node(through(y));
+    let signs = |n: NodeId| part(g, through(n)).is_some_and(|p| p.index.is_none());
+    let turned = h.part.index.is_none()
+        && y.op == Op::Binary(BinaryOp::Mul)
+        && ((y.args[0] == x && signs(y.args[1])) || (y.args[1] == x && signs(y.args[0])));
+    turned.then_some(true)
 }
 
 /// Whether `x` and `y` are one value: the same node, or broadcasts of the

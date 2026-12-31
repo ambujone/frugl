@@ -2364,7 +2364,7 @@ impl Trainer {
     ) -> Result<Vec<String>, String> {
         self.whole_in_params()?;
         let mine = self.own_params(params)?;
-        let updates = self.all_updates()?;
+        let updates = self.mergeable()?;
         let dtype = if bf16 { DType::BF16 } else { DType::F32 };
         self.write_named(path, &mine, &updates, dtype)?;
         Ok(self.merged_lines(&updates))
@@ -2392,7 +2392,7 @@ impl Trainer {
         self.whole_in_params()?;
         self.owns(params.held.iter().flat_map(Held::shapes).collect())?;
         let updates = match merge {
-            true => self.all_updates()?,
+            true => self.mergeable()?,
             false => Vec::new(),
         };
         // LoRA learned next to the weights as they were stored.
@@ -2591,6 +2591,19 @@ impl Trainer {
         let updates = crate::lora::updates(&self.fwd)?;
         crate::lora::all_merged(&self.fwd, &updates)?;
         Ok(updates)
+    }
+
+    /// The program's LoRA updates. Fails if the weights cannot take them up.
+    fn mergeable(&self) -> Result<Vec<Update>, String> {
+        let updates = self.all_updates()?;
+        match updates.iter().find(|u| u.basis) {
+            Some(u) => Err(format!(
+                "`{}` is ternary and reads its input in another basis, so it cannot take up its \
+                 LoRA. Leave out --merge-lora and write the LoRA for llama.cpp with --gguf",
+                self.fwd.params[u.w.param].name
+            )),
+            None => Ok(updates),
+        }
     }
 
     /// Fails for a model with n-gram embeddings, which are not among its

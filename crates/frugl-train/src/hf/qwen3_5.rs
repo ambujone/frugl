@@ -32,6 +32,11 @@
 //! token, which the host reads from a table (see [`crate::grams`]). The full
 //! attention is sparse in a long text. Up to [`Streams::dense`] tokens it
 //! reads every token and the program takes no longer context.
+//!
+//! The matrices of a ternary model have the values 0 and one size with either
+//! sign, and those of Ternary Bonsai read their input in another basis (see
+//! [`super::gguf`]). LoRA adds to the matrix that they stand for, so it reads
+//! the input as it is.
 
 use super::gemma3::{count, fixed, flag, full_layers, positive, zero};
 use super::usage;
@@ -43,8 +48,10 @@ use super::{HEAD_PARAM, Param, architecture, on_layers, table};
 use super::{
     grouped, lora_consts, lora_rate, moe_fns, readable_weights, refused, shared_params, train_block,
 };
+use crate::Weights;
 use crate::json::Json;
 use crate::quantized::{self, Reads};
+use std::collections::HashSet;
 
 const ARCH: &str = "Qwen3_5ForCausalLM";
 const MOE_ARCH: &str = "Qwen3_5MoeForCausalLM";
@@ -164,6 +171,9 @@ pub(super) struct Config {
     gate: &'static str,
     /// The streams of a Qwen 4.
     streams: Option<Streams>,
+    /// The rows of the Hadamard matrix that turns what the matrices read. They are
+    /// ternary then.
+    hadamard: Option<u64>,
     /// The token that stands for a token of a picture, if the program reads
     /// pictures.
     image: Option<u64>,
@@ -181,6 +191,21 @@ pub(super) fn program(config: &Json, o: &NewOptions) -> Result<String, String> {
              the mixture stay frozen. `--lora-targets q,k,v,o` adapts the attention \
              and the Gated DeltaNets",
             c.arch
+        ));
+    }
+    if let Some(block) = c.hadamard
+        && let Some((n, _)) = (c.widths().into_iter())
+            .find(|w| !block.is_power_of_two() || !w.0.is_multiple_of(block))
+    {
+        let why = format!("is {block}, not a power of two that divides {n} channels");
+        return Err(refused("hadamard_block_size", &why));
+    }
+    let weights = o.lora.as_ref().and_then(|l| l.weights);
+    if let Some(w) = weights.filter(|w| c.hadamard.is_some() && *w != Weights::Ternary) {
+        return Err(format!(
+            "the matrices of the model are ternary, which takes less than {} and rounds nothing. \
+             Leave --weights out",
+            w.dtype()
         ));
     }
     if let Some(x) = sparse(&c, o.context)
@@ -393,6 +418,10 @@ pub(super) fn read(j: &Json) -> Result<Config, String> {
         conv: count(j, "linear_conv_kernel_dim", 4)?,
         gate,
         streams,
+        hadamard: match j.get("hadamard_block_size") {
+            Some(_) => Some(count(j, "hadamard_block_size", 1024)?),
+            None => None,
+        },
         image: None,
     })
 }
@@ -459,7 +488,10 @@ impl Config {
             None => (2 * c, c),
         };
         let layers = layers * (norms + mlp) + full * attention + (layers - full) * delta;
-        v * c + layers + more + head
+        let turn = self.hadamard.map_or(0, |n| {
+            n * n + self.widths().iter().map(|w| w.0).sum::<u64>()
+        });
+        v * c + layers + more + head + turn
     }
 
     /// The linear layers that `lora` adapts, as [`adapted_block`] takes
@@ -489,6 +521,27 @@ impl Config {
         (mine.clone().map(|a| a.1).collect(), mine.map(|a| a.2).sum())
     }
 
+    /// The widths of what the matrices read, each with the consts that give it.
+    fn widths(&self) -> Vec<(u64, &'static str)> {
+        let mut widths = vec![
+            (self.hidden, "C"),
+            (self.heads * self.head, "QC"),
+            (self.value[0] * self.value[1], "NV * HV"),
+            (self.mlp, "H"),
+        ];
+        let mut seen = HashSet::new();
+        widths.retain(|w| seen.insert(w.0));
+        widths
+    }
+
+    /// `x` of `width` channels as the matrices read it.
+    fn turned(&self, x: &str, width: u64) -> String {
+        match self.hadamard {
+            Some(_) => format!("turn({x}, m.signs_{width}, m.hadamard)"),
+            None => x.to_string(),
+        }
+    }
+
     /// The layers with full attention, or the others, as a list of indices
     /// for a tensor's name.
     fn layers(&self, full: bool) -> String {
@@ -498,7 +551,7 @@ impl Config {
 
 /// The params of a Qwen 4 in place of the norms of a Qwen 3.5: those of its
 /// streams and of its n-grams.
-fn stream_params(s: &Streams) -> Vec<Param> {
+fn stream_params(s: &Streams) -> Vec<Param<'static>> {
     let params = table(
         "
 attn_norm | f32[L, S * C] | zeros | model.layers.{}.attn_hyper_connection.hc_norm.weight
@@ -616,6 +669,20 @@ fn conv(x: f32[B, T, D], w: f32[D, 1, W]) -> f32[B, T, D] {{
     )
 }
 
+/// The functions that take a vector to the basis of the matrices and back.
+const TURN_FNS: &str = "
+// What the ternary matrices read in place of x: each channel times its sign
+// and then each HB channels times the Hadamard matrix h.
+fn turn[N, D](x: f32[N, T, D], signs: f32[D], h: f32[HB, HB]) -> f32[N, T, D] {
+  return ((x * signs).reshape(N, T, D / HB, HB) @ h).reshape(N, T, D);
+}
+
+// The way back, for the rows of the embedding. The matrix is its own inverse.
+fn turn_back[N, D](x: f32[N, T, D], signs: f32[D], h: f32[HB, HB]) -> f32[N, T, D] {
+  return (x.reshape(N, T, D / HB, HB) @ h).reshape(N, T, D) * signs;
+}
+";
+
 fn write(c: &Config, o: &NewOptions) -> String {
     let model = if c.streams.is_some() {
         "Qwen4"
@@ -640,7 +707,7 @@ fn write(c: &Config, o: &NewOptions) -> String {
          {lm_head}. {} layers have a Gated DeltaNet with {n} value heads over {k} \
          key heads of {hk} channels. {full} layers have full attention with {} \
          query heads over {} key/value heads of {} channels, query and key norms, \
-         an output gate and RoPE with base {} on {} channels of each head.{} {} \
+         an output gate and RoPE with base {} on {} channels of each head.{}{} {} \
          params.{}",
         c.arch,
         c.hidden,
@@ -668,6 +735,11 @@ fn write(c: &Config, o: &NewOptions) -> String {
                     s.index.dense()
                 ),
             }
+        )),
+        c.hadamard.map_or(String::new(), |n| format!(
+            " Its matrices are ternary: 0 and one size with either sign in each 128 \
+                 values of a row. They read their input in another basis, a sign for each \
+                 channel times a Hadamard matrix of {n} rows."
         )),
         grouped(c.params(index)),
         lora.map_or(String::new(), |l| match c.streams {
@@ -720,6 +792,9 @@ fn write(c: &Config, o: &NewOptions) -> String {
         o.batch,
         o.context
     );
+    if let Some(n) = c.hadamard {
+        s += &format!("const HB = {n};   // channels that a Hadamard matrix turns together\n");
+    }
     if let Some(m) = c.moe {
         s += &m.consts();
     }
@@ -811,16 +886,50 @@ index_k_norm | f32[LA, IC] | zeros | model.layers.{attention}.self_attn.indexer.
     if !c.tied {
         params.extend(table(HEAD_PARAM));
     }
+    let signs: Vec<[String; 3]> = match c.hadamard {
+        Some(_) => (c.widths().iter())
+            .map(|(n, of)| {
+                [
+                    format!("signs_{n}"),
+                    format!("f32[{of}]"),
+                    format!("\"hadamard.signs_{n}\""),
+                ]
+            })
+            .collect(),
+        None => Vec::new(),
+    };
+    if c.hadamard.is_some() {
+        params.extend(table(
+            "hadamard | f32[HB, HB] | normal(1.0 / sqrt(HB)) | hadamard.matrix",
+        ));
+        for [name, ty, tensor] in &signs {
+            params.push((name, ty, "ones", tensor.clone()));
+        }
+    }
     let lists = [
         ("linear", &c.layers(false)[..]),
         ("attention", &c.layers(true)),
     ];
     let params = on_layers(params, &lists);
     s += &adapted_block(model, &params, &adapters);
+    let values = n * hv;
     // Linear layer `t`, number `i`, on `x`.
-    let linear = |t: &str, x: &str, i: &str| adapted_linear(&adapters, t, x, i);
+    let linear = |t: &str, x: &str, i: &str| {
+        let width = match t {
+            "out" => values,
+            "o" => c.heads * c.head,
+            "down" => c.mlp,
+            _ => c.hidden,
+        };
+        // The update reads `x` as it is.
+        let read = adapted_linear(&adapters, t, x, i);
+        c.turned(x, width) + &read[x.len()..]
+    };
     if lora.is_some() {
         s += LORA_FN;
+    }
+    if c.hadamard.is_some() {
+        s += TURN_FNS;
     }
     if let Some(moe) = c.moe {
         s += &moe_fns(model, moe, None);
@@ -858,6 +967,11 @@ index_k_norm | f32[LA, IC] | zeros | model.layers.{attention}.self_attn.indexer.
         None => (String::new(), "", "", scores.to_string()),
     };
 
+    let wte = match c.hadamard {
+        Some(_) => format!("turn_back(m.wte[idx], m.signs_{}, m.hadamard)", c.hidden),
+        None => "m.wte[idx]".to_string(),
+    };
+    let with_image = format!("where(idx.reshape(B, T, 1) == IMAGE, image, {wte})");
     // Text has one position for each token. With pictures each token has a
     // time, a height and a width, which turn every third pair each.
     let (by, turn, wte, forward) = match c.image {
@@ -873,14 +987,14 @@ fn forward(m: Qwen4, idx: i32[B, T], grams: f32[B, T, P]) -> f32[B, T, V] {
         None => (
             "pos",
             "f32[T, R]",
-            "m.wte[idx]",
+            &wte[..],
             "fn forward(m: Qwen3_5, idx: i32[B, T]) -> f32[B, T, V] {
   let angle = arange(T).reshape(T, 1) * exp(arange(R) * (-log(THETA) / R));   // [T, R]",
         ),
         Some(_) => (
             "at[i % 3]",
             "f32[B, 1, 1, T, R]",
-            "where(idx.reshape(B, T, 1) == IMAGE, image, m.wte[idx])",
+            &with_image[..],
             "// `image` holds the vector of each token of a picture and `at` the time, the
 // height and the width of every token.
 fn forward(m: Qwen3_5, idx: i32[B, T], image: f32[B, T, C], at: f32[B, T, 3]) -> f32[B, T, V] {
@@ -1041,6 +1155,7 @@ fn full_layer(m: {model}, x: {state}, l: int, i: int, ct: {turn}, st: {turn}{mor
         Some(_) => "mix(stream_norm(x, m.norm_w), m.mix_down_w, m.mix_up_w)",
         None => "rmsnorm(x, m.norm_w)",
     };
+    let last = c.turned(last, c.hidden);
     s += &format!("  return {last} @ {head}\n}}\n");
     let frozen = lora.map(|l| {
         let names = "wte, *_norm, *_w, conv, decay_b, decay_log";
@@ -1050,7 +1165,15 @@ fn full_layer(m: {model}, x: {state}, l: int, i: int, ct: {turn}, st: {turn}{mor
         } else {
             ""
         };
-        (format!("{names}{grams}{head}"), l.weights)
+        let turn = if c.hadamard.is_some() {
+            ", hadamard, signs_*"
+        } else {
+            ""
+        };
+        (
+            format!("{names}{grams}{head}{turn}"),
+            l.weights.filter(|_| c.hadamard.is_none()),
+        )
     });
     let more = match (c.image, &c.streams) {
         (Some(_), _) => [", image = C", ", batch.image, batch.at"],
@@ -1059,6 +1182,21 @@ fn full_layer(m: {model}, x: {state}, l: int, i: int, ct: {turn}, st: {turn}{mor
     };
     let adapts = frozen.is_some();
     let train = train_block(model, w.weights, frozen, o.tune, more);
+    let train = match c.hadamard.is_some() {
+        true => {
+            // LoRA freezes the basis with all else.
+            let basis = match adapts {
+                true => "",
+                false => "  freeze    hadamard, signs_*;   // the basis, not weights\n",
+            };
+            let store = format!(
+                "{basis}  store     ternary for frozen except beta_w, decay_w, hadamard;   // 2.125 \
+                 bits a weight, as it is\n"
+            );
+            train.replacen("  steps ", &(store + "  steps "), 1)
+        }
+        false => train,
+    };
     s += &match c.image {
         // At 1e-3 the first step on a receipt doubles the loss of the next one
         // with the 0.8B, in PyTorch too.
@@ -1195,6 +1333,23 @@ mod tests {
         assert_eq!(n, 752_393_024);
         let longest = hf_longest(config(QWEN3_5_0_8B).as_bytes());
         assert_eq!(longest, Ok(Some(262_144)));
+    }
+
+    /// The Hadamard matrix has a power of two rows, and blocks of it fill each input.
+    #[test]
+    fn a_basis_that_does_not_divide_the_channels_is_refused() {
+        for (block, fits) in [(1024, true), (7, false), (8192, false)] {
+            let config = config(QWEN3_5_9B).replace(
+                "\"text_config\": {",
+                &format!("\"text_config\": {{\"hadamard_block_size\": {block},"),
+            );
+            let r = hf_program(config.as_bytes(), &opts());
+            let want = format!("`hadamard_block_size` is {block}, not a power of two that divides");
+            assert!(
+                r.is_ok() == fits && r.err().is_none_or(|e| e.contains(&want)),
+                "{block}"
+            );
+        }
     }
 
     /// A LoRA of a large model starts at a lower rate.
