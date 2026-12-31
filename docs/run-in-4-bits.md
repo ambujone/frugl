@@ -8,10 +8,13 @@
 frugl chat HuggingFaceTB/SmolLM2-135M-Instruct --weights q4
 ```
 
-`chat`, `serve` and `sample` take the option. So does `frugl plan --sample`, which shows the memory before you download
+You then chat with SmolLM2-135M-Instruct in 4 bits. `chat`, `serve` and `sample` take the option. So does `frugl plan --sample`, which shows the memory before you download
 anything.
 
-## Pick the format
+<a id="pick-the-format"></a>
+## Should you pick 8 bits or 4 bits?
+
+**q8 keeps the quality and q4 costs some.** With frugl Llama 3.2 1B takes 2.39 GiB in q8 and 1.82 GiB in q4:
 
 | `--weights` | Bits for each weight | Memory of Llama 3.2 1B, 2048 tokens | Loss of Llama 3.2 1B | Loss of SmolLM2-135M |
 |---|---|---|---|---|
@@ -20,12 +23,12 @@ anything.
 | `q8` | 8.5 | 2.39 GiB | 3.320 | 3.354 |
 | `q4` | 4.5 | 1.82 GiB | 3.494 | 3.720 |
 
-Lower is better in a loss. It is the mean over 40 held-out batches of 256 tokens of tiny Shakespeare. **q8 keeps the
-quality and q4 costs some.** A small model loses more to q4.
+Lower is better in a loss. It is the mean over 40 held-out batches of 256 tokens of tiny Shakespeare. A small model loses more to q4.
 
-## How fast each one is
+<a id="how-fast-each-one-is"></a>
+## Is an LLM in 4 bits faster?
 
-On a fanless M4 MacBook Air with 16 GB q8 and q4 make Metal faster. These are tokens per second with SmolLM2-135M:
+On a fanless M4 MacBook Air with 16 GB q8 and q4 make frugl faster on Metal. These are tokens per second with SmolLM2-135M:
 
 | Metal | bf16 | q8 | q4 |
 |---|---|---|---|

@@ -1,9 +1,10 @@
-# How to train an LLM in less memory
+# How frugl plans the memory to train an LLM
 
 <a id="how-the-planner-works"></a>
 **GPT-2 at batch 16x256 goes from 6.28 GiB down to 1.21 GiB.** The planner packs the buffers, cuts large ones into pieces,
-computes some values twice and stores others in fewer bits. You need nothing here to use it: a budget is enough. See what it
-does to a program:
+computes some values twice and stores others in fewer bits. You need nothing here to use it: a budget is enough. For fewer bits
+you also add an `allow` line. See what it does to a program in the folder that
+[holds `examples`](install.md#get-the-examples):
 
 ```
 frugl plan examples/gpt2-124m/gpt2.frugl --budget 1.75GiB
@@ -52,9 +53,10 @@ replies of GRPO. If one of them takes more than the step, `plan` prints what the
 draws fewer replies at once, which takes longer, and leaves out the text at the end unless `--sample` asks for it. `frugl sample`
 writes text with the saved model.
 
-## Recomputation
+<a id="recomputation"></a>
+## Recomputation, also called activation checkpointing
 
-Which values the backward pass recomputes is a minimum cut between the forward and the backward pass. That is the cheapest set of
+frugl saves memory when it computes values of the forward pass again in the backward pass. Which values it recomputes is a minimum cut between the forward and the backward pass. That is the cheapest set of
 values to keep, by bytes, from which the backward pass can recompute everything else with the ops it may repeat. The search tries
 plans in order of extra work. Tests check that the recomputed step gives bit-identical losses and params on the tiny and
 Shakespeare models, in the interpreter and in C with either GEMM.

@@ -18,7 +18,8 @@ Write the id of any model that [frugl runs](use-a-model-from-hugging-face.md#lim
 it does not fit, frugl prints what you can change.
 
 <a id="pick-the-budget-for-your-card"></a>
-## Pick the job and the budget
+<a id="pick-the-job-and-the-budget"></a>
+## Pick the job and the budget for 8, 12, 16 or 24 GB of VRAM
 
 | You want to | `--task` |
 |---|---|
@@ -80,7 +81,8 @@ frugl plan qwen3-8b.frugl --weights bf16 --backend cuda --budget 14GiB
 
 To train it give `frugl train` the same `--weights bf16 --backend cuda --budget 14GiB`.
 
-## More
+<a id="more"></a>
+## What you can train on 8 to 64 GB
 
 [The newest models with their memory](newest-models.md), [what you can train on 8 to 64
 GB](https://ambujone.github.io/frugl/what-can-you-train.html) and [two GPUs](train-on-two-gpus.md).

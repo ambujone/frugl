@@ -2,16 +2,18 @@
 
 <a id="more-than-your-card-holds"></a>
 **Run a model of 18.37 GiB on 13.00 GiB of a graphics card.** What the card does not need yet waits in the memory of your
-computer. frugl does it by itself when no other plan fits your budget. The model is Qwen4-35B-A3B, created on 3 December 2026:
+computer (RAM). frugl does it by itself when no other plan fits your budget. The model is Qwen4-35B-A3B, created on 3 December 2026:
 
 ```
 frugl serve Qwen/Qwen4-35B-A3B --backend cuda --weights q4 --budget 13GiB
 ```
 
+This serves the model with as many of its experts on the GPU as the budget has room for. The other experts wait in RAM.
 You need no graphics card to print a plan with `frugl plan`. Waiting changes no result.
 [Plan the memory before you train](memory-planning.md) explains budgets.
 
-## Teach a 30B model on one free GPU
+<a id="teach-a-30b-model-on-one-free-gpu"></a>
+## Fine-tune a 30B model on one free GPU
 
 **Teach NVIDIA's Nemotron-Labs-Cascade-3-30B-A3B to call tools in 29 minutes of training on one 16 GB GPU.** The model is
 63 GB and in 4 bits it is still 18 GB. The part that does not fit waits in the computer's memory. You get an
@@ -40,9 +42,11 @@ Measured on a Tesla T4 on 30 December 2026. A second run with these two lines ga
 To teach it your own task change `ROWS` and `data` in [the script](../examples/nemotron/one_t4.py).
 [Nemotron 3 and Cascade 3](run-gemma-llama-and-more.md#nemotron-3-and-cascade-3) has the commands for your own computer.
 
-## Frozen weights in host memory
+<a id="frozen-weights-in-host-memory"></a>
+## Offload the weights to RAM while you train a LoRA
 
-A rank-16 LoRA of Qwen3-8B at batch 4x512 plans 5.96 GiB with q4 weights and `--budget 6GiB`:
+frugl plans a rank-16 LoRA of Qwen3-8B at batch 4x512 in 5.96 GiB with q4 weights and `--budget 6GiB`, while 333.84 MiB of
+the weights wait in RAM. On a CUDA GPU that is 6.46 GiB in all:
 
 ```
 frugl new Qwen/Qwen3-8B --lora 16 --weights q4 --batch 4 --context 512 -o lora.frugl
@@ -69,7 +73,8 @@ LoRA plans 5.47 GiB in all with `--budget 5GiB`.
 Tests check that the step gives the bits of the same step with all weights on the GPU, for the losses, the trained params and
 the optimizer state.
 
-## Frozen weights on the disk
+<a id="frozen-weights-on-the-disk"></a>
+## Offload the weights to disk when RAM is short
 
 `frugl plan` fits a rank-16 LoRA of a dense 32B model in 6.48 GiB of the GPU, with 6.22 GiB of the computer's memory for the
 weights that wait. The rest of them stays on the disk:
@@ -97,7 +102,8 @@ frozen weights in host memory: 15.12 GiB of q_w, up_w, gate_w, down_w
 
 Tests check that a step that reads from the disk gives the same bits.
 
-## A model of 122 billion parameters
+<a id="a-model-of-122-billion-parameters"></a>
+## Plan a fine-tune of a 122B model on one GPU
 
 `frugl plan` fits a rank-16 LoRA of Qwen3.5-122B-A10B with 64 rows of 256 tokens in 12.93 GiB of the GPU and 7.71 GiB of the
 computer's memory. Its files have 250 GB and by the same plan `frugl train` needs 72 GB of your disk for them:
@@ -136,11 +142,12 @@ memory of the computer.
 Tests with small models check that the step gives the bits of a step with all weights in memory, also after a stop and a
 restart.
 
-## Experts in host memory
+<a id="experts-in-host-memory"></a>
+## Offload the experts of an MoE model to RAM
 
-A model with a mixture of experts reads few of its weights for a token. Qwen4-35B-A3B reads 8 of the 256 experts of each
-layer. When not all of them fit on an NVIDIA GPU, `frugl serve` keeps the experts in the computer's memory and as many on the
-GPU as the budget has room for.
+When not all experts of a model fit on an NVIDIA GPU, `frugl serve` keeps the experts in the computer's memory and as many on
+the GPU as the budget has room for. A model with a mixture of experts (MoE) reads few of its weights for a token.
+Qwen4-35B-A3B reads 8 of the 256 experts of each layer.
 
 - **Before a layer runs** the host looks at which experts it picks. It copies those that the GPU does not hold over the ones
   that were used longest ago.
@@ -155,7 +162,8 @@ used last, which are 62% of all ([count](../bench/expert-cache/MARKS.md)).
 Tests check that a small model of this kind with a LoRA gives the same bits with 8 of its 32 experts on the GPU as with all of
 them.
 
-## Optimizer states in host memory
+<a id="optimizer-states-in-host-memory"></a>
+## Offload the optimizer states to RAM
 
 frugl plans a step that trains all 4.1 billion weights of NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16 (2026-12-20) with AdamW and its
 sums in 8 bits in 14.49 GiB. On a Tesla T4 it took 14.1 GiB and a step 12.9 seconds, 2.09 times a LoRA step. [Download it and
@@ -188,9 +196,10 @@ for a param below 0.03.
 Tests check that the losses, the params and the states have the bits of the same step with all of them on the GPU, also after a
 stop and a restart.
 
-## Texts of 80 pages
+<a id="texts-of-80-pages"></a>
+## Fine-tune on long texts of 80 pages
 
-Plan a LoRA step of Qwen3.5-4B on 32,768 tokens [within 13 GiB](memory-planning.md#texts-of-80-pages) of a 16 GB GPU, where it
+frugl plans a LoRA step of Qwen3.5-4B on 32,768 tokens [within 13 GiB](memory-planning.md#texts-of-80-pages) of a 16 GB GPU, where it
 needed more than 70 GiB. This needs frugl 0.5.17 or newer. frugl does three things for it when no other plan fits:
 
 - **Attention in pieces.** `rows.rs` computes attention for 64 or more rows of queries at a time, forward and backward. It
