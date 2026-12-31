@@ -1,13 +1,14 @@
 //! Attention over a few rows of queries at a time.
 
 use crate::report::fmt_bytes;
-use frugl_ir::{BinaryOp, DType, Graph, Node, NodeId, Op, Phase, TensorType};
+use crate::runs::{Build, Run, readers};
+use frugl_ir::{BinaryOp, DType, Graph, NodeId, Op, TensorType};
 use std::collections::BTreeMap;
 use std::fmt;
 
 /// The most scores of one head that a piece computes at once. At 32,768 tokens
 /// a piece has 1,024 rows, enough for a GEMM to run at full speed.
-const SCORES: usize = 1 << 25;
+pub(crate) const SCORES: usize = 1 << 25;
 
 /// The rows of a piece are a multiple of this.
 const ROWS: usize = 64;
@@ -64,21 +65,19 @@ impl fmt::Display for Rows {
 /// Gives `None` if there is no large attention or something else reads the
 /// scores of each.
 pub fn rows(g: &Graph) -> Option<(Graph, Rows)> {
-    rows_of(g, |_, keys| {
-        (SCORES / keys).next_multiple_of(ROWS).max(ROWS)
-    })
+    rows_of(g, |_, keys| rows_with(SCORES, keys))
+}
+
+/// The rows of a piece with `scores` scores of one head, each row with one for
+/// each of `keys`.
+pub(crate) fn rows_with(scores: usize, keys: usize) -> usize {
+    (scores / keys).next_multiple_of(ROWS).max(ROWS)
 }
 
 /// As [`rows`], with the rows of a piece that `step` gives for all rows and
 /// keys.
 pub fn rows_of(g: &Graph, step: impl Fn(usize, usize) -> usize) -> Option<(Graph, Rows)> {
-    let mut readers: Vec<Vec<usize>> = vec![Vec::new(); g.nodes.len()];
-    for (i, n) in g.nodes.iter().enumerate() {
-        n.args.iter().for_each(|a| readers[a.index()].push(i));
-    }
-    let kept = (g.outputs.iter().map(|o| o.node)).chain(g.updates.iter().map(|u| u.value));
-    // No node has this number, so nothing that reads an output is cut.
-    kept.for_each(|n| readers[n.index()].push(usize::MAX));
+    let readers = readers(g);
     let mut cuts: Vec<Cut> = Vec::new();
     for (i, n) in g.nodes.iter().enumerate() {
         let taken = cuts.iter().any(|c| c.part.contains_key(&i));
@@ -101,7 +100,17 @@ pub fn rows_of(g: &Graph, step: impl Fn(usize, usize) -> usize) -> Option<(Graph
         scores,
         piece: scores / largest.rows as u64 * largest.step as u64,
     };
-    Some((Build::all(g, cuts)?, info))
+    let mut parts: Vec<Vec<BTreeMap<usize, NodeId>>> = (cuts.iter())
+        .map(|c| vec![BTreeMap::new(); c.rows.div_ceil(c.step)])
+        .collect();
+    let runs = cuts.iter().enumerate().flat_map(|(k, c)| {
+        let nodes: Vec<usize> = c.part.keys().copied().collect();
+        Run::both_ways(g, k, &nodes)
+    });
+    let out = Build::all(g, runs.collect(), |b, run| {
+        b.attention(&cuts[run.cut], &run.nodes, &mut parts[run.cut])
+    });
+    Some((out?, info))
 }
 
 /// What the cut does with a node.
@@ -284,14 +293,6 @@ impl<'g> Cut<'g> {
     }
 }
 
-/// The new graph while it is made.
-struct Build<'g> {
-    g: &'g Graph,
-    out: Graph,
-    /// The new node of each node that is there whole.
-    map: Vec<Option<NodeId>>,
-}
-
 /// The rows `from..to` and the keys `first..end` of a piece.
 #[derive(Copy, Clone)]
 struct Piece {
@@ -301,114 +302,11 @@ struct Piece {
     end: usize,
 }
 
-impl<'g> Build<'g> {
-    /// `g` with the pieces of `cuts`. Those of the forward pass come as soon as
-    /// all that they read is there, and so do those of the backward pass. Each
-    /// node keeps its phase and its layer, so the planner recomputes a piece as
-    /// it does any other value.
-    fn all(g: &'g Graph, cuts: Vec<Cut<'g>>) -> Option<Graph> {
-        let mut build = Build {
-            g,
-            out: g.declarations(),
-            map: vec![None; g.nodes.len()],
-        };
-        // The nodes of each cut in one pass, the first node that they may come
-        // before and the cut.
-        let mut runs: Vec<(usize, usize, Vec<usize>)> = Vec::new();
-        let mut is_cut = vec![false; g.nodes.len()];
-        for (k, cut) in cuts.iter().enumerate() {
-            let mut at = 0;
-            for forward in [true, false] {
-                let of = |i: &&usize| (g.nodes[**i].origin.phase == Phase::Forward) == forward;
-                let nodes: Vec<usize> = cut.part.keys().filter(of).copied().collect();
-                let args = nodes.iter().flat_map(|&i| &g.nodes[i].args);
-                let whole = args
-                    .map(|a| a.index())
-                    .filter(|a| !cut.part.contains_key(a));
-                at = whole.map(|a| a + 1).fold(at, usize::max);
-                nodes.iter().for_each(|&i| is_cut[i] = true);
-                if !nodes.is_empty() {
-                    runs.push((at, k, nodes));
-                }
-            }
-        }
-        runs.sort_by_key(|r| r.0);
-        let mut parts: Vec<Vec<BTreeMap<usize, NodeId>>> = (cuts.iter())
-            .map(|c| vec![BTreeMap::new(); c.rows.div_ceil(c.step)])
-            .collect();
-        let mut runs = runs.into_iter().peekable();
-        // The nodes that read what a later run gives.
-        let mut wait: Vec<usize> = Vec::new();
-        // After the last node come the runs that read it.
-        for (i, is_cut) in is_cut.into_iter().chain([true]).enumerate() {
-            while let Some((_, k, nodes)) = runs.next_if(|r| r.0 <= i) {
-                let made = build.run(&cuts[k], &nodes, &mut parts[k]);
-                debug_assert!(made.is_ok(), "{made:?}");
-                made.ok()?;
-                wait.retain(|&i| !build.copy(i));
-            }
-            if !is_cut && !build.copy(i) {
-                wait.push(i);
-            }
-        }
-        for o in &g.outputs {
-            build.out.add_output(&o.name, build.map[o.node.index()]?);
-        }
-        for u in &g.updates {
-            build.out.add_update(u.target, build.map[u.value.index()]?);
-        }
-        Some(build.out)
-    }
-
-    /// Adds node `i` as it is. False if what it reads is not there yet.
-    fn copy(&mut self, i: usize) -> bool {
-        let n = &self.g.nodes[i];
-        let args: Option<Vec<NodeId>> = n.args.iter().map(|a| self.map[a.index()]).collect();
-        if let Some(args) = args {
-            self.out.nodes.push(Node { args, ..n.clone() });
-            self.map[i] = Some(NodeId(self.out.nodes.len() as u32 - 1));
-        }
-        self.map[i].is_some()
-    }
-
-    fn push(
-        &mut self,
-        op: Op,
-        args: &[NodeId],
-        ty: Option<TensorType>,
-        of: usize,
-    ) -> Result<NodeId, String> {
-        (self.out).push(op, args, ty, self.g.nodes[of].origin.clone())
-    }
-
-    /// Elements `from..to` of `x` along its axis `back` from the last, for node
-    /// `of`.
-    fn slice(
-        &mut self,
-        x: NodeId,
-        back: usize,
-        (from, to): (usize, usize),
-        of: usize,
-    ) -> Result<NodeId, String> {
-        let mut end = self.out.ty(x).shape.clone();
-        let axis = end.len() - 1 - back;
-        if (from, to) == (0, end[axis]) {
-            return Ok(x);
-        }
-        let mut start = vec![0; end.len()];
-        (start[axis], end[axis]) = (from, to);
-        self.push(Op::Slice { start, end }, &[x], None, of)
-    }
-
-    /// The value of node `a`, which no piece computes.
-    fn whole(&self, a: NodeId) -> Result<NodeId, String> {
-        self.map[a.index()].ok_or_else(|| "a piece reads a later value".to_string())
-    }
-
+impl Build<'_> {
     /// Adds the pieces of `nodes`, those of `cut` in one pass, one piece after
     /// another, and their joined results. `parts` holds the values of the
     /// pieces.
-    fn run(
+    fn attention(
         &mut self,
         cut: &Cut,
         nodes: &[usize],
@@ -558,7 +456,7 @@ impl<'g> Build<'g> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use frugl_ir::text;
+    use frugl_ir::{Node, text};
 
     /// The step of one head over 12 tokens, with `mask` between its scores and
     /// its softmax.

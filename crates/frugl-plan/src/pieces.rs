@@ -2,6 +2,7 @@
 
 use crate::remat::node_flops;
 use crate::report::fmt_bytes;
+use crate::runs::{Build, Run};
 use frugl_ir::{DType, Graph, Node, NodeId, Op, Origin, Phase, TensorType};
 use std::fmt;
 
@@ -71,11 +72,7 @@ pub fn pieces(g: &Graph) -> Option<(Graph, Pieces)> {
 
 /// As [`pieces`], for logits of at least `least` bytes and with the rows of a
 /// piece that `step` gives for all rows.
-pub(crate) fn pieces_of(
-    g: &Graph,
-    least: u64,
-    step: impl Fn(usize) -> usize,
-) -> Option<(Graph, Pieces)> {
+pub fn pieces_of(g: &Graph, least: u64, step: impl Fn(usize) -> usize) -> Option<(Graph, Pieces)> {
     let is_loss = |n: &&Node| matches!(n.op, Op::SoftmaxXent { .. } | Op::SoftmaxXentBwd { .. });
     let bytes = |n: NodeId| g.ty(n).bytes();
     let logits = (g.nodes.iter().filter(is_loss).map(|n| n.args[0]))
@@ -259,35 +256,11 @@ impl Cut<'_> {
 
     /// The graph with the pieces of `step` rows before node `at`.
     fn build(&self, at: usize, step: usize) -> Option<Graph> {
-        let g = self.g;
-        let mut out = g.declarations();
-        let mut map: Vec<Option<NodeId>> = vec![None; g.nodes.len()];
-        let copy = |out: &mut Graph, map: &mut Vec<Option<NodeId>>, i: usize| {
-            let n = &g.nodes[i];
-            // None if the node reads the result of a piece.
-            let args: Option<Vec<NodeId>> = n.args.iter().map(|a| map[a.index()]).collect();
-            if let Some(args) = args {
-                out.nodes.push(Node { args, ..n.clone() });
-                map[i] = Some(NodeId(out.nodes.len() as u32 - 1));
-            }
-        };
         let kept = |i: usize| self.part[i] == Part::Whole || self.free(NodeId(i as u32));
-        for i in (0..at).filter(|&i| kept(i)) {
-            copy(&mut out, &mut map, i);
-        }
-        self.pieces(&mut out, &mut map, step).ok()?;
-        for i in 0..g.nodes.len() {
-            if kept(i) && map[i].is_none() {
-                copy(&mut out, &mut map, i);
-            }
-        }
-        for o in &g.outputs {
-            out.add_output(&o.name, map[o.node.index()]?);
-        }
-        for u in &g.updates {
-            out.add_update(u.target, map[u.value.index()]?);
-        }
-        Some(out)
+        let nodes = (0..self.g.nodes.len()).filter(|&i| !kept(i)).collect();
+        Build::all(self.g, vec![Run::before(at, 0, nodes)], |b, _| {
+            self.pieces(&mut b.out, &mut b.map, step)
+        })
     }
 
     /// Adds the pieces to `out` and the results of the cut nodes to `map`.

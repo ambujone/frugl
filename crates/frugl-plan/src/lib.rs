@@ -40,6 +40,7 @@ mod quant;
 mod remat;
 mod report;
 mod rows;
+mod runs;
 mod verify;
 
 pub use cut::{Tier, choose};

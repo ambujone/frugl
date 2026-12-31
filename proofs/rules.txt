@@ -249,7 +249,8 @@ rows-in-pieces bits proved
 
 attention-in-rows real shapes
   if: the keys left out are hidden from every row of the piece. In C with the portable GEMM the sums add in the same order, so the bits differ only where a sum is -0 or a value is not finite
-  code: crates/frugl-plan/src/rows.rs all back copy hide mask of push rows rows_of run seen slice whole wide
+  code: crates/frugl-plan/src/rows.rs attention back hide mask of rows rows_of rows_with seen wide
+  code: crates/frugl-plan/src/runs.rs all before both_ways copy push readers reshape slice whole
   test: crates/frugl-rewrites/tests/rewrites/graphs.rs attention_in_rows
 
 weights-in-bf16 close shapes
