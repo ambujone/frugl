@@ -3,6 +3,7 @@
 //! score` read it here.
 
 use crate::datafile::{self, INSIDE, LABELS, ORDER, Quotes, Record, TEXTS, names_again, records};
+use crate::decided;
 use crate::xlsx::{self, Sheet};
 use std::collections::HashMap;
 
@@ -55,6 +56,8 @@ pub struct Table {
     pub says_sep: bool,
     /// The sheet of an Excel file and how many more it has.
     pub sheet: Option<(String, usize)>,
+    /// The column and the line of each formula without its result in an Excel file.
+    pub open: Vec<(usize, usize)>,
 }
 
 fn filled(cells: &[String]) -> usize {
@@ -171,7 +174,23 @@ impl Table {
     pub fn of_sheet(sheet: Sheet) -> Result<Table, Stop> {
         let mut table = Table::new(sheet.records.into_iter(), None)?;
         table.sheet = Some((sheet.name, sheet.others));
+        table.open = sheet.open;
+        table.open.retain(|o| o.1 >= table.first);
         Ok(table)
+    }
+
+    /// Fails if one of the `columns` or one that may say which answers are good
+    /// has a formula without its result, which would be learned as an empty cell.
+    pub fn results(
+        names: &[String],
+        open: &[(usize, usize)],
+        columns: &[usize],
+    ) -> Result<(), String> {
+        let read = |c: usize| columns.contains(&c) || decided::decides(&names[c]);
+        match open.iter().find(|o| o.0 < names.len() && read(o.0)) {
+            Some(&(at, line)) => Err(xlsx::no_result(at, line)),
+            None => Ok(()),
+        }
     }
 
     fn new(mut lines: impl Iterator<Item = Record>, sep: Option<char>) -> Result<Table, Stop> {
@@ -206,6 +225,7 @@ impl Table {
             sep,
             says_sep: false,
             sheet: None,
+            open: Vec::new(),
         };
         for (at, mut cells, quotes) in lines {
             let (line, last) = (*at.start(), *at.end());

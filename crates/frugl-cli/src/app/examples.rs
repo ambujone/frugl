@@ -325,6 +325,8 @@ impl Picked {
         };
         let (asked, given) = (names(question), names(&[answer]));
         let table = &self.table;
+        let read = [&question[..], &[answer]].concat();
+        Table::results(&self.names, &table.open, &read).map_err(|e| vec![format!("{e}.")])?;
         let decided = decided_by(table, question, answer);
         let (mut rows, mut refused) = (Vec::new(), Vec::new());
         let (mut unasked, mut open) = (Vec::new(), Vec::new());

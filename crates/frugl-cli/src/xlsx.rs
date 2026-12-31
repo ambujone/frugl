@@ -47,6 +47,17 @@ pub struct Sheet {
     pub others: usize,
     /// Its rows with something in them. The line of each is its number in Excel.
     pub records: Vec<Record>,
+    /// The column and the line of each formula without its result.
+    pub open: Vec<(usize, usize)>,
+}
+
+/// The error for the cell in the column `at` of `line`, one of [`Sheet::open`].
+pub fn no_result(at: usize, line: usize) -> String {
+    format!(
+        "the cell {}{line} has a formula without its result, because another program than Excel \
+         wrote it. Open the file in Excel or LibreOffice and save it",
+        letters(at)
+    )
 }
 
 /// The first visible sheet of the file `bytes` that has two rows with two cells or
@@ -95,13 +106,14 @@ pub fn read(bytes: &[u8]) -> Result<Sheet, String> {
     for (name, path) in sheets.into_iter().take(SHEETS) {
         // A chart has a sheet of its own and no cells.
         let xml = zip.part(&path, MOST)?.ok_or(DAMAGED)?;
-        let records = cells(&xml, &texts, &formats, since_1904)?;
+        let (records, open) = cells(&xml, &texts, &formats, since_1904)?;
         let filled = |r: &&Record| r.1.iter().filter(|c| !c.trim().is_empty()).count() > 1;
         let whole = records.iter().filter(filled).nth(1).is_some();
         let sheet = Sheet {
             name,
             others,
             records,
+            open,
         };
         if whole {
             return Ok(sheet);
@@ -462,6 +474,15 @@ fn date(days: i64) -> (i64, i64, i64) {
     (year + era * 400 + i64::from(m < 3), m, d)
 }
 
+/// The name of the column `at`, such as `AB`.
+fn letters(at: usize) -> String {
+    let last = char::from(b'A' + (at % 26) as u8);
+    match at / 26 {
+        0 => last.into(),
+        n => letters(n - 1) + &last.to_string(),
+    }
+}
+
 /// The column of a cell such as `AB12`, from 0.
 fn column(place: &str) -> Option<usize> {
     let letters = place.chars().take_while(char::is_ascii_alphabetic);
@@ -471,6 +492,9 @@ fn column(place: &str) -> Option<usize> {
     (1..=COLUMNS).contains(&n).then(|| n - 1)
 }
 
+/// The rows of a sheet and [`Sheet::open`].
+type Cells = (Vec<Record>, Vec<(usize, usize)>);
+
 /// The rows of the sheet `xml` that have a filled cell, each as wide as the
 /// widest one.
 fn cells(
@@ -478,11 +502,13 @@ fn cells(
     texts: &[String],
     formats: &[Format],
     since_1904: bool,
-) -> Result<Vec<Record>, String> {
+) -> Result<Cells, String> {
     let mut rows: Vec<(usize, Vec<String>)> = Vec::new();
     let (mut line, mut row) = (0, Vec::new());
     // Where the cell is, its kind and its style.
     let (mut at, mut kind, mut style) = (0, String::new(), Format::Number(0));
+    // Where a formula is whose result was not there yet.
+    let (mut formula, mut open) = (false, Vec::new());
     let (mut all, mut bytes) = (0, 0);
     for t in Tags(xml) {
         match (t.name, t.ends) {
@@ -513,8 +539,12 @@ fn cells(
                     row.resize(at + 1, String::new());
                 }
             }
+            // Excel writes an empty text as a result of the kind "str".
+            ("f", false) if kind != "str" => formula = true,
+            ("c", true) if std::mem::take(&mut formula) => open.push((at, line)),
             ("v" | "t", false) if !t.whole && at < row.len() => {
                 let value = plain(t.text);
+                formula &= value.is_empty();
                 let before = row[at].len();
                 row[at] += &match kind.as_str() {
                     "s" => {
@@ -543,18 +573,19 @@ fn cells(
     if wide * rows.len() > CELLS {
         return Err(LARGE.into());
     }
-    Ok(rows
-        .into_iter()
+    let records = (rows.into_iter())
         .map(|(line, mut row)| {
             row.resize(wide, String::new());
             (line..=line, row, Quotes::Good)
         })
-        .collect())
+        .collect();
+    Ok((records, open))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::table::Table;
 
     /// A zip archive with `parts`: the name of each, its method, its size and
     /// its data.
@@ -647,6 +678,40 @@ mod tests {
     }
 
     /// The file may come from anyone.
+    /// Its cell would be empty in the table.
+    #[test]
+    fn a_formula_without_a_result_is_an_error() {
+        let row = |cell: &str| {
+            let xml = format!(r#"<row r="7"><c r="A7"><v>1</v></c>{cell}</row>"#);
+            let (rows, open) = cells(&xml, &[], &[], false).unwrap();
+            (rows[0].1.join(","), open)
+        };
+        for cell in [
+            r#"<c r="C7"><f>1+1</f><v></v></c>"#,
+            r#"<c r="C7"><f>1+1</f><v/></c>"#,
+            r#"<c r="C7"><f>1+1</f></c>"#,
+        ] {
+            assert_eq!(row(cell), ("1".into(), vec![(2, 7)]));
+        }
+        for (cell, want) in [
+            (r#"<c r="B7"><f>1+1</f><v>2</v></c>"#, "1,2"),
+            (
+                r#"<c r="B7" t="str"><f>""</f><v></v></c><c r="C7"><v>3</v></c>"#,
+                "1,,3",
+            ),
+        ] {
+            assert_eq!(row(cell), (want.into(), vec![]));
+        }
+        // It is one for a column that is read and for one that says which rows are good.
+        let names = ["text", "length", "Accepted?"].map(String::from);
+        let results = |at: usize, read: &[usize]| Table::results(&names, &[(at, 7)], read);
+        assert_eq!(results(1, &[0]), Ok(()));
+        let e = results(0, &[0]).unwrap_err();
+        assert!(e.starts_with("the cell A7 has a formula without"), "{e}");
+        assert!(results(2, &[0]).unwrap_err().starts_with("the cell C7 "));
+        assert_eq!(letters(27), "AB");
+    }
+
     #[test]
     fn a_damaged_file_is_an_error() {
         let whole = file(SHEET);
@@ -686,7 +751,7 @@ mod tests {
         assert_eq!(small.part("a", MOST), Err(LARGE.into()));
         // A line that no sheet has, and more zeros than a number is wide.
         let last = format!("<row r=\"{}\"><c><v>1</v></c></row>", usize::MAX);
-        let rows = cells(&last.repeat(2), &[], &[], false).unwrap();
+        let rows = cells(&last.repeat(2), &[], &[], false).unwrap().0;
         assert_eq!(*rows[1].0.start(), 2);
         assert_eq!(format_of(&"0".repeat(70_000)), Format::Number(0));
         assert!(read(&zip(&[])).is_err_and(|e| e.contains("Word file")));

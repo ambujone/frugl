@@ -128,6 +128,27 @@ impl Decided {
     }
 }
 
+/// The column `name` in small letters and what a yes in it means, if it is one of
+/// [`DECISIONS`]. `is_accepted`, `Was accepted`, `Accepted?` and `Accepted (Y/N)`
+/// are `accepted`.
+fn meant(name: &str) -> (String, Option<bool>) {
+    let name = name.split('(').next().unwrap_or_default();
+    let name: String = (name.chars())
+        .filter(|c| c.is_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    let short = name.strip_prefix("is").or(name.strip_prefix("was"));
+    let short = short.unwrap_or(&name);
+    let named = DECISIONS.iter().find(|w| w.0 == short).map(|w| w.1);
+    (name, named)
+}
+
+/// Whether the column `name` can say which answers are good.
+pub fn decides(name: &str) -> bool {
+    let (name, named) = meant(name);
+    named.is_some() || STATUS.contains(&name.as_str())
+}
+
 /// Which answers of `rows`, in the column `answer`, were accepted. Rows are left
 /// out only if a column of [`DECISIONS`] or [`STATUS`] has no word but those known
 /// here. The columns `asks` are the question, so they decide on nothing. Where the
@@ -147,15 +168,7 @@ pub fn decisions<T>(
             .map(|w| w.1)
     };
     let column = |column: usize| {
-        // `is_accepted`, `Was accepted`, `Accepted?` and `Accepted (Y/N)` are
-        // `accepted`.
-        let name = names[column].split('(').next().unwrap_or_default();
-        let name: String = (name.chars())
-            .filter(|c| c.is_alphanumeric())
-            .map(|c| c.to_ascii_lowercase())
-            .collect();
-        let short = name.strip_prefix("is").or(name.strip_prefix("was"));
-        let named = word(&DECISIONS, short.unwrap_or(&name));
+        let (name, named) = meant(&names[column]);
         let mark = |cell: &str| MARKS.iter().any(|m| m.eq_ignore_ascii_case(cell));
         let marks = (rows.iter().map(|(_, cells)| text(&cells[column])))
             .all(|cell| cell.is_empty() || mark(&cell));

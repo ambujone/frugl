@@ -106,6 +106,8 @@ struct Table {
     sheet: Option<(String, usize)>,
     /// The line with the names if something else is above it.
     names_at: Option<usize>,
+    /// The formulas of an Excel file that have no result.
+    open: Vec<(usize, usize)>,
 }
 
 /// What is in the file of a person.
@@ -508,6 +510,7 @@ fn cells(o: &Options, source: Source, bad: &mut Vec<Bad>) -> Result<Table, Strin
         over: t.over,
         sheet: t.sheet,
         names_at: (!t.above.is_empty()).then_some(t.first),
+        open: t.open,
     })
 }
 
@@ -750,6 +753,9 @@ fn is_a_field(
 fn pairs(o: &Options, mut table: Table, mut bad: Vec<Bad>) -> Result<Found, String> {
     let files = files(o, &mut table, &mut bad)?;
     let (text, labels) = columns(o, &table, files.as_ref().map(|f| f.0))?;
+    let read = [&[text][..], &labels].concat();
+    table::Table::results(&table.names, &table.open, &read)
+        .map_err(|e| format!("{}: {e}", o.data))?;
     let pictures = o.job == Job::Fields && has_pictures(&table, text);
     // Such a column can be a field in other words, such as a date, or have nothing to
     // do with the text. Only the person knows.
