@@ -18,7 +18,7 @@ use crate::small::portable;
 use crate::tools;
 use crate::tools::largest;
 use frugl_interp::Env;
-use frugl_ir::Leaf;
+use frugl_ir::{DType, Leaf};
 use frugl_plan::FitError;
 use frugl_sched::Target;
 use frugl_train::{
@@ -218,7 +218,8 @@ fn qwen2_expert_gradients_match_central_differences() {
 /// A step in less memory than its smallest plan reads the frozen weights from the
 /// disk, an expert layer at a time, and gives the bits of the interpreter and of
 /// the step with all of them in memory. So does one that has room for a part of
-/// them on the disk only.
+/// them on the disk only. The experts are also in fp4, next to other weights in
+/// bf16.
 #[test]
 fn a_step_on_the_cpu_reads_its_weights_from_the_disk() {
     let dir = data("disk");
@@ -227,9 +228,21 @@ fn a_step_on_the_cpu_reads_its_weights_from_the_disk() {
     // The part that stays in memory is a multiple of 64 KiB.
     let size = r#""moe_intermediate_size": "#;
     let config = config.replace(&format!("{size}32"), &format!("{size}128"));
-    let m = program(&config, targets, &[]);
     let batch = batch();
-    for weights in [Weights::Bf16, Weights::Q4] {
+    let fp4 = "  store bf16 for frozen, fp4 for gate_up_w, down_w;\n  steps ";
+    for (weights, store) in [
+        (Weights::Bf16, None),
+        (Weights::Q4, None),
+        (Weights::Bf16, Some(fp4)),
+    ] {
+        let edits: Vec<_> = store.iter().map(|&s| ("  steps ", s)).collect();
+        let m = program(&config, targets, &edits);
+        if store.is_some() {
+            let t = Trainer::with_weights(&m, &dir, None, weights).unwrap();
+            let of = |d| t.step.params.iter().filter(move |p| p.ty.dtype == d);
+            assert!(of(DType::Fp4).any(|p| p.name == "gate_up_w"));
+            assert!(of(weights.dtype()).next().is_some());
+        }
         let new = || Trainer::with_weights(&m, &dir, None, weights).unwrap();
         let e = new().plan_for(&new().step, Some(1024), Target::Cpu);
         let Err(FitError::TooBig { best, .. }) = &e else {
@@ -271,6 +284,38 @@ fn a_step_on_the_cpu_reads_its_weights_from_the_disk() {
             assert_eq!(run.losses, want.losses);
             assert!(run.env.params == want.env.params && run.env.states == want.env.states);
         }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// `fp4 for` stores the params that it names in fp4 next to others in every
+/// dtype. One that cannot be quantized is in bf16 where the others are
+/// quantized and like the others where they are not.
+#[test]
+fn fp4_is_for_the_params_that_the_clause_names() {
+    let dir = data("fp4");
+    let configs = configs();
+    let (_, config, targets) = configs.iter().find(|c| c.0 == "qwen3").unwrap();
+    for weights in [
+        Weights::Bf16,
+        Weights::F16,
+        Weights::F32,
+        Weights::Q8,
+        Weights::Q4,
+    ] {
+        let d = weights.dtype();
+        let store = format!("  store {d} for frozen, fp4 for up_w, down_w, mlp_norm;\n  steps ");
+        let m = program(config, targets, &[("  steps ", &store)]);
+        assert_eq!(Weights::of(&m), weights);
+        let t = Trainer::with_weights(&m, &dir, None, weights).unwrap();
+        let of = |name: &str| {
+            let p = t.step.params.iter().find(|p| p.name == name);
+            p.unwrap_or_else(|| panic!("no `{name}`")).ty.dtype
+        };
+        assert_eq!([of("up_w"), of("down_w")], [DType::Fp4; 2], "{d}");
+        assert_eq!(of("gate_w"), d);
+        let whole = if d.is_quantized() { DType::BF16 } else { d };
+        assert_eq!(of("mlp_norm"), whole, "{d}");
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }

@@ -1,4 +1,4 @@
-//! A LoRA next to weights of three values on every path of the processor: the
+//! A LoRA next to weights of three values, and next to weights in fp4, on every path of the processor: the
 //! step in memory and with its weights on the disk, prompts that the products
 //! read row by row and packed, and texts on several rows. The compiled model with
 //! the portable GEMM gives the bits of the interpreter on each. `cuda.rs`,
@@ -11,8 +11,8 @@ use frugl_ir::DType;
 use frugl_plan::FitError;
 use frugl_sched::Target;
 use frugl_train::{
-    Batch, Device, Feed, Kv, Lora, NewOptions, RunOptions, TokenSampling, Trainer, Tune, Weights,
-    hf_program,
+    Batch, Device, Feed, Kv, Lora, NewOptions, RunOptions, Saved, TokenSampling, Trainer, Tune,
+    Weights, hf_program,
 };
 use std::path::Path;
 
@@ -34,8 +34,34 @@ fn configs() -> [String; 2] {
     [DENSE.into(), experts]
 }
 
-/// A LoRA of `config` on two rows of `context` tokens, next to `weights`.
-fn trainer(dir: &Path, config: &str, context: usize, weights: Weights) -> Trainer {
+/// How the frozen matrices are stored: with three values, and in fp4 next to others in q8.
+const STORED: [(Weights, DType); 2] = [
+    (Weights::Ternary, DType::Ternary),
+    (Weights::Q8, DType::Fp4),
+];
+
+/// Each of [`configs`] with each of [`STORED`].
+fn cases() -> impl Iterator<Item = (String, (Weights, DType))> {
+    (configs().into_iter()).flat_map(|c| STORED.map(|stored| (c.clone(), stored)))
+}
+
+/// The params that a LoRA of `config` starts from, as `stored` holds them or rounds them.
+fn params(dir: &Path, config: &str, context: usize, stored: DType) -> Vec<Saved> {
+    let t = trainer(dir, config, context, (Weights::F32, DType::F32));
+    if stored == DType::Ternary {
+        return of_three_values(&t);
+    }
+    let env = t.start_env::<f32>(RunOptions::new(0, 3)).unwrap();
+    t.checkpoint(env, 0).unwrap().params
+}
+
+/// A LoRA of `config` on two rows of `context` tokens, next to `weights` and matrices in `stored`.
+fn trainer(
+    dir: &Path,
+    config: &str,
+    context: usize,
+    (weights, stored): (Weights, DType),
+) -> Trainer {
     let o = NewOptions {
         batch: 2,
         context,
@@ -47,17 +73,18 @@ fn trainer(dir: &Path, config: &str, context: usize, weights: Weights) -> Traine
         }),
         tune: Tune::Text,
     };
-    let src = hf_program(config.as_bytes(), &o).unwrap();
+    let mut src = hf_program(config.as_bytes(), &o).unwrap();
+    if stored == DType::Fp4 {
+        src = src.replacen(" for frozen", " for frozen, fp4 for wte, *_w, lm_head", 1);
+    }
     let m = frugl_front::compile(&src).unwrap();
     let t = Trainer::with_weights(&m, dir, None, weights).unwrap();
-    if weights == Weights::Ternary {
-        let stored = |name: &str| {
-            let mut all = t.step.params.iter().filter(|p| p.name.starts_with(name));
-            all.any(|p| p.ty.dtype == DType::Ternary)
-        };
-        for name in ["wte", "q_w", "up_w", "down_w", "lm_head"] {
-            assert!(stored(name), "`{name}` is not ternary");
-        }
+    for name in ["wte", "q_w", "up_w", "down_w", "lm_head"] {
+        let mut all = t.step.params.iter().filter(|p| p.name.starts_with(name));
+        assert!(
+            all.any(|p| p.ty.dtype == stored),
+            "`{name}` is not in {stored}"
+        );
     }
     t
 }
@@ -74,7 +101,7 @@ fn a_step_has_the_bits_of_the_interpreter_also_from_the_disk() {
         eprintln!("skipped, no `cc` found");
         return;
     }
-    let dir = temp_dir("ternary-step");
+    let dir = temp_dir("stored-step");
     let idx: Vec<f64> = tokens(48).into_iter().map(f64::from).collect();
     let batch = Batch {
         tgt: idx.iter().map(|x| (x * 5.0 + 1.0) % 64.0).collect(),
@@ -82,10 +109,10 @@ fn a_step_has_the_bits_of_the_interpreter_also_from_the_disk() {
         mask: None,
         adv: None,
     };
-    for config in configs() {
-        let new = |weights| trainer(&dir, &config, 24, weights);
-        let from = of_three_values(&new(Weights::F32));
-        let mut disk = new(Weights::Ternary);
+    for (config, stored) in cases() {
+        let new = || trainer(&dir, &config, 24, stored);
+        let from = params(&dir, &config, 24, stored.1);
+        let mut disk = new();
         let e = disk.plan_for(&disk.step, Some(1024), Target::Cpu);
         let Err(FitError::TooBig { best, .. }) = &e else {
             panic!("the step runs in 1 KiB");
@@ -95,7 +122,7 @@ fn a_step_has_the_bits_of_the_interpreter_also_from_the_disk() {
         let fit = disk.fit(Some(budget)).unwrap();
         let hosted = fit.hosted.as_ref().expect("no weights lie on the disk");
         assert!(hosted.disk == hosted.bytes && fit.total_bytes() <= budget);
-        let mut memory = new(Weights::Ternary);
+        let mut memory = new();
         memory.step = fit.graph.clone();
         let start = || RunOptions {
             from: Some(from.clone()),
@@ -132,9 +159,9 @@ fn prompts_of_one_to_many_rows_have_the_bits_of_the_interpreter() {
         adv: None,
     };
     let bits = |x: &[f64]| x.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
-    for config in configs() {
-        let from = of_three_values(&trainer(&dir, &config, 80, Weights::F32));
-        let mut t = trainer(&dir, &config, 80, Weights::Ternary);
+    for (config, stored) in cases() {
+        let from = params(&dir, &config, 80, stored.1);
+        let mut t = trainer(&dir, &config, 80, stored);
         let start = RunOptions {
             from: Some(from.clone()),
             ..RunOptions::new(0, 0)
@@ -148,7 +175,7 @@ fn prompts_of_one_to_many_rows_have_the_bits_of_the_interpreter() {
         let node = logits.unwrap().node;
         for chunk in [1, 17, 64] {
             t.kv = Ok(Kv::new(&t.fwd, node, chunk, DType::F32).unwrap());
-            let sampler = (t.build_sampler(&portable(), Device::Cpu, Weights::Ternary, || {}))
+            let sampler = (t.build_sampler(&portable(), Device::Cpu, stored.0, || {}))
                 .unwrap_or_else(|e| panic!("chunks of {chunk}: {e}"));
             t.with_sampler(&sampler, from.clone(), 0, |m, cache| {
                 assert!(cache);
@@ -178,9 +205,9 @@ fn texts_on_several_rows_are_those_of_the_interpreter() {
         return;
     }
     let dir = temp_dir("ternary-rows");
-    for config in configs() {
-        let from = of_three_values(&trainer(&dir, &config, 40, Weights::F32));
-        let t = trainer(&dir, &config, 40, Weights::Ternary);
+    for (config, stored) in cases() {
+        let from = params(&dir, &config, 40, stored.1);
+        let t = trainer(&dir, &config, 40, stored);
         let start = RunOptions {
             from: Some(from),
             ..RunOptions::new(0, 0)

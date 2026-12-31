@@ -1365,6 +1365,20 @@ fn train_blocks() {
         "cannot store frozen params in `q3`, use bf16, f16, f32, q8, q4, k4 or ternary",
     );
     fails(
+        &train("SGD(lr = 0.1);", "SGD(lr = 0.1);\n  store fp4 for frozen;"),
+        "fp4 for",
+        "fp4 is exact only for weights that were released in MXFP4, so name those: write \
+         `store q4 for frozen, fp4 for NAMES;`",
+    );
+    fails(
+        &train(
+            "SGD(lr = 0.1);",
+            "SGD(lr = 0.1);\n  store bf16 for params, fp4 for w;",
+        ),
+        "w;",
+        "`fp4 for` takes frozen params out of the others, write it after `store q4 for frozen`",
+    );
+    fails(
         &train("SGD(lr = 0.1);", "SGD(lr = 0.1);\n  store q4 for params;"),
         "q4 for params;",
         "cannot train params stored in `q4`, write `store bf16 for params;`",

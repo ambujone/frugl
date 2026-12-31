@@ -401,8 +401,9 @@ pub fn store_params(g: &Graph, dtype: impl Fn(usize) -> DType) -> Graph {
 }
 
 /// Whether each param of `g` can be stored as `dtype`, quantized along the dim that a matmul
-/// sums over: it is an f32 root param of rank 2 or more whose last dim is
-/// a multiple of [`DType::block`] and the sum's dim, wherever it is read. Every
+/// sums over: it is a root param of rank 2 or more, in f32 or stored as the program says, whose last dim is
+/// a multiple of [`DType::block`], of its own type if the program names one,
+/// and the sum's dim, wherever it is read. Every
 /// node that reads it, through views that keep its last dim whole, is a
 /// matmul that reads it as `B` and sums over its last dim, or a gather
 /// that reads it as the table, such as a token embedding. A GEMM then
@@ -416,9 +417,9 @@ pub fn quantizable(g: &Graph, dtype: DType, columns: bool) -> Vec<bool> {
     let mut ok: Vec<bool> = (g.params.iter())
         .map(|p| {
             let n = p.ty.rank();
-            p.ty.dtype == DType::F32
+            (p.ty.dtype == DType::F32 || Some(p.ty.dtype) == p.stored)
                 && n >= 2
-                && p.ty.shape[n - 1].is_multiple_of(dtype.block())
+                && p.ty.shape[n - 1].is_multiple_of(p.stored.unwrap_or(dtype).block())
                 && matches!(p.source, ParamSource::Init(_))
                 && p.stored.is_none_or(DType::is_quantized)
         })
@@ -495,6 +496,8 @@ mod tests {
         .unwrap();
         assert_eq!(quantizable(&g, DType::Q4, false), [true, false]);
         assert_eq!(quantizable(&g, DType::Ternary, false), [false, false]);
+        g.params[0].stored = Some(DType::Fp4);
+        assert_eq!(quantizable(&g, DType::Ternary, false), [true, false]);
         g.params[0].stored = Some(DType::BF16);
         assert_eq!(quantizable(&g, DType::Q4, false), [false, false]);
     }

@@ -1462,6 +1462,7 @@ pub(crate) fn lower_train<'c>(cx: &'c Ctx<'c>, t: &TrainDecl) -> R<Module> {
         Some(ClauseKind::Store(a, exact, own)) => {
             let kind = |d: &Ident| match &*d.name {
                 "f32" => DType::F32,
+                "fp4" => DType::Fp4,
                 _ => DType::Q8,
             };
             let own = own.iter().map(|(d, p)| (p, kind(d)));
@@ -1488,6 +1489,15 @@ pub(crate) fn lower_train<'c>(cx: &'c Ctx<'c>, t: &TrainDecl) -> R<Module> {
                 return err(
                     names[0].span,
                     "`f32 for` takes frozen params out of the others, write it after `store bf16 for \
+                     frozen`",
+                );
+            }
+            if let (Some((names, _)), "params") =
+                (all.iter().find(|(_, d)| *d == DType::Fp4), &*a.class.name)
+            {
+                return err(
+                    names[0].span,
+                    "`fp4 for` takes frozen params out of the others, write it after `store q4 for \
                      frozen`",
                 );
             }
@@ -1897,6 +1907,11 @@ fn storage_of(a: &AllowItem) -> R<DType> {
         Some(
             d @ (DType::BF16 | DType::F16 | DType::F32 | DType::Q8 | DType::Q4 | DType::Ternary),
         ) => Ok(d),
+        Some(DType::Fp4) => err(
+            a.dtype.span,
+            "fp4 is exact only for weights that were released in MXFP4, so name those: write \
+             `store q4 for frozen, fp4 for NAMES;`",
+        ),
         _ => err(
             a.dtype.span,
             format!(

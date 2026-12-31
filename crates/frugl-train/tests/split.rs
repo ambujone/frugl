@@ -114,7 +114,8 @@ fn wide_logits() -> Trainer {
 }
 
 /// A mixture of experts as `frugl new` writes it, with 4 layers, LoRA on the
-/// attention and on each expert and the other weights in q4.
+/// attention and on each expert and the other weights in q4, but two of each
+/// expert in fp4.
 fn mixture() -> Trainer {
     let config = include_str!("qwen3_moe_config.json");
     let config = config.replace("\"num_hidden_layers\": 2", "\"num_hidden_layers\": 4");
@@ -127,6 +128,8 @@ fn mixture() -> Trainer {
         tune: Tune::Text,
     };
     let src = hf_program(config.as_bytes(), &o).unwrap();
+    let store = "  store q4 for frozen, fp4 for up_w, down_w;\n  steps ";
+    let src = src.replacen("  steps ", store, 1);
     let dir = frugl_codegen_c::new_temp_dir("split-moe").unwrap();
     let tokens: Vec<u32> = (0..640).map(|i| i * i % 31).collect();
     for file in ["train.bin", "val.bin"] {

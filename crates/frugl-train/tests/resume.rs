@@ -120,6 +120,17 @@ fn lora_resumes_in_every_dtype_of_the_frozen_weights() {
         .filter(|p| p.ty.dtype == DType::Ternary);
     assert!(ternary.count() >= 8);
     resumes(&t, &dir);
+    let src = program(CONFIGS[1], 2, "all");
+    let src = src.replacen(
+        "  steps ",
+        "  store q8 for frozen, fp4 for *_w;\n  steps ",
+        1,
+    );
+    write_base(&dir, &src, &["_lora_"], 7);
+    let t = trainer(&dir, &src, Weights::Q8);
+    let fp4 = t.step.params.iter().filter(|p| p.ty.dtype == DType::Fp4);
+    assert!(fp4.count() >= 7);
+    resumes(&t, &dir);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

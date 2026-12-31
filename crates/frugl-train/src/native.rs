@@ -7887,6 +7887,7 @@ mod tests {
             DType::Ternary,
             DType::Q8,
             DType::Q4,
+            DType::Fp4,
             DType::BF16,
             DType::F16,
             DType::F32,

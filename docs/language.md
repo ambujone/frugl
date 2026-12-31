@@ -1349,7 +1349,9 @@ after `store ternary`. With
 f16 or f32 in the clause it stores them like the others and `frugl check`
 warns. `*` matches any run of characters, as in `freeze`. With
 `store q4 for frozen, q8 for wte, *_v;` the params after `q8 for` are in 8 bits and the
-others in 4. The params after `, f32 for norm_w` are not rounded at all, whatever the others are
+others in 4. The params after `, fp4 for up_w, down_w` are in 4 bits that hold the values of
+weights released in MXFP4 exactly, with any `DTYPE` for the others and also with `--weights`,
+and they run with `--backend c` or `cuda`. The params after `, f32 for norm_w` are not rounded at all, whatever the others are
 stored in.
 
 `store k4 for frozen;` keeps the 16 levels that each block of a weight in Q4_K, Q4_0 or Q4_1

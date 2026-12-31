@@ -173,7 +173,7 @@ fn close(what: &str, got: &[Log], want: &[Log], tol: f64) -> f64 {
 fn close_to_interpreter(t: &Trainer, o: RunOptions, got: &[Log]) {
     let mut want = Vec::new();
     t.run::<f32>(o, |l| want.push(l.clone())).unwrap();
-    close("ternary", got, &want, 1e-4);
+    close("against the interpreter", got, &want, 1e-4);
 }
 
 /// The losses of the tiny example stay close to the interpreter's and the
@@ -374,16 +374,26 @@ fn resuming_continues_the_run_exactly() {
 /// round differently, so the losses are only close.
 #[test]
 fn a_run_with_weights_in_host_memory_stops_and_goes_on() {
+    stops_and_goes_on(&LARGE, Weights::Q4);
+}
+
+/// The same with matrices in fp4.
+#[test]
+fn a_run_with_fp4_weights_in_host_memory_stops_and_goes_on() {
+    stops_and_goes_on(&[LARGE[0], LARGE[1], FP4], Weights::Q8);
+}
+
+fn stops_and_goes_on(edits: &[(&str, &str)], weights: Weights) {
     if !have_cc() {
         eprintln!("skipped, no `cc` found");
         return;
     }
     let fitted = |budget| {
-        let mut t = lora(&LARGE, Weights::Q4);
+        let mut t = lora(edits, weights);
         let f = t.fit_for(budget, Target::Cuda).unwrap();
         (t, f.hosted.is_some())
     };
-    let least = smallest(&mut lora(&LARGE, Weights::Q4), Target::Cuda);
+    let least = smallest(&mut lora(edits, weights), Target::Cuda);
     let ((roomy, waits), (small, less)) = (fitted(None), fitted(Some(least)));
     assert!(!waits && less);
     let want = cuda(&small, &RunOptions::new(12, 4));
@@ -1218,6 +1228,12 @@ fn lora(edits: &[(&str, &str)], weights: Weights) -> Trainer {
     Trainer::with_weights(&m, &dir, None, weights).unwrap()
 }
 
+/// Most frozen matrices of [`lora`] in fp4, next to other weights in q8.
+const FP4: (&str, &str) = (
+    "  steps",
+    "  store q8 for frozen, fp4 for wte, qkv_w, fc_w;\n  steps",
+);
+
 /// Weights that are large next to the values of a step, as in a real model.
 const LARGE: [(&str, &str); 2] = [
     ("const B = 8;", "const B = 1;"),
@@ -1315,6 +1331,8 @@ fn same_bits_with_host_memory(weights: Weights, more: &[(&str, &str)]) {
     // Between that and what a plan without them takes, fewer wait.
     let mut few = 0;
     let from = (weights == Weights::Ternary).then(|| of_three_values(&lora(edits, Weights::F32)));
+    let fp4 = (lora(edits, weights).step.params.iter()).any(|p| p.ty.dtype == DType::Fp4);
+    assert_eq!(fp4, more.contains(&FP4));
     for budget in [least, least + all.bytes / 3] {
         let mut t = lora(edits, weights);
         let f = t.fit_for(Some(budget), gpu).unwrap();
@@ -1344,14 +1362,14 @@ fn same_bits_with_host_memory(weights: Weights, more: &[(&str, &str)]) {
         let (want, got) = (cuda(&on_gpu, &o), cuda(&t, &o));
         assert!(want.0.iter().any(|l| l.val.is_some() && l.sample.is_some()));
         same(&want, &got);
-        if weights == Weights::Ternary {
+        if weights == Weights::Ternary || fp4 {
             let o = RunOptions {
                 from: from.clone(),
                 ..RunOptions::new(8, 3)
             };
             close_to_interpreter(&on_gpu, o, &got.0);
         }
-        if !matches!(weights, Weights::Q4 | Weights::Ternary) {
+        if !matches!(weights, Weights::Q4 | Weights::Ternary) && !fp4 {
             continue;
         }
         // Text on several rows at once reads the weights there too.
@@ -1576,6 +1594,19 @@ fn a_dense_model_reads_its_layers_from_the_disk() {
     layers_from_the_disk(|weights| dense_lora("4", weights), Weights::Q4);
 }
 
+/// The same for weights in fp4.
+#[test]
+fn an_fp4_model_reads_its_layers_from_the_disk() {
+    let store = |src: String| {
+        let store = "  store q8 for frozen, fp4 for wte, *_w, lm_head;\n  steps ";
+        src.replacen("  steps ", store, 1)
+    };
+    let new = |weights| dense_lora_from(&[("num_hidden_layers", "4")], 32, weights, store);
+    let fp4 = |p: &&frugl_ir::ParamInfo| p.ty.dtype == DType::Fp4;
+    assert!(new(Weights::Q8).step.params.iter().filter(fp4).count() > 7);
+    layers_from_the_disk(new, Weights::Q8);
+}
+
 /// The same for weights of three values.
 #[test]
 fn a_ternary_model_reads_its_layers_from_the_disk() {
@@ -1627,7 +1658,7 @@ fn layers_from_the_disk(new: impl Fn(Weights) -> Trainer, weights: Weights) {
         runs.map(|r| r.join().unwrap())
     });
     same(&got, &want);
-    if from.is_some() {
+    if weights != Weights::Q4 {
         let o = RunOptions {
             from,
             ..RunOptions::new(4, 3)
@@ -2314,6 +2345,11 @@ fn q8_weights_in_host_memory_give_the_same_bits() {
 #[test]
 fn q4_weights_in_host_memory_give_the_same_bits() {
     same_bits_with_host_memory(Weights::Q4, &[]);
+}
+
+#[test]
+fn fp4_weights_in_host_memory_give_the_same_bits() {
+    same_bits_with_host_memory(Weights::Q8, &[FP4]);
 }
 
 #[test]

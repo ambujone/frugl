@@ -117,8 +117,12 @@ fn frozen_weights_train_close_to_the_interpreter() {
     if !can_run() {
         return;
     }
-    for d in ["bf16", "f16", "q8", "q4", "ternary"] {
-        let store = format!("  freeze    wte, qkv_w;\n  store     {d} for frozen;\n  steps ");
+    for d in ["bf16", "f16", "q8", "q4", "ternary", "fp4"] {
+        let stored = match d {
+            "fp4" => "q8 for frozen, fp4 for qkv_w",
+            _ => &format!("{d} for frozen"),
+        };
+        let store = format!("  freeze    wte, qkv_w;\n  store     {stored};\n  steps ");
         let mut edits = SMALL.to_vec();
         // A block of q8 and q4 has 32 values and one of three values 128.
         edits[0].1 = match d {
