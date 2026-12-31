@@ -301,6 +301,6 @@ fn an_audit_reads_only_plain_files_of_the_folder() {
 fn every_computer_gets_the_same_bits() {
     let dir = Dir::new("bits");
     dir.record();
-    let want = "GOLDEN";
+    let want = "f911def5d40acc5b3e088b3f5ab40c045810652089fc5f3a84a98d5ac61ea232";
     assert_eq!(dir.sum("my.ck"), want);
 }
