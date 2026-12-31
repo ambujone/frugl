@@ -24,6 +24,32 @@ pages](more-than-your-card-holds.md#texts-of-80-pages) says how it works.
 | see plans next to measured runs and PyTorch | [Memory, planned and measured](memory-measured.md) |
 | know how the planner works | [How the planner works](how-the-planner-works.md) |
 
+## Choose between time and memory
+
+**A LoRA of a model with 32 billion parameters plans 89.58 GiB of a GPU at its fastest and 14.39 GiB at about 1.3 times the
+time.** `frugl plan --choices` shows the few plans worth having side by side. You need no graphics card for it:
+
+```
+frugl new Qwen/Qwen2.5-32B-Instruct --lora 16 --weights q4 --batch 1 --context 2048 -o lora.frugl
+frugl plan lora.frugl --backend cuda --choices
+choose between time and memory. Add the options of a row to
+  frugl train lora.frugl --backend cuda
+  graphics card   computer      disk  time of a step    options
+      89.58 GiB          -         -            1.0x    --budget none
+      14.39 GiB  16.58 GiB         -            1.3x*   --budget 14GiB
+      22.26 GiB          -         -            1.4x*   --budget 21.875GiB
+       4.37 GiB   9.76 GiB  9.49 GiB            1.5x*   --budget 3.875GiB --host-memory 12GiB
+  the times are estimates, next to that of the fastest plan
+  * computes some values again, so the last digits of a loss can differ
+  a step that reads from the disk is counted at 1 GB a second
+  CUDA keeps 512.00 MiB of the graphics card for itself, beside the budget
+```
+
+Pick a row, add its options to the command above the table and the run takes the memory of that row. frugl marks the fastest
+row that fits your computer and says what your computer has. A plan takes at most three quarters of the
+computer's memory and what has no room there waits on the disk.
+The times are estimates, worked out from the operations of each plan and the bytes that it moves, for a GPU at the speed of a Tesla T4.
+
 <a id="budgets"></a>
 <a id="give-the-step-a-budget"></a>
 ## Set a memory budget for training
@@ -142,7 +168,8 @@ The report ends with `with` lines. Each says what an `allow` line that your trai
   with `allow store int8 for optimizer` it fits: 1.11 GiB, recomputing nothing
 ```
 
-If none of them makes the step fit, the last line gives the smallest budget that fits the program as it is.
+If none of them makes the step fit, the report ends with the nearest plans that do and the `--budget` of each. For a
+step of less than 1 GiB it ends with the smallest budget that fits.
 
 Here int8 does it. With `allow store int8 for optimizer;` the state takes 241 MiB instead of 950 MiB and the step needs no
 recomputation down to 1.11 GiB. [What each step down costs](memory-measured.md#what-each-step-down-costs) has more plans of
