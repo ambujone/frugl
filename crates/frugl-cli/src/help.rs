@@ -693,10 +693,10 @@ options for chat:
                                about a megapixel). A larger picture is made
                                smaller
   --tokens N                   the most tokens in a reply (default: 512)
-  --context T                  with a model's id or directory, the tokens
-                               of the conversation the model sees, its T
-                               (default: 1024, or with --image 4 times
-                               --image-tokens). A program has its own T
+  --context T                  the tokens of the conversation that the
+                               model sees (default: 1024, or with --image
+                               4 times --image-tokens. A program has its
+                               own T)
   --temperature T              0 for greedy, higher for more variety
                                (default: 0.2)
   --seed N, --backend c|interp|metal|cuda|vulkan,

@@ -11157,11 +11157,20 @@ fn chat_answers_what_a_fine_tune_taught() {
     assert_eq!(String::from_utf8(run.stdout).unwrap(), "pong\n\nsalt\n");
     let err = String::from_utf8(run.stderr).unwrap();
     assert!(err.contains("error: line 2: the message takes "), "{err}");
-    assert!(err.contains("--context with a model's directory"), "{err}");
+    assert!(err.contains("Make it shorter or add --context 1"), "{err}");
     assert!(
         err.ends_with("error: 1 of 3 messages got no answer (lines 2)\n"),
         "{err}"
     );
+
+    // The program reads 64 tokens and more with --context, as the error says.
+    let run = chat(&[&[&prog[..]][..], &from_program].concat(), &long);
+    let err = String::from_utf8(run.stderr).unwrap();
+    let (_, more) = err.split_once("add --context ").expect(&err);
+    let more = more.split_once(',').unwrap().0;
+    let wide = [&[&prog[..]][..], &from_program, &["--context", more]].concat();
+    let run = chat(&wide, &long);
+    assert!(run.status.success(), "{run:?}");
 
     // Training says how many conversations T cuts and what T reads them
     // whole.
@@ -11307,17 +11316,8 @@ fn chat_answers_what_a_fine_tune_taught() {
             "frugl chat reads the messages from stdin".into(),
         ),
         (
-            vec![
-                "chat",
-                &prog,
-                "--load",
-                &ck,
-                "--tokenizer",
-                &tk,
-                "--context",
-                "8",
-            ],
-            "--context is for a model directory".into(),
+            vec!["chat", &prog, "--load", &ck, "--context", "x"],
+            "--context".into(),
         ),
         (
             vec!["chat", &path("train.jsonl")],
