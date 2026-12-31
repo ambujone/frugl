@@ -1,5 +1,6 @@
-# Add a model in an evening
+# Add a new LLM architecture in about 100 lines
 
+<a id="add-a-model-in-an-evening"></a>
 **The model came out this morning. Tonight you have it as one text file that you can train.**
 [Spark-X2.6-4B](https://huggingface.co/daydreamwarrior/Spark-X2.6-4B) (2026-12-17) took
 [99 lines](../examples/new-model/spark-x2.6-4b.frugl). Its logits are within 5.4e-6 of the PyTorch code and

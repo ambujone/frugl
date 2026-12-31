@@ -1,5 +1,6 @@
-# The commands
+# All frugl commands to train, chat and serve
 
+<a id="the-commands"></a>
 **You find the command for your job here and copy its line.** `frugl help` prints every command with all its options.
 
 <a id="commands"></a>

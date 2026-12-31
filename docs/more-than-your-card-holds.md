@@ -1,5 +1,6 @@
-# More than your card holds
+# Run and train an LLM larger than your GPU memory
 
+<a id="more-than-your-card-holds"></a>
 **Run a model of 18.37 GiB on 13.00 GiB of a graphics card.** What the card does not need yet waits in the memory of your
 computer. frugl does it by itself when no other plan fits your budget. The model is Qwen4-35B-A3B, created on 3 December 2026:
 

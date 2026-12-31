@@ -1,5 +1,6 @@
-# Teach your first model, step by step
+# Fine-tune your first LLM, step by step
 
+<a id="teach-your-first-model-step-by-step"></a>
 You teach a small model to talk like a pirate and train a tiny one from nothing.
 
 ## The quick start in detail

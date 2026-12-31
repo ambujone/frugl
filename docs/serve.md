@@ -1,5 +1,6 @@
-# Serve a model to your apps
+# Serve an LLM on your computer with OpenAI's API
 
+<a id="serve-a-model-to-your-apps"></a>
 **Your apps call a model on your computer as they call OpenAI.** You only change the address. Start the server:
 
 ```

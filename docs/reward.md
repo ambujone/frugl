@@ -1,5 +1,6 @@
-# Train with a reward
+# Train an LLM with a reward (GRPO)
 
+<a id="train-with-a-reward"></a>
 Your model writes replies, your test scores them and the model learns from the score.
 Run the commands in the folder that [holds `examples`](install.md#get-the-examples).
 

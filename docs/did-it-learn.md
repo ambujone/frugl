@@ -1,5 +1,6 @@
-# See if your model learned
+# Test your fine-tuned LLM on questions it never saw
 
+<a id="see-if-your-model-learned"></a>
 You count the right answers of your model on questions that it never saw.
 
 ## Did it learn?

@@ -1,5 +1,6 @@
-# Chat templates
+# Chat templates of Qwen, Llama, Gemma, Mistral and more
 
+<a id="chat-templates"></a>
 **You type plain text and the model reads it in the form that it learned.** A chat template puts marks around each
 message. frugl takes the template from the model's `chat_template.jinja` or `tokenizer_config.json`, so you write nothing.
 This page says which ones it knows and what each does with your system message, with thinking and with tools.

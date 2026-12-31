@@ -1,5 +1,6 @@
-# Train in your browser with frugl app
+# Fine-tune an LLM in your browser without code
 
+<a id="train-in-your-browser-with-frugl-app"></a>
 You drop in a spreadsheet, click a column and get a model that fills it in.
 
 ## Training in the browser

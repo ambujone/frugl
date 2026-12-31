@@ -1,5 +1,6 @@
-# The server in detail
+# LLM server settings, JSON schema rules and memory
 
+<a id="the-server-in-detail"></a>
 **The second question about a prompt of 7,359 tokens starts after 0.12 s in place of 2.85 s.** That was Qwen3.5-0.8B on a
 Tesla T4 and `frugl serve` does it by itself. You need nothing here to use it. Look here for how it counts memory, which
 settings a request can have and what a schema may hold. To start go to [Serve a model to your apps](serve.md).

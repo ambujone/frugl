@@ -1,5 +1,6 @@
-# Connect your tools
+# Connect Open WebUI, LangChain or LiteLLM to your LLM
 
+<a id="connect-your-tools"></a>
 **You get a chat page in your browser, an agent or a proxy that asks your own model.** Each part has the lines to copy. For
 OpenCode, Codex, Claude Code and other coding agents copy a line from [Your coding agent on your own
 computer](coding-agents.md).

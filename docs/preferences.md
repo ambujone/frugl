@@ -1,5 +1,6 @@
-# Train on preferences
+# Train an LLM on preferences (DPO)
 
+<a id="train-on-preferences"></a>
 You show pairs of replies and your model learns to write the better kind.
 Run the commands in the folder that [holds `examples`](install.md#get-the-examples).
 

@@ -1,5 +1,6 @@
-# Memory, planned and measured
+# Memory to train GPT-2 124M, planned and measured
 
+<a id="memory-planned-and-measured"></a>
 **frugl trains GPT-2 124M in 3.13 GiB, where PyTorch tuned by hand takes 3.82 GiB.** Each frugl run peaked at most 0.07 GiB above
 the plan that you see before it starts. Print a plan yourself:
 
