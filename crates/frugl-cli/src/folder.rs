@@ -150,6 +150,56 @@ pub fn files(args: Vec<String>) -> Vec<String> {
         .collect()
 }
 
+/// Fails if the system.txt that the command `args` of [`files`] goes by has
+/// other words than the examples, which are what the model learns. Else one
+/// command would ask with the old words and another with the new ones.
+pub fn same_system(args: &[String]) -> Result<(), String> {
+    let [cmd, program, rest @ ..] = args else {
+        return Ok(());
+    };
+    let program = Path::new(program);
+    let used = ["train", "score", "predict", "chat", "serve", "export"].contains(&cmd.as_str());
+    if !used || !program.ends_with(PROGRAM) {
+        return Ok(());
+    }
+    let (file, train) = (
+        program.with_file_name("system.txt"),
+        program.with_file_name("train.jsonl"),
+    );
+    let Ok(text) = std::fs::read_to_string(&file) else {
+        return Ok(());
+    };
+    // Who gives a chat other words means them.
+    if cmd == "chat" && !rest.contains(&text) {
+        return Ok(());
+    }
+    let mut first = String::new();
+    if let Ok(train) = std::fs::File::open(&train) {
+        let _ = std::io::BufRead::read_line(&mut std::io::BufReader::new(train), &mut first);
+    }
+    let learned = Json::parse(first.as_bytes()).ok().and_then(|line| {
+        let Some(Json::Arr(messages)) = line.get("messages") else {
+            return None;
+        };
+        let system = (messages.first())
+            .filter(|m| m.get("role").and_then(Json::as_str) == Some("system"))?;
+        Some(system.get("content")?.as_str()?.to_string())
+    });
+    // An editor may write other line ends.
+    let words = |text: &str| text.trim().replace("\r\n", "\n");
+    match learned {
+        Some(learned) if words(&learned) != words(&text) => Err(format!(
+            "{} has other words than the system message in {}, which is the one that the model \
+             learns. Write this there again: {}. To teach it your words put them into each line \
+             of train.jsonl and val.jsonl too and train it again",
+            file.display(),
+            train.display(),
+            quote(&learned)
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// `frugl {cmd} FOLDER` if that means the program `path` with the params in
 /// `load` and the tokenizer `tokenizer`.
 pub fn command(cmd: &str, path: &str, load: &Path, tokenizer: Option<&Path>) -> Option<String> {
@@ -193,6 +243,45 @@ mod tests {
         let test = shell_arg("older/t");
         assert_eq!(shown, format!(" --steps 5 --log {log} --test {test}"));
         assert_eq!(moved(vec![], Path::new("old"), Path::new("new")), "");
+    }
+
+    #[test]
+    fn an_edited_system_message_was_not_learned() {
+        let dir = frugl_codegen_c::new_temp_dir("job-system").unwrap();
+        let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
+        let shown = dir.display().to_string();
+        let run = |args: &[&str]| {
+            let args = args.iter().map(|a| a.to_string()).collect();
+            same_system(&files(args))
+        };
+        write(PROGRAM, "");
+        write(TOKENIZER, "");
+        write("system.txt", "Sort it.\n");
+        let used = ["train", "score", "predict", "chat", "serve", "export"];
+        let all = |good: bool| {
+            for cmd in used {
+                assert_eq!(run(&[cmd, &shown]).is_ok(), good, "{cmd}");
+            }
+        };
+        // Without the examples nothing is known.
+        all(true);
+        let line = r#"{"messages": [{"role": "system", "content": "Sort it."}]}"#;
+        write("train.jsonl", &format!("{line}\n{line}\n"));
+        all(true);
+        let line = line.replace("it.", "it.\\nWell.");
+        write("train.jsonl", &line);
+        write("system.txt", "Sort it.\r\nWell.\r\n");
+        all(true);
+        write("system.txt", "Write a poem.");
+        all(false);
+        let error = run(&["predict", &shown]).unwrap_err();
+        assert!(
+            error.contains(r#"Write this there again: "Sort it.\nWell.". "#),
+            "{error}"
+        );
+        assert_eq!(run(&["chat", &shown, "--system", "Hi"]), Ok(()));
+        assert_eq!(run(&["status", &shown]), Ok(()));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
