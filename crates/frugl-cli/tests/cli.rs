@@ -12495,6 +12495,7 @@ const PARTS: [&str; 3] = [
 
 /// Splits the weights of the model in `dir` across [`PARTS`], so that no part
 /// holds the tensors of a layer that follow one another.
+#[cfg(unix)]
 fn split_weights(dir: &Path) {
     let whole = dir.join("model.safetensors");
     let mut st = frugl_train::safetensors::SafeTensors::open(&whole).unwrap();
