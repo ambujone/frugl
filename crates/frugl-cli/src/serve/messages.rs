@@ -11,7 +11,6 @@ use super::{
     Accepts, Api, ApiError, ChatRequest, Members, bad, flag, function_of, no_tools, now, object,
     unread,
 };
-use crate::pictures;
 use frugl_train::json::{Json, quote, start_of};
 use frugl_train::{Choice, Message, Role, Shape, ToolCall};
 use std::collections::HashMap;
@@ -594,7 +593,7 @@ impl Conversation<'_> {
             "frugl reads a picture only from the message itself: give it a `source` with the \
              `type` \"base64\" and `data`",
         )?;
-        let file = pictures::base64(data.as_bytes()).ok_or("the picture is not valid base64")?;
+        let file = frugl_train::base64(data.as_bytes()).ok_or("the picture is not valid base64")?;
         self.pictures.push(file);
         Ok(mark.to_string())
     }

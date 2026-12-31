@@ -1,7 +1,7 @@
 //! Tokenizers for models trained on token files: llm.c's GPT-2 tokenizer
 //! file, which turns token ids into text, a Hugging Face `tokenizer.json`
-//! with a BPE model, byte-level or SentencePiece's, and the byte-pair
-//! encoding that turns text into token ids.
+//! with a BPE model, byte-level or SentencePiece's, Mistral's `tekken.json`
+//! and the byte-pair encoding that turns text into token ids.
 
 use crate::json::Json;
 use pattern::Pattern;
@@ -11,6 +11,7 @@ use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::path::Path;
 
 mod pattern;
+mod tekken;
 
 /// The bytes of every token of a BPE vocabulary.
 ///
@@ -27,7 +28,7 @@ pub struct Tokenizer {
     pub start: u32,
     /// The tokens that end a document, where sampling stops.
     pub stops: Vec<u32>,
-    /// What a `tokenizer.json` gives besides the tokens.
+    /// What a `tokenizer.json` or a `tekken.json` gives besides the tokens.
     bpe: Option<Bpe>,
 }
 
@@ -213,8 +214,8 @@ pub(crate) const NEMOTRON3_PATTERN: &str = r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{L
 const SPACE: &str = "\u{2581}";
 
 impl Tokenizer {
-    /// Reads llm.c's `gpt2_tokenizer.bin` or a Hugging Face
-    /// `tokenizer.json`, which starts with `{`. Next to a tokenizer.json,
+    /// Reads llm.c's `gpt2_tokenizer.bin`, a Hugging Face `tokenizer.json` or
+    /// Mistral's `tekken.json`, which both start with `{`. Next to a tokenizer.json,
     /// a `generation_config.json` may name more tokens that end a document
     /// with `eos_token_id`, as Qwen3's `<|im_end|>`. Sampling stops at them
     /// too, as transformers' `generate` does. The `added_tokens_decoder` of a
@@ -324,7 +325,8 @@ impl Tokenizer {
     }
 
     /// Parses a Hugging Face `tokenizer.json` with a BPE model of one of
-    /// two kinds. Anything else is an error.
+    /// two kinds or a `tekken.json`, which [`tekken`] reads. Anything else is
+    /// an error.
     ///
     /// Byte-level BPE, as GPT-2, SmolLM2, Qwen2 and Llama 3 have it: no
     /// normalizer or `NFC`, a pre-tokenizer and a `BPE` model with its
@@ -374,6 +376,9 @@ impl Tokenizer {
             )
         };
         let root = Json::parse(text)?;
+        if tekken::is(&root) {
+            return tekken::tokenizer(&root);
+        }
         let kind = |v: &Json| v.get("type").and_then(Json::as_str).map(str::to_string);
         let is = |v: &Json, name: &str, want: bool| match v.get(name) {
             Some(Json::Bool(b)) => *b == want,
