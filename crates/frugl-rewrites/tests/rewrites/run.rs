@@ -27,6 +27,8 @@ pub fn given(name: &str, ty: &TensorType, known: Known) -> Vec<Sym> {
     }
     let one = |i| match ty.dtype {
         DType::I32 => leaf(name, i),
+        // Only whole blocks are rounded, so what is stored is taken as it is.
+        d if d.is_quantized() => leaf(name, i),
         d => cast(DType::F32, d, leaf(name, i)),
     };
     (0..ty.elems()).map(one).collect()
