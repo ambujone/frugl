@@ -128,6 +128,13 @@ fn read(j: &Json) -> Result<Config, String> {
                     &format!("is not {new}"),
                 ));
             }
+            // The new type divides the angles by it, which the program does not.
+            let named = rope.get("rope_type").and_then(Json::as_str);
+            if named == Some("proportional")
+                && positive(rope, &format!("{at}."), "factor", 1.0)? != 1.0
+            {
+                return Err(refused(&format!("{at}.factor"), "is not 1"));
+            }
             *theta = positive(rope, &format!("{at}."), "rope_theta", *theta)?;
             part = positive(rope, &format!("{at}."), "partial_rotary_factor", 1.0)?;
             if *kind == "sliding_attention" && part != 1.0 {
@@ -453,6 +460,13 @@ mod tests {
         );
         assert_ne!(new, LFM3);
         assert_eq!(program(&new, None), program(LFM3, None));
+        let scaled = new.replacen(
+            r#""rope_type": "proportional""#,
+            r#""factor": 8, "rope_type": "proportional""#,
+            1,
+        );
+        let e = program(&scaled, None).unwrap_err();
+        assert!(e.contains("full_attention.factor"), "{e}");
     }
 
     #[test]
