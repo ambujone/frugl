@@ -30,7 +30,7 @@ try { look(localStorage.getItem("guides-look")); } catch {}</script>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="guides.css">
 <script src="guides.js" defer></script>
-<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Fine-tune with LoRA and QLoRA", "description": "Fine-tune an LLM with LoRA or QLoRA in less than half of the memory. Copy the commands, save only what trained and come over from Unsloth, TRL or PEFT.", "url": "https://ambujone.github.io/frugl/lora.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/lora.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T15:45:37+07:00", "dateModified": "2026-12-31T09:47:44Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Fine-tune with LoRA and QLoRA", "item": "https://ambujone.github.io/frugl/lora.html"}]}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Fine-tune with LoRA and QLoRA", "description": "Fine-tune an LLM with LoRA or QLoRA in less than half of the memory. Copy the commands, save only what trained and come over from Unsloth, TRL or PEFT.", "url": "https://ambujone.github.io/frugl/lora.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/lora.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T15:45:37+07:00", "dateModified": "2027-01-01T01:29:35+07:00", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Fine-tune with LoRA and QLoRA", "item": "https://ambujone.github.io/frugl/lora.html"}]}]}</script>
 </head>
 <body>
 <a class="skip" href="#text">Go to the text</a>
@@ -65,6 +65,7 @@ try { look(localStorage.getItem("guides-look")); } catch {}</script>
 <li><a href="#train-several-lora-adapters-in-one-step">Train several LoRA adapters in one step</a></li>
 <li><a href="#qlora">QLoRA</a></li>
 <li class=sub><a href="#how-much-memory-does-qlora-need">How much memory does QLoRA need?</a></li>
+<li><a href="#teach-a-ternary-model-your-job">Teach a ternary model your job</a></li>
 <li><a href="#your-unsloth-trl-or-peft-settings-in-frugl">Your Unsloth, TRL or PEFT settings in frugl</a></li>
 </ul>
 </nav>
@@ -428,6 +429,35 @@ to 400 chats kept back that are right as a whole:</p>
 </tbody></table></div>
 <p>A difference of 4 points between two rows is inside the noise of 400
 chats.</p>
+<h2 id="teach-a-ternary-model-your-job">Teach a ternary model your job <a class="at" href="#teach-a-ternary-model-your-job" aria-label="Link to this part"></a></h2>
+<p><strong>Teach a model with 27 billion parameters your job on a 16 GB NVIDIA card.</strong> On an NVIDIA T4 a step of 1,024
+tokens took 12.89 GiB of the card and 31.7 seconds. In 68 minutes the model learned to turn sentences about video games into commands. After
+that it wrote 90 of 120 new ones exactly right. Before, with 8 examples in its prompt, it was 68.
+The weights in the matrices of <a href="https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF">Ternary-Bonsai-2.5-27B</a> (2026-11-24) have one of
+three values each and stay as they are.</p>
+<p>This needs the newest code. <code class=long>pip install --force-reinstall git+https://github.com/ambujone/frugl</code> <a href="install.html#the-newest-code">builds it with Rust</a> in about two minutes.
+Give <code>frugl new</code> the file that you chat with:</p>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy 2 commands</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> new Ternary-Bonsai-2.5-27B-Q2_0.gguf <i class="o">--chat</i> <i class="o">--lora</i> 16 <i class="o">--batch</i> 1 <i class="o">--context</i> 1024 <i class="o">-o</i> bonsai/tune.frugl
+</b><b><i class="k">frugl</i> plan bonsai/tune.frugl <i class="o">--backend</i> cuda <i class="o">--budget</i> 13GiB
+</b></code></pre></div>
+<p>Put your <code>train.jsonl</code> and <code>val.jsonl</code> in <code>bonsai</code>. Train, write your adapter and chat with both in llama.cpp,
+which reads the Q2_0 file from release b11556 on:</p>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy 3 commands</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> train bonsai/tune.frugl <i class="o">--backend</i> cuda <i class="o">--budget</i> 13GiB <i class="o">--tokenizer</i> bonsai/tokenizer.json <i class="o">--save</i> bonsai/tune.safetensors
+</b><b><i class="k">frugl</i> export bonsai/tune.frugl <i class="o">--load</i> bonsai/tune.safetensors <i class="o">--gguf</i> <i class="o">-o</i> adapter.gguf
+</b><b><i class="k">llama-server</i> <i class="o">-m</i> Ternary-Bonsai-2.5-27B-Q2_0.gguf <i class="o">--lora</i> adapter.gguf
+</b></code></pre></div>
+<ul>
+<li><strong>The same answers in llama.cpp:</strong> it loaded the adapter of that run next to the Q2_0 file and gave the same 10 of 10 answers.</li>
+<li><strong>A 12 GB card:</strong> <code>--budget 7.5GiB</code> takes 8 GiB of the card by the plan and keeps 6.3 GiB of the weights in
+the memory of your computer.</li>
+<li><strong>Files:</strong> Q2_0, PQ2_0 and PTQ1_0 give the same weights. The program reads them in 2.125 bits each
+(<a href="https://github.com/ambujone/frugl/blob/main/docs/language.md#the-train-block"><code>store ternary for frozen;</code></a>).</li>
+<li><strong>The same model:</strong> all 26,869,760,000 ternary weights that frugl reads are those of the file, bit for bit.
+llama.cpp has the same most likely token for all of 40, with logits within 3.2e-3 relative to their norm.</li>
+<li><strong>On a processor:</strong> the <a href="https://huggingface.co/prism-ml/Ternary-Bonsai-2-2B-gguf">2B</a> (2026-09-23) learns
+there with <code>--batch 1 --context 256</code>. 30 steps on 30 rows took the loss on 40 new rows from 2.03 to 1.12.</li>
+</ul>
+<p>The job is <a href="https://huggingface.co/datasets/GEM/viggo">ViGGO</a> with 200 steps of 4 texts of up to 256 tokens at 18.6 seconds each, measured on 31 December 2026.</p>
 <a id="you-come-from-unsloth-trl-or-peft"></a>
 <h2 id="your-unsloth-trl-or-peft-settings-in-frugl">Your Unsloth, TRL or PEFT settings in frugl <a class="at" href="#your-unsloth-trl-or-peft-settings-in-frugl" aria-label="Link to this part"></a></h2>
 <p>Your file may be in the ShareGPT, Alpaca or prompt and completion format. <code class=long>frugl new
@@ -455,7 +485,7 @@ make a frugl program, a text file with the model and its training:</p>
 <a href="did-it-learn.html"><span>Guide before</span><strong>Test what it learned</strong></a>
 </nav>
 <footer>
-<p>Last change on <time datetime="2026-12-31T09:47:44Z">31 December 2026</time>. <a href="lora.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/lora.md">correct it on GitHub</a>.</p>
+<p>Last change on <time datetime="2027-01-01T01:29:35+07:00">1 January 2027</time>. <a href="lora.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/lora.md">correct it on GitHub</a>.</p>
 <p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
 </main>

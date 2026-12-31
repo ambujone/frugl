@@ -30,7 +30,7 @@ try { look(localStorage.getItem("guides-look")); } catch {}</script>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="guides.css">
 <script src="guides.js" defer></script>
-<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Run and train an LLM larger than your GPU memory", "description": "Run a model of 18.37 GiB on 13 GiB of a graphics card. Weights, experts and optimizer states wait in the memory of your computer until the card needs them.", "url": "https://ambujone.github.io/frugl/more-than-your-card-holds.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/more-than-your-card-holds.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T09:09:50Z", "dateModified": "2027-01-01T01:02:12+07:00", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Run and train an LLM larger than your GPU memory", "item": "https://ambujone.github.io/frugl/more-than-your-card-holds.html"}]}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Run and train an LLM larger than your GPU memory", "description": "Run a model of 18.37 GiB on 13 GiB of a graphics card. Weights, experts and optimizer states wait in the memory of your computer until the card needs them.", "url": "https://ambujone.github.io/frugl/more-than-your-card-holds.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/more-than-your-card-holds.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T09:09:50Z", "dateModified": "2026-12-31T11:14:09Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Run and train an LLM larger than your GPU memory", "item": "https://ambujone.github.io/frugl/more-than-your-card-holds.html"}]}]}</script>
 </head>
 <body>
 <a class="skip" href="#text">Go to the text</a>
@@ -121,7 +121,7 @@ frozen weights in host memory: 3.89 GiB of wte, q_w, k_w, o_w, gate_w, up_w, dow
 on a CUDA GPU 6.47 GiB in all, with 100.00 MiB for matmuls outside the arena and 512.00 MiB for CUDA itself
 </code></pre></div>
 <ul>
-<li><strong>What waits.</strong> The frozen weights of a LoRA, stored in f16, bf16, q8 or q4, on an NVIDIA GPU.</li>
+<li><strong>What waits.</strong> The frozen weights of a LoRA, stored in f16, bf16, q8, q4 or ternary, on an NVIDIA GPU.</li>
 <li><strong>What a step copies.</strong> One layer of a weight at a time to the GPU. It reuses that memory for the next layer. Nothing is
 copied back, since a frozen weight never changes. Of the token embedding it copies only the rows of the tokens in the batch.</li>
 <li><strong>Your computer's memory.</strong> It holds the weights that wait. <code>--host-memory 8GiB</code> gives them at most that much and
@@ -253,7 +253,7 @@ budget. They come back just before they are read.</li>
 <a href="memory-planning.html"><span>Guide before</span><strong>Plan the memory</strong></a>
 </nav>
 <footer>
-<p>Last change on <time datetime="2027-01-01T01:02:12+07:00">1 January 2027</time>. <a href="more-than-your-card-holds.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/more-than-your-card-holds.md">correct it on GitHub</a>.</p>
+<p>Last change on <time datetime="2026-12-31T11:14:09Z">31 December 2026</time>. <a href="more-than-your-card-holds.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/more-than-your-card-holds.md">correct it on GitHub</a>.</p>
 <p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
 </main>
