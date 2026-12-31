@@ -84,7 +84,7 @@ usage:
   frugl plan FILE [--budget SIZE] [--sample] [--rows N]
                 [--weights bf16|f16|f32|q8|q4|ternary]
                 [--backend c|metal|cuda|vulkan] [--matmul f32|f16] [--devices N]
-                [--host-memory SIZE] [--disk SIZE]
+                [--host-memory SIZE] [--disk SIZE] [--choices]
                                plan the memory of a step graph, or of a
                                program's training step, print the arena
                                sizes and what is live at the peak, and fit
@@ -112,7 +112,10 @@ usage:
                                and --devices 2 prints the plan of each GPU
                                if the step does not fit on one.
                                --host-memory and --disk are those of
-                               frugl train
+                               frugl train.
+                               --choices shows the few plans worth having
+                               side by side, with the memory and the time
+                               of a step and the options that train so
   frugl build FILE -o DIR [--name NAME] [--emit-main] [--no-reuse]
                 [--budget SIZE]
                                compile a step graph, or a program's training
