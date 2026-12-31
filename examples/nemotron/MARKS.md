@@ -53,6 +53,10 @@ stopped before its first step, as some values of the model are too large for f16
 So the script trains with `--matmul f32`. The untrained answers are those of the
 earlier run, on the same rows.
 
+The two lines of the guide in a fresh Kaggle notebook with frugl 0.5.17 from pip took
+74 minutes from start to end. They gave the same adapter, byte for byte, and again
+45, 36 and 0 of 60. It is the same seed, so this repeats the run and is no second sample.
+
 ## Measured on a CPU, 2026-12-30
 
 A chat of 416 tokens with tools, thinking and a tool result, 59 of them learned,
