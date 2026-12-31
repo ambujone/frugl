@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>An AI learns your text in this tab</title>
+<style>
+  body { max-width: 40rem; margin: 2rem auto; padding: 0 1rem; font: 1.1rem/1.5 system-ui; }
+  textarea, input[type=text], progress { box-sizing: border-box; width: 100%; font: inherit; }
+  textarea { height: 12rem; }
+  button { font: inherit; margin: .3rem .3rem .3rem 0; }
+  blockquote { margin: .3rem 0 1rem; padding-left: 1rem; border-left: 3px solid; white-space: pre-wrap; }
+</style>
+<h1>An AI learns your text in this tab</h1>
+<p>It learns on this computer. Nothing to install and your text never leaves it.</p>
+<p id="takes">Looking at the model</p>
+<p><label for="text">Paste a text or pick one:</label> <input id="file" type="file" accept=".txt,.md,text/*"></p>
+<textarea id="text"></textarea>
+<p><label for="ask">Start a sentence from it. The model goes on, before and after it has learned:</label></p>
+<input id="ask" type="text">
+<p><label>Steps: <input id="steps" type="number" min="1" value="20"></label>
+<button id="go" disabled>Learn</button><button id="try" hidden>Only go on with the sentence</button><button id="stop" hidden>Stop</button></p>
+<p id="state" role="status"></p>
+<progress id="bar" hidden></progress>
+<div hidden>Before:<blockquote id="before"></blockquote></div>
+<div hidden>After:<blockquote id="after"></blockquote></div>
+<p><button id="save" hidden>Save what it learned</button><button id="numbers" hidden>Save the times, the memory and the losses</button><button id="forget" hidden>Remove the model from this computer</button></p>
+<script type="module" src="page.js"></script>
+</html>

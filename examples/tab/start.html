@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>An AI learns your text in this tab</title>
+<style>
+  body { max-width: 40rem; margin: 2rem auto; padding: 0 1rem; font: 1.1rem/1.5 system-ui; }
+  button, progress { font: inherit; }
+  progress { width: 100%; }
+</style>
+<h1>First the model has to come</h1>
+<p id="what"></p>
+<ul id="checks"></ul>
+<p><button id="go" hidden></button></p>
+<progress id="bar" hidden></progress>
+<p id="line" role="status"></p>
+<script type="module">
+// The first page of start.py: it says if this computer is enough, starts the download and shows how far it is.
+const $ = (id) => document.getElementById(id), GB = (bytes) => `${(bytes / 1e9).toFixed(1)} GB`;
+const state = async () => (await fetch("state")).json();
+const check = (good, text) => ($("checks").append(Object.assign(document.createElement("li"), { textContent: `${good ? "Yes" : "No"}: ${text}` })), good);
+
+let now = await state();
+const files = await navigator.storage?.getDirectory?.().then(() => true, () => false);
+const adapter = await navigator.gpu?.requestAdapter({ powerPreference: "high-performance" });
+const most = adapter ? Math.min(adapter.limits.maxBufferSize, adapter.limits.maxStorageBufferBindingSize) : 0;
+$("what").textContent = `${now.model} comes from Hugging Face: ${GB(now.download)}. frugl makes ${GB(now.weights)} of it, which the next page copies into the browser.`;
+const enough = [
+  check(files, files ? "the browser keeps files for a page." : "this browser keeps no files for a page. Open it in Chrome, in a normal window and not a private one."),
+  check(adapter, adapter ? "the browser computes on the graphics chip." : "this browser does not compute on the graphics chip. Open this page in the newest Chrome."),
+  !adapter || check(most >= now.chip, `the model needs ${GB(now.chip)} of the graphics chip in one piece and this one gives ${GB(most)}.${most >= now.chip ? "" : " Use a computer with a larger one."}`),
+  check(now.free >= now.needs, `it needs ${GB(now.needs)} of free disk and this computer has ${GB(now.free)}.${now.free >= now.needs ? "" : " Free some of it and load this page again."}`),
+].every(Boolean);
+
+async function follow() {
+  $("go").hidden = true;
+  $("bar").hidden = false;
+  const began = Date.now();
+  for (;; await new Promise((ok) => setTimeout(ok, 2000))) {
+    try {
+      now = await state();
+    } catch {
+      $("line").textContent = "start.py has ended. Start it again and load this page.";
+      continue;
+    }
+    if (now.built) return location.reload();
+    if (now.failed) break;
+    // frugl says `3 of 26 files after 2.0 minutes`.
+    const [, done, all] = /(\d+) of (\d+) files/.exec(now.line) ?? [];
+    if (done) Object.assign($("bar"), { max: +all, value: +done });
+    $("line").textContent = `${Math.floor((Date.now() - began) / 60e3)} min: ${now.line}`;
+  }
+  $("bar").hidden = true;
+  $("line").textContent = `It stopped: ${now.failed}. Run start.py again.`;
+}
+$("go").textContent = `Download ${GB(now.download)}`;
+$("go").onclick = async () => {
+  await fetch("start", { method: "POST" });
+  follow();
+};
+if (now.started) follow();
+else if (enough) $("go").hidden = false;
+</script>
+</html>
