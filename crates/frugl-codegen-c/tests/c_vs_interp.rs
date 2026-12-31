@@ -3746,13 +3746,22 @@ int main(void)
 /// GEMMs that each pick their B from a table give what they give one after
 /// another, for each kind of B and both ways to store A and B: the same bits
 /// with the portable GEMM and up to rounding next to a library. They write
-/// nothing past a row of C and need no memory. An index out of range is an error.
+/// nothing past a row of C, need no memory and take at most 4 MiB at once, which
+/// the plan does not count. An index out of range is an error.
 #[test]
 fn products_that_pick_the_same_matrix_run_as_one() {
     const MAIN: &str = r#"
 #include <stdlib.h>
 #if defined(NO_MEMORY)
 #define malloc(size) ((void)(size), NULL)
+#else
+static size_t largest;
+static void *counted(size_t size)
+{
+    largest = size > largest ? size : largest;
+    return malloc(size);
+}
+#define malloc(size) counted(size)
 #endif
 #include "frugl_rt.h"
 #undef malloc
@@ -3833,6 +3842,16 @@ int main(void)
             return 3;
         }
     }
+#if !defined(NO_MEMORY)
+    /* 9000 batches that pick one matrix do not copy all rows at once. */
+    ix[0] = 5, largest = 0;
+    frugl_sgemm_picked(NULL, &status, ix, 0, MATS, 9000, 3, 0, 1, 1, N, K, 1.0f, a, 0, LD, codes,
+                       scales, LD * LD, LD, 0.0f, c, 0, LD + 3);
+    if (largest > 4 << 20) {
+        printf("%d bytes at once\n", (int)largest);
+        return 4;
+    }
+#endif
     return 0;
 }
 "#;
