@@ -57,15 +57,20 @@ The biggest AI that it can teach is Qwen/Qwen3-14B with 14.8 billion parameters.
   Qwen/Qwen3-0.6B                      0.60B  bf16       6.64 GiB   1.51 GB    4096 tokens
   HuggingFaceTB/SmolLM2-135M-Instruct  0.13B  bf16       3.02 GiB   271 MB     4096 tokens
 
-Teach it to sort 60 reviews, or put your own table in place of reviews.csv:
+Start with a small one. It shows in minutes what your examples teach. Put your own table in place of reviews.csv, which has 60 reviews to sort:
   curl -fLO https://ambujone.github.io/frugl/own-your-ai/reviews.csv
-  frugl new reviews.csv --job labels --model Qwen/Qwen3-14B --weights q4 --budget 14569MiB -o my-ai
+  frugl new reviews.csv --job labels -o my-ai
   frugl train my-ai
+  frugl score my-ai
+
+Then teach the same to the biggest one. It downloads 29.55 GB. `memory` says that it fits and not how long it takes. `frugl train` says that after its first steps:
+  frugl new reviews.csv --job labels --model Qwen/Qwen3-14B --weights q4 --budget 14569MiB -o my-big-ai
+  frugl train my-big-ai
 --budget is for the job alone and `memory` adds 300 MiB for frugl itself. `frugl new` trains on the length that your texts need, up to 1024 tokens without --context.
-For another model change --model and --weights to those of its row. After its first steps `frugl train` says how long the rest takes.
+For another model change --model and --weights to those of its row.
 ```
 
-`*` marks the biggest one. The commands below the table start it. `bf16` keeps the model as it came,
+`*` marks the biggest one. The last commands below the table start it. `bf16` keeps the model as it came,
 `q8` in about half of that memory and `q4` in about a quarter. 1024 tokens are about 750 English
 words. `memory` is what the job takes with the largest `--weights` that fit and `longest text` is
 the longest one that it can learn from. A row of the table can have up to 1024 tokens with these

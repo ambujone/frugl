@@ -5578,7 +5578,7 @@ fn fit_without_a_model_names_the_largest() {
     assert!(said.starts_with("This computer has "), "{said}");
     let best = "The biggest AI that it can teach is Qwen/Qwen3-0.6B with 0.60 billion parameters.";
     assert!(said.contains(best), "{said}");
-    let start = "--job labels --model Qwen/Qwen3-0.6B --weights q4 --budget 1000MiB -o my-ai";
+    let start = "--job labels --model Qwen/Qwen3-0.6B --weights q4 --budget 1000MiB -o my-big-ai";
     assert!(said.contains(start), "{said}");
     let e = String::from_utf8(fit(&["--task", "lora"]).stderr).unwrap();
     let want = "--task is for one model, so name it: frugl fit Qwen/Qwen3-0.6B --task lora";
@@ -5613,7 +5613,7 @@ fn fit_without_a_model_reads_the_card() {
     assert!(full.ends_with(&said[said.len() - 60..]), "{full}");
     assert!(!full.contains("--backend cuda"), "{full}");
     assert!(
-        said.contains(" --budget 2472MiB -o my-ai\n  frugl train my-ai --backend cuda\n"),
+        said.contains(" --budget 2472MiB -o my-big-ai\n  frugl train my-big-ai --backend cuda\n"),
         "{said}"
     );
     std::fs::remove_dir_all(&dir).unwrap();

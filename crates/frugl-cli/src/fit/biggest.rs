@@ -407,15 +407,32 @@ fn table(models: &[Listed], trains: &[Option<Teaches>], c: &Computer) -> String 
     };
     // The curl of the older PowerShell is another program.
     let curl = if cfg!(windows) { "curl.exe" } else { "curl" };
-    s + &format!(
-        "\nTeach it to sort 60 reviews, or put your own table in place of reviews.csv:\n  \
+    let downloads = |m: &Listed| match m.to_download() {
+        0 => String::new(),
+        n => format!(" It downloads {}.", hub::megabytes(n)),
+    };
+    let first = &models[0];
+    s += &format!(
+        "\nStart with a small one. It shows in minutes what your examples teach.{} Put your own \
+         table in place of reviews.csv, which has 60 reviews to sort:\n  \
          {curl} -fLO {REVIEWS}\n  \
-         frugl new reviews.csv --job labels --model {} --weights {} --budget {} -o my-ai\n  \
-         frugl train my-ai{cuda}\n\
+         frugl new reviews.csv --job labels -o my-ai\n  \
+         frugl train my-ai{cuda}\n  \
+         frugl score my-ai{cuda}\n",
+        downloads(first),
+    );
+    if m.id == first.id {
+        return s;
+    }
+    s + &format!(
+        "\nThen teach the same to the biggest one.{} `memory` says that it fits and not how long \
+         it takes. `frugl train` says that after its first steps:\n  \
+         frugl new reviews.csv --job labels --model {} --weights {} --budget {} -o my-big-ai\n  \
+         frugl train my-big-ai{cuda}\n\
          {budget} `frugl new` trains on the length that your texts need, up to {CONTEXT} tokens \
          without --context.\n\
-         For another model change --model and --weights to those of its row. After its first \
-         steps `frugl train` says how long the rest takes.\n",
+         For another model change --model and --weights to those of its row.\n",
+        downloads(m),
         m.id,
         t.weights.dtype(),
         crate::job::size(c.room),
@@ -492,12 +509,15 @@ mod tests {
         let said = table(&models, &trains, &c);
         assert!(said.contains(&format!("* {}", m.id)), "{said}");
         let start = format!(
-            "--model {} --weights {} --budget {}MiB -o my-ai\n  frugl train my-ai\n",
+            "--model {} --weights {} --budget {}MiB -o my-big-ai\n  frugl train my-big-ai\n",
             m.id,
             t.weights.dtype(),
             c.room >> 20
         );
         assert!(said.contains(&start), "{said}");
+        // The small one goes first.
+        let small = said.find("--job labels -o my-ai\n").unwrap();
+        assert!(small < said.find(&start).unwrap(), "{said}");
         for context in [128, 256, 512] {
             let planner = Planner {
                 name: m.id.into(),

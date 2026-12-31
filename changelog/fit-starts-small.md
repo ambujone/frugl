@@ -1,0 +1,1 @@
+- Start small and see in minutes what your examples teach: `frugl fit` prints the commands for the smallest model first and then those for the biggest one that your computer can teach.
