@@ -205,6 +205,7 @@ Run the commands in the folder that [holds `examples`](install.md#get-the-exampl
 - <a id="pictures-with-qwen-35"></a>[Pictures with Qwen 3.5](run-qwen.md#pictures-with-qwen-35)
 - <a id="qwen38-27b"></a>[Qwen3.8-27B](run-qwen.md#qwen38-27b)
 - <a id="qwen-35-with-a-mixture-of-experts"></a>[Qwen 3.5 with a mixture of experts](run-qwen.md#qwen-35-with-a-mixture-of-experts)
+- <a id="teach-a-35b-model-in-6-gib-of-memory"></a>[Teach a 35B model in 6 GiB of memory](run-qwen.md#teach-a-35b-model-in-6-gib-of-memory)
 - <a id="qwen4-35b-a3b"></a>[Qwen4-35B-A3B](run-qwen.md#qwen4-35b-a3b)
 - <a id="inkling-2-mini"></a>[Inkling-2-Mini](run-qwen.md#inkling-2-mini)
 - <a id="zaya15"></a>[ZAYA1.5](run-qwen.md#zaya15)

@@ -190,21 +190,23 @@ frugl plan moe35.frugl --backend cuda
 LoRA adapts the attention and the Gated DeltaNets. The experts stay frozen, so `--lora-targets` refuses
 `gate`, `up`, `down` and `all`. frugl shows these models no pictures.
 
-#### Teach a 35B model on a computer with 8 GB of memory
+### Teach a 35B model in 6 GiB of memory
 
-All 36 billion weights of [Qwen3.5-35B-A3B](https://huggingface.co/Qwen/Qwen3.5-35B-A3B) took part in a LoRA
-run that was held to 6 GiB of memory, on a server with 4 cores and no graphics card. The weights stay on the
-disk. These two commands do it:
+**A 35B model learned to answer requests in 6 GiB of memory without a graphics card.** After 30 steps on 1,920
+requests to a home assistant the loss on 128 others went from 6.48 to 0.31. That was
+[Qwen3.5-35B-A3B](https://huggingface.co/Qwen/Qwen3.5-35B-A3B), held to 6 GiB of memory on a server with 4
+cores. The weights stay on the disk. Three commands do it:
 
 ```
-frugl new Qwen/Qwen3.5-35B-A3B --lora 16 --chat --weights q4 --batch 64 --rows 16 --context 64 -o my.frugl
-frugl train my.frugl --tokenizer ~/.cache/frugl/hf/Qwen/Qwen3.5-35B-A3B/tokenizer.json --save my.ck
+frugl download Qwen/Qwen3.5-35B-A3B --no-weights
+frugl new Qwen/Qwen3.5-35B-A3B --lora 16 --chat --weights q4 --batch 64 --context 64 -o my.frugl
+frugl train my.frugl --steps 30 --tokenizer tokenizer.json --save my.ck
 ```
 
-`train.jsonl` and `val.jsonl` go next to `my.frugl`. The first command prints the second one. If the weights
-do not fit in the memory, `frugl train` leaves them on the disk by itself. Before it downloads them it says
-how much of the disk the run takes and how long a step takes on your computer. Then it brings one file at a
-time. [How it works](more-than-your-card-holds.md#a-step-on-the-cpu-that-reads-the-disk).
+The first one prints a folder. Put `train.jsonl` and `val.jsonl` there and run the other two in it. If the
+weights do not fit in the memory, `frugl train` leaves them on the disk by itself. Before it downloads them it
+says how much of the disk the run takes and how long a step takes on your computer. Then it brings one file at
+a time. [How it works](more-than-your-card-holds.md#a-model-of-122-billion-parameters).
 
 On Linux and macOS one script does all of it on 1,920 requests to a home assistant. It checks the memory and
 the disk first and writes tokens an hour, memory and held-out loss into `result.json`:
