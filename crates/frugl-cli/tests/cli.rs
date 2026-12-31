@@ -15392,14 +15392,15 @@ fn new_job_fields_reads_a_folder_of_texts() {
             i + 1
         );
     }
-    let run = |data: &str, out: &str| {
+    let named = |data: &str, out: &str, more: &[&str]| {
         let mut run = Command::new(env!("CARGO_BIN_EXE_frugl"));
         run.current_dir(&dir);
         run.args([
             "new", data, "--job", "fields", "--model", "model", "-o", out,
         ]);
-        run.output().unwrap()
+        run.args(more).output().unwrap()
     };
+    let run = |data: &str, out: &str| named(data, out, &[]);
     let error = |data: &str| {
         let out = run(data, "x");
         assert!(!out.status.success() && !dir.join("x").exists());
@@ -15432,6 +15433,29 @@ fn new_job_fields_reads_a_folder_of_texts() {
         "{e}"
     );
     std::fs::write(dir.join("bills.csv"), &table).unwrap();
+    // A text of its own in the table is the text, and no file takes its place.
+    let labels = ["--label", "Shop", "--label", "Total", "--label", "Kind"];
+    let beside: String = (table.lines().enumerate())
+        .map(|(i, l)| match i {
+            0 => format!("{l},Text\n"),
+            _ => format!("{l},bill {i}\n"),
+        })
+        .collect();
+    std::fs::write(dir.join("beside.csv"), beside).unwrap();
+    let said = stdout(named("beside.csv", "beside", &labels));
+    assert!(said.contains("the text from \"Text\""), "{said}");
+    assert!(!said.contains("The texts are the files"), "{said}");
+    // Unless that column has the names of the files.
+    std::fs::write(dir.join("named.csv"), table.replacen("File", "Text", 1)).unwrap();
+    let said = stdout(named("named.csv", "named", &labels));
+    assert!(said.contains("The texts are the files in bills"), "{said}");
+    // A file that is no text is a row with a problem.
+    let third = bills.join("bill-03.txt");
+    let good = std::fs::read(&third).unwrap();
+    std::fs::write(&third, [b'a', 0xff, 0, 0xfe]).unwrap();
+    let e = String::from_utf8(named("bills.csv", "x", &labels).stderr).unwrap();
+    assert!(e.contains("Line 5: ") && e.contains("--skip-bad"), "{e}");
+    std::fs::write(&third, good).unwrap();
     let said = stdout(run("bills.csv", "out"));
     for want in [
         "the text from \"File\", the fields from \"Shop\", \"Total\" and \"Kind\". The texts are the \
