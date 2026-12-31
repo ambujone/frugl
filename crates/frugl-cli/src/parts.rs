@@ -2,7 +2,7 @@
 
 use crate::list;
 
-/// `frugl parts`: the parts that come with frugl, or the source of one.
+/// `frugl parts`: the parts that come with frugl, or the source of those named.
 pub fn parts(args: &[String]) -> Result<(), String> {
     let names = frugl_front::PARTS.map(|(name, _)| name);
     match args {
@@ -21,16 +21,21 @@ pub fn parts(args: &[String]) -> Result<(), String> {
             );
             Ok(())
         }
-        [name] => match frugl_front::PARTS.iter().find(|(n, _)| n == name) {
-            Some((_, src)) => {
-                print!("{src}");
-                Ok(())
-            }
-            None => Err(format!(
-                "no part is called `{name}`, there are {}",
-                list(&names)
-            )),
-        },
-        _ => Err("parts takes one name".into()),
+        named => {
+            let source = |name: &String| {
+                let part = frugl_front::PARTS.iter().find(|(n, _)| n == name);
+                part.map(|(_, src)| *src).ok_or_else(|| {
+                    format!(
+                        "no part is called `{name}`, there are {}. What the language has built in, \
+                         such as `causal_mask(scores, window = 8)`, is in \
+                         https://ambujone.github.io/frugl/language.md",
+                        list(&names)
+                    )
+                })
+            };
+            let sources: Vec<&str> = named.iter().map(source).collect::<Result<_, _>>()?;
+            print!("{}", sources.join("\n"));
+            Ok(())
+        }
     }
 }

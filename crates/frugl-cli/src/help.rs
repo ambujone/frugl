@@ -33,7 +33,7 @@ usage:
                                frugl score --sort. The rows for a person to
                                check come first. They have \"a person\" in
                                the column \"goes to\"
-  frugl parts [NAME]           list the functions and the optimizer that
+  frugl parts [NAMES]          list the functions and the optimizer that
                                come with frugl, or print one of them to
                                read or to copy into a program and change
   frugl check FILE [--like ORIGINAL.safetensors]

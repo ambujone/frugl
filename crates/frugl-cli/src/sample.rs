@@ -134,9 +134,19 @@ pub fn open_params(t: &frugl_train::Trainer, load: &Path) -> Result<frugl_train:
         .metadata()
         .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
     {
-        let from = match load.file_name().is_some_and(|n| n == "model.safetensors") {
-            true => "Copy it from the folder that `frugl download MODEL` prints",
-            false => "`frugl train` writes this file with --save",
+        let folder = match load.parent().map(Path::display).map(|d| d.to_string()) {
+            Some(d) if !d.is_empty() => crate::shell_arg(&d),
+            _ => ".".into(),
+        };
+        let from = match load.file_name().and_then(|n| n.to_str()) {
+            Some("model.safetensors") => {
+                "Copy it from the folder that `frugl download MODEL` prints".into()
+            }
+            Some("learned.safetensors") => format!(
+                "`frugl train {folder}` writes it. If that runs already wait for it with `frugl \
+                 status {folder} --wait 60`"
+            ),
+            _ => "`frugl train` writes this file with --save".to_string(),
         };
         return Err(format!(
             "{}: No such file or directory. {from}",
