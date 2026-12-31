@@ -23,9 +23,9 @@ the internet, pick the accelerator GPU T4 x2 and run this in a cell:
 
 The script takes one of the two GPUs, installs frugl, downloads the model in 4 bits and trains a LoRA on 345 requests. Then
 `/kaggle/working` holds the adapter `lora.safetensors`, the score in `results.txt` and every answer in `answers.jsonl`.
-It takes a little over an hour with the download and the answers and ends itself after at most 135 minutes.
+It took 74 minutes with the download and the answers and ends itself after at most 135 minutes.
 
-One run on a Tesla T4 on 30 December 2026:
+Measured on a Tesla T4 on 30 December 2026. A second run with these two lines gave the same adapter, byte for byte:
 
 | | |
 |---|---|
