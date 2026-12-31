@@ -3065,36 +3065,44 @@ static inline void frugl_picked_each(uint8_t *args, ptrdiff_t lo, ptrdiff_t hi, 
     }
 }
 
-/* The batches of matrices [lo, hi) of x->start. Those of a matrix are one
- * GEMM with all of their rows, which are copied next to each other. */
+/* The most floats of A and C that a thread copies for a GEMM of joined batches,
+ * 4 MiB. The plan does not count them. */
+#define FRUGL_PICKED_FLOATS (1 << 20)
+
+/* The batches of matrices [lo, hi) of x->start. Those of a matrix are GEMMs
+ * with the rows of as many as FRUGL_PICKED_FLOATS holds, which are copied next
+ * to each other. */
 static inline void frugl_picked_joined(uint8_t *args, ptrdiff_t lo, ptrdiff_t hi, int *status)
 {
     const frugl_picks *x = (const frugl_picks *)args;
     int m = x->g->m, n = x->g->n, k = x->g->k, r;
-    ptrdiff_t t, i;
-    for (t = lo; t < hi; t++) {
-        const int *p = x->order + x->start[t];
-        ptrdiff_t count = x->start[t + 1] - x->start[t], rows = count * m;
-        float *a = count > 1 ? (float *)malloc(sizeof(float) * (size_t)rows * ((size_t)k + n)) : NULL;
-        float *c = a + (a ? rows * k : 0);
-        frugl_gemm g = frugl_picked(x, *p, status);
-        if (!a) {
+    ptrdiff_t each = (ptrdiff_t)m * ((ptrdiff_t)k + n), t, i, first, end;
+    ptrdiff_t most = each < FRUGL_PICKED_FLOATS ? FRUGL_PICKED_FLOATS / each : 1;
+    for (t = lo; t < hi; t++)
+        for (first = x->start[t]; first < x->start[t + 1]; first = end) {
+            const int *p = x->order + first;
+            ptrdiff_t left = x->start[t + 1] - first, count = left < most ? left : most;
+            float *a = count > 1 ? (float *)malloc(sizeof(float) * (size_t)(count * each)) : NULL;
+            float *c = a + (a ? count * m * k : 0);
+            frugl_gemm g = frugl_picked(x, *p, status);
+            end = first + count;
+            if (!a) {
+                for (i = 0; i < count; i++)
+                    frugl_picked_each(args, p[i], p[i] + 1, status);
+                continue;
+            }
             for (i = 0; i < count; i++)
-                frugl_picked_each(args, p[i], p[i] + 1, status);
-            continue;
+                for (r = 0; r < m; r++)
+                    memcpy(a + (i * m + r) * k, g.a + p[i] * x->next_a + (ptrdiff_t)r * g.lda,
+                           sizeof(float) * (size_t)k);
+            g.a = a, g.lda = k, g.c = c, g.ldc = n, g.m = (int)(count * m);
+            frugl_picked_run(&g);
+            for (i = 0; i < count; i++)
+                for (r = 0; r < m; r++)
+                    memcpy(x->g->c + p[i] * x->next_c + (ptrdiff_t)r * x->g->ldc,
+                           c + (i * m + r) * n, sizeof(float) * (size_t)n);
+            free(a);
         }
-        for (i = 0; i < count; i++)
-            for (r = 0; r < m; r++)
-                memcpy(a + (i * m + r) * k, g.a + p[i] * x->next_a + (ptrdiff_t)r * g.lda,
-                       sizeof(float) * (size_t)k);
-        g.a = a, g.lda = k, g.c = c, g.ldc = n, g.m = (int)rows;
-        frugl_picked_run(&g);
-        for (i = 0; i < count; i++)
-            for (r = 0; r < m; r++)
-                memcpy(x->g->c + p[i] * x->next_c + (ptrdiff_t)r * x->g->ldc, c + (i * m + r) * n,
-                       sizeof(float) * (size_t)n);
-        free(a);
-    }
 }
 
 /* For each batch p: C = alpha * op(A) * op(B) + beta * C, where B is matrix
@@ -3103,7 +3111,7 @@ static inline void frugl_picked_joined(uint8_t *args, ptrdiff_t lo, ptrdiff_t hi
  * f32, 1 for bf16, 2 for q8 and 3 for q4, with the scales s for the last two.
  *
  * Each batch has few rows, often the one of a token, and reading B takes
- * longer than multiplying it. So all batches that pick a matrix run as one GEMM
+ * longer than multiplying it. So the batches that pick a matrix run as one GEMM
  * where they can, and the pool takes several matrices at once. The portable
  * GEMM gives each row the same bits alone or with others. */
 FRUGL_GEMM_FN void frugl_sgemm_picked(frugl_pool *pool, int *status, const int32_t *ix,
