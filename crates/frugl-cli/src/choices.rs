@@ -282,6 +282,45 @@ fn comparable(t: &Trainer) -> bool {
     t.grpo.is_none() && t.devices == 1
 }
 
+/// Which plan of `step` a run without a budget took and what another one would
+/// give, if a clearly smaller or faster one exists. `fit` is its plan and
+/// `budget` what frugl chose for it. `command` shows all of them.
+pub fn taken(
+    t: &Trainer,
+    step: &Graph,
+    fit: &Fit,
+    budget: Option<u64>,
+    command: &str,
+) -> Option<String> {
+    if fit.base_bytes < LEAST || !comparable(t) {
+        return None;
+    }
+    let mut plans = t.plans(step, fit.target).ok()?;
+    let own = if fit.target.cuda() { CUDA_RESERVED } else { 0 };
+    let size = |f: &Fit| fmt_bytes(f.total_bytes() + own);
+    let see = format!("To choose: {command} --choices");
+    if budget.is_some() {
+        let fastest = plans.fit(None, None).ok()?;
+        let times = fit.time() / fastest.time();
+        return (times >= 1.05).then(|| {
+            format!(
+                "a step takes about {times:.1} times as long as with the fastest plan, which needs \
+                 {}. {see}",
+                size(&fastest)
+            )
+        });
+    }
+    let lean = plans.leanest().ok()?;
+    (lean.total_bytes() as f64 <= 0.9 * fit.total_bytes() as f64).then(|| {
+        format!(
+            "this is the fastest plan and needs {}. One of {} takes about {:.1} times as long. {see}",
+            size(fit),
+            size(&lean),
+            lean.time() / fit.time()
+        )
+    })
+}
+
 /// The options in `args` that change the step itself, each after a space.
 /// `frugl plan` and `frugl train` both take them.
 pub fn same(args: &[String]) -> String {

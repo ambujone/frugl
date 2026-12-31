@@ -587,14 +587,14 @@ fn changed(p: &Path) -> String {
 }
 
 /// The options in `args` that change how a run rounds and the BLAS of the
-/// environment, each after a space. `chosen` is the budget that the run chose
+/// environment, each after a space. `chosen` is what the run chose
 /// for the memory that is free, in place of one in `args`.
-pub fn rounding(args: &[String], chosen: Option<crate::train::Chosen>) -> String {
+pub fn rounding(args: &[String], chosen: &[crate::train::Chosen]) -> String {
     let mut out = String::new();
     for (k, a) in args.iter().enumerate() {
         let words = match a.as_str() {
             "--portable-gemm" => 1,
-            "--budget" if chosen.is_some() => continue,
+            "--budget" if !chosen.is_empty() => continue,
             "--weights" | "--gemm" | "--matmul" | "--budget" | "--host-memory" | "--disk" => 2,
             _ => continue,
         };
@@ -602,7 +602,7 @@ pub fn rounding(args: &[String], chosen: Option<crate::train::Chosen>) -> String
             out += &format!(" {w}");
         }
     }
-    if let Some((option, bytes)) = chosen {
+    for (option, bytes) in chosen {
         out += &format!(" {option} {bytes}");
     }
     if let Some(blas) = std::env::var("FRUGL_BLAS").ok().filter(|v| !v.is_empty()) {

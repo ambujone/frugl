@@ -2550,6 +2550,12 @@ fn a_step_that_does_not_fit_gets_a_budget() {
     // One that fits runs as planned, with a note if it leaves CUDA little.
     let (ran, text) = run(&[], step + reserved);
     assert!(ran && !text.contains("--budget"), "{text}");
+    // It says what a smaller plan would give and how to choose one.
+    let choice = "this is the fastest plan and needs ";
+    let to_choose = format!("To choose: frugl plan {large} --backend cuda --choices\n");
+    assert!(text.contains(choice) && text.contains(&to_choose), "{text}");
+    let (ran, text) = run(&["--budget", "none"], step + reserved);
+    assert!(ran && !text.contains(choice), "{text}");
     let (ran, text) = run(&[], step);
     let room = (step - reserved) / mib;
     let note = format!("so it may run out of memory. With --budget {room}MiB it fits");
