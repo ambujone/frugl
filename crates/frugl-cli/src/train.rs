@@ -719,7 +719,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         let params = from.as_ref().or(resume.as_ref().map(|r| &r.params));
         let (all, most) = params.map_or((0, 0), |p| p.downloads());
         if let Some(dir) = &cache {
-            from_disk::check_room(dir, disk + most)?;
+            from_disk::check_room(dir, disk + params.map_or(0, |p| p.room()))?;
             println!(
                 "the run takes {} of the disk",
                 crate::hub::megabytes(disk + most)

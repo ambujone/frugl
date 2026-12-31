@@ -198,16 +198,12 @@ impl OnDisk {
             return done;
         }
         let dir = self.weights.parent().unwrap_or(Path::new("."));
-        let others: Vec<_> = (std::fs::read_dir(dir)?.flatten())
-            .filter(|f| f.file_name().to_string_lossy().starts_with(STORED))
-            .collect();
-        let held = others.iter().filter_map(|f| Some(f.metadata().ok()?.len()));
-        let held: u64 = held.sum();
+        let held = kept_bytes(dir);
         if held == 0 || sys::free_bytes(dir).is_none_or(|free| free + held < bytes) {
             return done;
         }
-        for f in others {
-            std::fs::remove_file(f.path())?;
+        for path in kept(dir) {
+            std::fs::remove_file(path)?;
         }
         let done = lay(to.open(&self.weights));
         if done.is_err() {
@@ -280,6 +276,20 @@ impl OnDisk {
 
 /// The start of the names of what [`OnDisk`] keeps.
 const STORED: &str = "disk-";
+
+/// What [`OnDisk`] keeps in `dir`.
+fn kept(dir: &Path) -> impl Iterator<Item = PathBuf> {
+    let all = std::fs::read_dir(dir).into_iter().flatten();
+    all.filter_map(|e| Some(e.ok()?.path()))
+        .filter(|p| (p.file_name().and_then(|n| n.to_str())).is_some_and(|n| n.starts_with(STORED)))
+}
+
+/// The bytes of the weights in the cache folder `dir` that runs left there when
+/// they stopped. A run goes on with its own and has the room of all others.
+pub fn kept_bytes(dir: &Path) -> u64 {
+    let sizes = kept(dir).filter_map(|p| Some(p.metadata().ok()?.len()));
+    sizes.sum()
+}
 
 /// The files that `list` names, whose weights lie in the file `weights`. What it
 /// says without a whole last line or without the weights is not true and goes.
