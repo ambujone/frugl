@@ -78,7 +78,8 @@ count of its targets, such as `max(batch.adv)`, keeps each group by itself. A gr
 whose replies all score the same teaches nothing and the log counts these
 groups. With `accumulate` above 1 the step skips the work on them, except on the
 last group if all of them tie. A program with dropout or with a term in its loss
-that `batch.adv` does not multiply trains on them in full. The evaluation is the
+that `batch.adv` does not multiply trains on them in full. To train on the reward
+itself, read [`batch.reward`](language.md#the-train-block) in place of the advantage. The evaluation is the
 mean reward of a group of replies to each prompt of `val.jsonl`.
 
 Every token of a reply weighs the same in a step, as in TRL's `GRPOTrainer`

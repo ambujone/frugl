@@ -2164,7 +2164,10 @@ fn train_with(
         say!("{}", profile::table(report.src, &spent));
     }
     let (low, high) = range.take();
-    if let Some(line) = tied_line(&ties.take(), t.accumulate, low) {
+    // A loss of the rewards themselves learns from groups that tie.
+    if !t.reads_rewards()
+        && let Some(line) = tied_line(&ties.take(), t.accumulate, low)
+    {
         say!("{line}");
     }
     if let Some(line) = fell_line(&vals.take(), done, high - low, val_replies(t)) {

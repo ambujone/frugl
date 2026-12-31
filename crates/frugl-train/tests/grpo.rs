@@ -235,6 +235,45 @@ fn tied_groups_add_only_their_targets() {
     }
 }
 
+/// `batch.reward` is the reward that the command gave the reply of a target. A
+/// loss of it trains on tied groups, which agree on a reward that is not 0, in
+/// the shortest step that holds them. C draws, scores and learns the bits of
+/// the interpreter.
+#[test]
+fn a_loss_reads_the_rewards_themselves() {
+    let weight = ("* batch.adv)", "* (batch.reward - 0.25 * batch.mask))");
+    let score = "export LC_ALL=C\nwhile read -r l; do n=$((${#l} / 7 % 2)); \
+        echo \"{\\\"rewards\\\": [$((1 + n)), 1, 1, 1]}\"; done\n";
+    let m = program(&[weight]);
+    let (short, lengths, a) = trainer("raw", &m, true);
+    let (long, _, b) = trainer("raw-long", &m, false);
+    for dir in [&a, &b] {
+        std::fs::write(dir.join("score.sh"), score).unwrap();
+    }
+    assert!(lengths.len() > 2 && !lengths.contains(&0), "{lengths:?}");
+    let ((logs, x), (want, y)) = (interp(&short), interp(&long));
+    assert_eq!(told(&logs), told(&want));
+    assert_eq!(x.env.params, y.env.params);
+    let ties = |l: &Log| l.grpo.as_ref().unwrap().tied.len();
+    assert!(logs.iter().any(|l| ties(l) > 0));
+    // Every group trains, also one that ties.
+    let least = lengths.iter().min().unwrap();
+    assert!(logs.iter().all(|l| l.loss != 0.0 && l.tokens >= 4 * least));
+
+    if have_cc() {
+        let c = (short.build_with_rows(&portable(), Device::Cpu, 4, || {})).unwrap();
+        let mut got = Vec::new();
+        let run = short.run_c(&c, RunOptions::new(6, 3), |l| got.push(untimed(l)));
+        let run = run.unwrap();
+        assert_eq!(got, logs);
+        assert_eq!(run.env.params, x.env.params);
+        assert_eq!(run.env.states, x.env.states);
+    }
+    for dir in [a, b] {
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
 /// A loss that counts a target outside the replies, here with a term that
 /// `batch.adv` does not multiply, keeps the step of `T` tokens and trains on
 /// tied groups too.

@@ -638,6 +638,19 @@ to 0 than 2^-100 counts as 0. On CUDA and Metal one thread
 runs the steps of each column of `x`. The backward pass is made of the same scans, from the last step to the
 first.
 
+A decay of its own for each channel needs no other builtin. Move the channel to
+an axis before time, so each one is a scan of its own:
+
+```frugl
+// y[t] = exp(g) * y[t - 1] + x[t], with a g for each channel.
+fn leak(x: f32[8, 64, 32], g: f32[32]) -> f32[8, 64, 32] {
+  let one = ones(8, 32, 64, 1);
+  let each = x.permute(0, 2, 1).reshape(8, 32, 64, 1);
+  let y = decay_mul(one, one, each, g.reshape(1, 32, 1) * ones(8, 32, 64));
+  return y.reshape(8, 32, 64).permute(0, 2, 1);
+}
+```
+
 ### Picking the largest with `topk`
 
 ```frugl
@@ -1110,6 +1123,11 @@ returns one number. Two names are in scope in it, here for data of tokens:
   pushes up the replies that did better than their group and pushes down
   the others, averaged over the tokens that count:
   `sum(cross_entropy(forward(model, batch.idx), batch.tgt) * batch.adv) / sum(batch.mask)`.
+- `batch.reward` is `f32[B, T]`, the reward that the `reward` command gave the
+  reply of each target and 0 outside the replies. With it your loss sets the
+  scale and the baseline itself. Multiply the baseline by `batch.mask`, so that
+  the prompts and the padding stay at 0:
+  `sum(cross_entropy(forward(model, batch.idx), batch.tgt) * (batch.reward - 0.5 * batch.mask)) / sum(batch.mask)`.
 - `batch.image` is `f32[B, T, C]` and `batch.at` is `f32[B, T, 3]`. Only data
   with pictures has them: `tokens("file", B, T, image = C)`. `batch.image`
   holds the vector that a picture puts in the place of a token and 0 for the
@@ -1341,7 +1359,8 @@ on all of it. Each step draws a group of replies to each of `accumulate`
 prompts, as many at once as the `budget` holds, and runs the loss on each group
 with `batch.adv` set to each reply's advantage: how far its reward is above the
 group's mean, in standard deviations. A group whose replies all get the same
-reward adds nothing to the gradient, and the log counts these groups. The
+reward adds nothing to the gradient of a loss that `batch.adv` multiplies, and
+the log counts these groups. A loss of `batch.reward` learns from them too. The
 optimizer takes its step also when every group ties, as in TRL, so AdamW still
 moves the params by its momentum. An `eval` clause reports the mean reward of a
 group of replies to each of its prompts. The command has 300 seconds to score a

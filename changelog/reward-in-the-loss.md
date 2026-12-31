@@ -1,0 +1,1 @@
+- `batch.reward` gives a GRPO loss the reward of each reply as your command gave it, so the loss can set its own scale and baseline.

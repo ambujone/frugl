@@ -16,8 +16,8 @@ use crate::probe::{LIMIT, Watch, probe};
 use crate::reward::Reward;
 use crate::save::Keeper;
 use crate::{
-    Batch, Engine, Inputs, Log, Rng, RunOptions, Sampled, Source, Stop, TokenSampling, Trainer,
-    tell,
+    Batch, Engine, Inputs, Log, Rng, RunOptions, Sampled, Scored, Source, Stop, TokenSampling,
+    Trainer, tell,
 };
 use frugl_autodiff::sums_targets;
 use frugl_front::{Eval, Grpo};
@@ -48,11 +48,12 @@ pub struct GrpoLog {
     pub scoring: Duration,
 }
 
-/// A row of a batch with its advantage.
+/// A row of a batch with the reward and the advantage of its reply.
 #[derive(Clone)]
 struct Weighted {
     row: AgentRow,
     adv: f64,
+    reward: f64,
 }
 
 impl Trainer {
@@ -215,9 +216,11 @@ impl Trainer {
             // Without advantages every weight is 0, so the group adds
             // nothing to the gradients.
             let adv = adv.unwrap_or_else(|| vec![0.0; n]);
-            let rows: Vec<Weighted> = (group.into_iter().zip(adv))
-                .flat_map(|(d, adv)| d.rows.into_iter().map(move |row| (row, adv)))
-                .map(|(row, adv)| Weighted { row, adv })
+            let rows: Vec<Weighted> = (group.into_iter().zip(adv).zip(rewards))
+                .flat_map(|((d, adv), reward)| {
+                    let of = move |row| Weighted { row, adv, reward };
+                    d.rows.into_iter().map(of)
+                })
                 .collect();
             groups.push((teaches, rows));
         }
@@ -280,6 +283,7 @@ impl Trainer {
             all.push(Weighted {
                 row: AgentRow::new(&[0], &[0]),
                 adv: 0.0,
+                reward: 0.0,
             });
         }
         // The loss of a batch without a row divides 0 by 0. A row in both
@@ -292,6 +296,11 @@ impl Trainer {
         (0..n)
             .map(|i| batch_of(b, t, &all[at(i)..at(i + 1)]))
             .collect()
+    }
+
+    /// Whether the loss reads `batch.reward`.
+    pub fn reads_rewards(&self) -> bool {
+        self.fwd.inputs.iter().any(|i| i.name == crate::REWARD)
     }
 
     /// Whether a group that ties has a loss of 0 and no gradient: each term
@@ -497,14 +506,15 @@ fn row_of(prompt: &[u32], s: &Sampled) -> AgentRow {
     AgentRow::new(prompt, &reply)
 }
 
-/// The batch of at most `b` rows of `t` tokens, each with its advantage and
-/// padded to `t`. A target that the model wrote counts in `batch.mask` and
-/// is weighted by the advantage in `batch.adv`.
+/// The batch of at most `b` rows of `t` tokens, each padded to `t`. A target
+/// that the model wrote counts in `batch.mask`, is weighted by the advantage
+/// in `batch.adv` and has its reward in `batch.reward`.
 fn batch_of(b: usize, t: usize, rows: &[Weighted]) -> Batch {
     let n = b * t;
     let (mut idx, mut tgt) = (vec![0.0; n], vec![0.0; n]);
     let (mut mask, mut weights) = (vec![0.0; n], vec![0.0; n]);
-    for (r, Weighted { row, adv }) in rows.iter().enumerate() {
+    let mut rewards = vec![0.0; n];
+    for (r, Weighted { row, adv, reward }) in rows.iter().enumerate() {
         for i in 0..row.tokens.len().saturating_sub(1).min(t) {
             let at = r * t + i;
             idx[at] = row.tokens[i] as f64;
@@ -512,6 +522,7 @@ fn batch_of(b: usize, t: usize, rows: &[Weighted]) -> Batch {
             if row.wrote[i + 1] {
                 mask[at] = 1.0;
                 weights[at] = *adv;
+                rewards[at] = *reward;
             }
         }
     }
@@ -519,7 +530,10 @@ fn batch_of(b: usize, t: usize, rows: &[Weighted]) -> Batch {
         idx,
         tgt,
         mask: Some(mask),
-        adv: Some(weights),
+        adv: Some(Scored {
+            adv: weights,
+            reward: rewards,
+        }),
     }
 }
 
@@ -558,8 +572,8 @@ mod tests {
     use super::{Weighted, advantages, batch_of, finetuned, reply_budget, row_of};
     use crate::json::Json;
     use crate::{
-        AgentRow, Batch, Engine, Inputs, Interp, Lora, NewOptions, RunOptions, Sampled, Stop,
-        Trainer, Tune, hf_program,
+        AgentRow, Batch, Engine, Inputs, Interp, Lora, NewOptions, RunOptions, Sampled, Scored,
+        Stop, Trainer, Tune, hf_program,
     };
 
     #[test]
@@ -592,6 +606,7 @@ mod tests {
                 &[Weighted {
                     row: row_of(&prompt, &reply),
                     adv: 2.0,
+                    reward: 5.0,
                 }],
             );
             let ends = match reply.stop {
@@ -607,8 +622,9 @@ mod tests {
                 .map(|i| b.tgt[i])
                 .collect();
             assert_eq!(trained, scored);
-            let adv = b.adv.unwrap();
-            assert!((0..t).all(|i| adv[i] == 2.0 * mask[i]));
+            let given = b.adv.unwrap();
+            assert!((0..t).all(|i| given.adv[i] == 2.0 * mask[i]));
+            assert!((0..t).all(|i| given.reward[i] == 5.0 * mask[i]));
         }
     }
 
@@ -836,6 +852,7 @@ mod tests {
         let row = |prompt: &[u32], reply: &[u32], adv| Weighted {
             row: AgentRow::new(prompt, reply),
             adv,
+            reward: 0.0,
         };
         let rows = [
             row(&[5, 9], &[20, 21, 1], 1.0),
@@ -922,6 +939,7 @@ mod tests {
         let row = |prompt: &[u32], reply: &[u32], adv| Weighted {
             row: AgentRow::new(prompt, reply),
             adv,
+            reward: 0.0,
         };
         let [long, short] = [
             row(&[5, 9], &[20, 21, 22, 1], 1.0),
@@ -1055,7 +1073,7 @@ mod tests {
             t.fit(None).unwrap();
             let off = |sample: bool| {
                 let (mut idx, mut tgt) = (Vec::new(), Vec::new());
-                let (mut mask, mut weights) = (Vec::new(), Vec::new());
+                let (mut mask, mut adv, mut reward) = (Vec::new(), Vec::new(), Vec::new());
                 let mut scored = Vec::new();
                 for (prompt, replies, rewards) in &groups[..n] {
                     let mut adv = advantages(rewards).unwrap();
@@ -1065,10 +1083,11 @@ mod tests {
                         let std = (squares / 3.0).sqrt();
                         adv = rewards.map(|r| (r - mean) / (std + 1e-4)).to_vec();
                     }
-                    let rows: Vec<Weighted> = (replies.iter().zip(adv))
-                        .map(|(r, adv)| Weighted {
+                    let rows: Vec<Weighted> = (replies.iter().zip(adv).zip(rewards))
+                        .map(|((r, adv), &reward)| Weighted {
                             row: row_of(prompt, r),
                             adv,
+                            reward,
                         })
                         .collect();
                     scored.push((true, rows));
@@ -1082,13 +1101,15 @@ mod tests {
                     idx.extend(b.idx);
                     tgt.extend(b.tgt);
                     mask.extend(b.mask.unwrap());
-                    weights.extend(b.adv.unwrap());
+                    let given = b.adv.unwrap();
+                    adv.extend(given.adv);
+                    reward.extend(given.reward);
                 }
                 let batch = Batch {
                     idx,
                     tgt,
                     mask: Some(mask),
-                    adv: Some(weights),
+                    adv: Some(Scored { adv, reward }),
                 };
                 let o = RunOptions {
                     from: Some(finetuned::start(&m)),

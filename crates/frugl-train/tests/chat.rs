@@ -256,7 +256,10 @@ fn the_loss_reads_the_weights_of_the_batch() {
     let batch = c.rows.batch(&[0, 1], 32);
     let mask = batch.mask.clone().unwrap();
     let with = |adv: Option<Vec<f64>>| frugl_train::Batch {
-        adv,
+        adv: adv.map(|adv| frugl_train::Scored {
+            reward: adv.clone(),
+            adv,
+        }),
         ..batch.clone()
     };
     let env = weighted.start_env::<f64>(RunOptions::new(0, 3)).unwrap();

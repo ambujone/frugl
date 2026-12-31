@@ -91,8 +91,8 @@ pub use checkpoint::{
 };
 pub use columns::Columns;
 pub use data::{
-    Batch, Data, Ids, Lines, Prompts, Rng, Rows, Source, Tokens, Vocab, batch, question_and_answer,
-    read_data, write_tokens,
+    Batch, Data, Ids, Lines, Prompts, Rng, Rows, Scored, Source, Tokens, Vocab, batch,
+    question_and_answer, read_data, write_tokens,
 };
 pub use frugl_codegen_c::{BLAS_VAR, GemmLib};
 pub use frugl_codegen_cuda::RESERVED as CUDA_RESERVED;
@@ -1981,7 +1981,10 @@ impl Trainer {
                         idx: part(&b.idx),
                         tgt: part(&b.tgt),
                         mask: b.mask.as_deref().map(part),
-                        adv: b.adv.as_deref().map(part),
+                        adv: b.adv.as_ref().map(|w| Scored {
+                            adv: part(&w.adv),
+                            reward: part(&w.reward),
+                        }),
                     }),
                     None => self.next_batch(at),
                 };
@@ -2169,7 +2172,7 @@ impl Trainer {
         let [rows, t] = self.shape;
         let rows = rows * batches;
         let mask = b.mask.as_ref().map_or(rows * t, Vec::len);
-        let adv = b.adv.as_ref().map_or(rows * t, Vec::len);
+        let adv = (b.adv.as_ref()).map_or([rows * t; 2], |w| [w.adv.len(), w.reward.len()]);
         if b.idx.len() != rows * t || b.tgt.len() != rows * t || mask != rows * t {
             return Err(format!(
                 "a batch of {rows}x{t} tokens needs {} tokens and targets, got {} and {}",
@@ -2178,10 +2181,12 @@ impl Trainer {
                 b.tgt.len()
             ));
         }
-        if adv != rows * t {
+        if adv != [rows * t; 2] {
             return Err(format!(
-                "a batch of {rows}x{t} tokens needs {} weights in `batch.adv`, got {adv}",
-                rows * t
+                "a batch of {rows}x{t} tokens needs {} weights in `batch.adv` and rewards, got {} and {}",
+                rows * t,
+                adv[0],
+                adv[1]
             ));
         }
         Ok(())
@@ -3384,6 +3389,9 @@ fn set_batch<F: Float>(
     if g.inputs.iter().any(|i| i.name == ADV) {
         set(g, env, ADV, shape.clone(), &batch.adv())?;
     }
+    if g.inputs.iter().any(|i| i.name == REWARD) {
+        set(g, env, REWARD, shape.clone(), &batch.reward())?;
+    }
     set(g, env, "tgt", shape, &batch.tgt)
 }
 
@@ -3405,6 +3413,9 @@ const MASK: &str = "mask";
 
 /// The name of the input that `batch.adv` reads.
 const ADV: &str = "adv";
+
+/// The name of the input that `batch.reward` reads.
+const REWARD: &str = "reward";
 
 fn set<F: Float>(
     g: &Graph,
