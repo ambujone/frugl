@@ -16,7 +16,7 @@ use crate::table::{self, Bad, Over};
 use crate::web::TempDir;
 use crate::{hub, pictures, sha256, shell_arg, tune};
 use frugl_train::json::Json;
-use frugl_train::names::{CONFIG, TOKENIZER, WEIGHTS, model_file, with_names};
+use frugl_train::names::{CONFIG, TOKENIZER, WEIGHTS, model_file};
 use frugl_train::{Conversation, Rng, Role, Weights};
 use rows::{Found, Row, Source};
 pub use rows::{in_files, is_text_file, of_fields};
@@ -1675,8 +1675,7 @@ fn open(o: &Options, mut found: Found) -> Result<Next, String> {
             false => frugl_train::hf_program,
         };
         let write = |new: &frugl_train::NewOptions| {
-            let src = program(&config, new).map_err(|e| format!("{}: {e}", path.display()))?;
-            Ok::<_, String>(with_names(src, &o.out))
+            program(&config, new).map_err(|e| format!("{}: {e}", path.display()))
         };
         let mut src = match gguf {
             Some(_) => frugl_train::beside_gguf(&lora_on_gguf(&o.out, &new, write)?),

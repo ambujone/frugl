@@ -37,15 +37,6 @@ pub fn model_file(dir: &Path, name: &str) -> PathBuf {
     dir.join(name_of(|f| dir.join(f).exists(), name))
 }
 
-/// The program `src` for the model in `dir` with the names of its tokenizer and
-/// its weights.
-pub fn with_names(src: String, dir: &Path) -> String {
-    let names = MISTRAL[1..].iter().map(|n| n.0);
-    names.fold(src, |src, name| {
-        src.replace(name, name_of(|f| dir.join(f).exists(), name))
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -67,20 +58,5 @@ mod tests {
             name(&own, "generation_config.json"),
             "generation_config.json"
         );
-    }
-
-    #[test]
-    fn a_program_names_the_files_of_its_model() {
-        let dir = std::env::temp_dir().join(format!("frugl-names-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let src = "from \"model.safetensors.index.json\"; // --tokenizer tokenizer.json, tokenizer_config.json\n";
-        assert_eq!(with_names(src.into(), &dir), src);
-        std::fs::write(dir.join("params.json"), "{}").unwrap();
-        assert_eq!(
-            with_names(src.into(), &dir),
-            "from \"consolidated.safetensors.index.json\"; // --tokenizer tekken.json, tokenizer_config.json\n"
-        );
-        assert_eq!(model_file(&dir, CONFIG), dir.join("params.json"));
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

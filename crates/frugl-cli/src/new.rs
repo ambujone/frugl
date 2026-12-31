@@ -4,7 +4,7 @@ use crate::help::unknown_option;
 use crate::options::{base_model, count, parse_weights};
 use crate::train::unused;
 use crate::{dir_of, file_error, hub, job, list, shell_arg, tune};
-use frugl_train::names::{CONFIG, INDEX, TOKENIZER, WEIGHTS, model_file, name_of, with_names};
+use frugl_train::names::{CONFIG, INDEX, TOKENIZER, WEIGHTS, model_file, name_of};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -173,10 +173,7 @@ pub fn new(path: &str, args: &[String]) -> Result<(), String> {
         true => frugl_train::hf_image_program,
         false => frugl_train::hf_program,
     };
-    let write = |o: &frugl_train::NewOptions| match write(&config, o) {
-        Ok(src) => Ok(with_names(src, dir)),
-        Err(e) => Err(format!("{path}: {e}")),
-    };
+    let write = |o: &frugl_train::NewOptions| write(&config, o).map_err(|e| format!("{path}: {e}"));
     let mut src = match unpacked.is_some() && lora.is_some() {
         true => lora_on_gguf(dir, &o, write)?,
         false => write(&o)?,
