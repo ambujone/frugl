@@ -231,8 +231,8 @@ python3 examples/small-computer/teach.py
 
 ### Ask it on the same computer
 
-**The computer that taught the 35B model answers with it, in 6 GiB of memory and without a graphics card.** Run
-this in the folder where you taught it:
+**The computer that taught the 35B model answers with it, in 6 GiB of memory and without a graphics card.** With
+[the newest code](install.md#the-newest-code) run this in the folder where you taught it:
 
 ```
 frugl chat my.frugl --load my.ck --tokenizer tokenizer.json
