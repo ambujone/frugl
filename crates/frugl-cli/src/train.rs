@@ -4,9 +4,9 @@ use crate::datafile::shared_system;
 use crate::dir_of;
 use crate::help::unknown_option;
 use crate::options::{
-    Backend, Common, HOST_MEMORY_NEEDS, MATMUL_NEEDS_CUDA, check_output, host_memory, num,
-    parse_budget, parse_host_memory, parse_image_tokens, parse_matmul, passes_through, positive,
-    step_name,
+    Backend, Common, HOST_MEMORY_NEEDS, MATMUL_NEEDS_CUDA, check_output, check_windows,
+    host_memory, num, parse_budget, parse_host_memory, parse_image_tokens, parse_matmul,
+    passes_through, positive, step_name,
 };
 use crate::plan::{
     OnTwo, budget_place, check_free, fit_run, noting_slow_plan, on_cuda, on_two, on_two_cards,
@@ -573,10 +573,15 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     };
     let small = save.filter(|p| p.extension().is_some_and(|e| e == "safetensors"));
     let index = m.train.as_ref().and_then(|t| t.checkpoint.as_ref());
-    if let Some(index) = index.filter(|_| memory.is_some()) {
-        let files = crate::hub::OneAtATime::of(&program_dir(path).join(index))?;
-        t.files = files.map(|f| Arc::new(f) as _);
+    let files = match index.filter(|_| memory.is_some()) {
+        Some(index) => crate::hub::OneAtATime::of(&program_dir(path).join(index))?,
+        None => None,
+    };
+    if cfg!(windows) {
+        let disk = fit.hosted.as_ref().map_or(0, |h| h.disk);
+        check_windows(disk, files.as_ref().map(|f| f.id()))?;
     }
+    t.files = files.map(|f| Arc::new(f) as _);
     let mut resume = resumed.map(|p| t.open_checkpoint(p)).transpose()?;
     let what = |from: Option<&mut frugl_train::Params>| match (small, save, from) {
         (Some(p), _, mut from) => {

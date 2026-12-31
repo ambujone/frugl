@@ -725,6 +725,24 @@ pub fn host_memory(
     }
 }
 
+/// Why a run with `--host-memory` cannot start on Windows, where no file can hold
+/// a part of the memory of a run: its step reads `disk` bytes of weights from the
+/// disk, or the files of the model `later` are not all here.
+pub fn check_windows(disk: u64, later: Option<&str>) -> Result<(), String> {
+    match later {
+        _ if disk > 0 => Err(format!(
+            "this step reads {} of frozen weights from the disk, which frugl does only on Linux \
+             and macOS. Give a larger --host-memory",
+            frugl_plan::fmt_bytes(disk)
+        )),
+        Some(id) => Err(format!(
+            "on Windows frugl trains only from files that are here. Get those of the model with \
+             `frugl download {id}` first"
+        )),
+        None => Ok(()),
+    }
+}
+
 /// What `--host-memory` leaves out of a run in which no weights wait, if it is
 /// given: they are in the computer's memory while they load.
 pub fn passes_through(most: Option<u64>, fit: &frugl_plan::Fit) -> Option<String> {
@@ -846,4 +864,23 @@ pub fn check_writable(path: &Path) -> Result<(), String> {
         let _ = std::fs::remove_file(path);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A download does not help a step that reads from the disk, so that comes
+    /// first.
+    #[test]
+    fn windows_says_what_it_needs_before_a_run() {
+        assert_eq!(check_windows(0, None), Ok(()));
+        let e = check_windows(0, Some("o/m")).unwrap_err();
+        assert!(e.contains("`frugl download o/m` first"), "{e}");
+        for later in [None, Some("o/m")] {
+            let e = check_windows(3 << 30, later).unwrap_err();
+            assert!(e.contains("reads 3.00 GiB of frozen weights"), "{e}");
+            assert!(e.contains("Give a larger --host-memory"), "{e}");
+        }
+    }
 }
