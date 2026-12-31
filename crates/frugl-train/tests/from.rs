@@ -729,10 +729,9 @@ fn split_weights_load_from_their_index() {
         let e = t.load_from(&index).unwrap_err();
         assert!(e.ends_with(err), "{e}");
     };
-    let missing = std::fs::metadata(index.with_file_name("model-3.safetensors")).unwrap_err();
     bad(
         &map.replace("\"out\": \"model-2", "\"out\": \"model-3"),
-        &format!("model-3.safetensors: {}", frugl_train::io_message(&missing)),
+        "model-3.safetensors: No such file or directory. The index names it, so put it next to it",
     );
     bad(
         &map.replace("\"out\": \"model-2", "\"out\": \"model-1"),

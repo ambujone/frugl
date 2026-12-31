@@ -170,6 +170,7 @@ impl SafeTensors<std::fs::File> {
         for f in &names {
             let at = dir.join(f);
             let shard = match from.filter(|_| !at.exists()) {
+                None if !at.exists() => return Err(missing(dir, f)),
                 None => {
                     later.push((f.to_string(), 0));
                     SafeTensors::stored(&at)
@@ -376,6 +377,21 @@ impl Seek for Reader<'_> {
         self.at = at;
         Ok(at)
     }
+}
+
+/// The error of a command that reads the files of the index in `dir`, of which
+/// `file` is not there. One of a model that frugl got was deleted after a run that
+/// brings them one at a time.
+fn missing(dir: &std::path::Path, file: &str) -> String {
+    let mut names = dir.iter().rev().filter_map(|n| n.to_str());
+    let next = match (names.next(), names.next(), names.next()) {
+        (Some(name), Some(owner), Some("hf")) => format!(
+            "`frugl train` brings the files of this model one at a time. For all of them run: \
+             frugl download {owner}/{name}"
+        ),
+        _ => "The index names it, so put it next to it".into(),
+    };
+    format!("{file}: No such file or directory. {next}")
 }
 
 /// Whether the first bytes of a file are the start of a safetensors
@@ -1239,6 +1255,24 @@ mod tests {
             let index = format!(r#"{{"weight_map": {{"a": "{f}"}}}}"#);
             assert!(index_files(index.as_bytes()).is_err(), "{f}");
         }
+    }
+
+    #[test]
+    fn a_file_that_is_not_there_says_how_to_get_it() {
+        let temp = std::env::temp_dir().join(format!("frugl-gone-{}", std::process::id()));
+        for (folder, says) in [
+            ("hf/o/m", "run: frugl download o/m"),
+            ("mine", "put it next to it"),
+        ] {
+            let dir = temp.join(folder);
+            std::fs::create_dir_all(&dir).unwrap();
+            let index = dir.join("index.json");
+            std::fs::write(&index, r#"{"weight_map": {"w": "1.safetensors"}}"#).unwrap();
+            let e = SafeTensors::open_index(&index).err().unwrap();
+            assert!(e.starts_with("1.safetensors: No such file"), "{e}");
+            assert!(e.ends_with(says), "{e}");
+        }
+        std::fs::remove_dir_all(&temp).unwrap();
     }
 
     /// Searching a list for each tensor of an index took minutes with this
