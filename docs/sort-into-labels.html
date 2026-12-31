@@ -21,7 +21,7 @@
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="guides.css">
 <script src="guides.js" defer></script>
-<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Sort texts into labels", "description": "Teach a small AI to sort mail, tickets or reviews into your own labels. It learned from 60 reviews and got 467 of 500 new ones right. Runs on your computer.", "url": "https://ambujone.github.io/frugl/sort-into-labels.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/sort-into-labels.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-22T11:52:44+07:00", "dateModified": "2026-12-31T08:42:08Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Sort texts into labels", "item": "https://ambujone.github.io/frugl/sort-into-labels.html"}]}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Sort texts into labels", "description": "Teach a small AI to sort mail, tickets or reviews into your own labels. It learned from 60 reviews and got 467 of 500 new ones right. Runs on your computer.", "url": "https://ambujone.github.io/frugl/sort-into-labels.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/sort-into-labels.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-22T11:52:44+07:00", "dateModified": "2026-12-31T11:50:07Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Sort texts into labels", "item": "https://ambujone.github.io/frugl/sort-into-labels.html"}]}]}</script>
 </head>
 <body>
 <a class="skip" href="#text">Go to the text</a>
@@ -67,7 +67,7 @@ Your texts can be mail, tickets or complaints. The AI learns from a list that yo
 </b></code></pre></div>
 <p>Does <code>pip</code> not work? There are <a href="install.html">other ways to install</a>.</p>
 <p><code>frugl new</code> downloads a small open model (269 MB) and writes the folder <code>reviews</code>. <code>frugl train</code> teaches it and
-says how long that takes. Now sort a new text:</p>
+says after its first steps how long the rest takes. Now sort a new text:</p>
 <div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy 2 commands</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">echo</i> <i class="s">"The food was cold and nobody said sorry."</i> &gt; new.txt
 </b><b><i class="k">frugl</i> predict reviews new.txt
 </b></code></pre></div>
@@ -88,8 +88,9 @@ Where is my parcel?,delivery
 </b><b><i class="k">frugl</i> train tickets
 </b></code></pre></div>
 <p><code>frugl new</code> counts the rows of each label. Take 60 rows or more for two clear labels. Take 20 or more for each
-label if you have several. The AI rarely gives a label that has few rows. Add rows for it or merge it with a
-similar label.</p>
+label if you have several. It also trains with fewer. The AI then gives such a label more rarely: add rows for it or merge it
+with a similar label. <code>frugl score</code> below shows how many it gets right.</p>
+<p><code class=long>frugl predict tickets new.txt</code> then labels new texts, one on each line of <code>new.txt</code>.</p>
 <p>If frugl cannot tell which column is which, it prints the command to paste. <a href="train-on-your-spreadsheet.html#the-rules-for-your-file">The rules for your
 file</a> say what it does with empty rows and long texts.</p>
 <a id="4-ask-each-kept-back-text-on-its-own"></a><a id="5-score-it"></a><a id="6-see-what-your-model-gains"></a>
@@ -123,7 +124,7 @@ person</a>.</li>
 <a href="train-on-your-spreadsheet.html"><span>Guide before</span><strong>Excel and CSV files</strong></a>
 </nav>
 <footer>
-<p>Last change on <time datetime="2026-12-31T08:42:08Z">31 December 2026</time>. <a href="sort-into-labels.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/sort-into-labels.md">correct it on GitHub</a>.</p>
+<p>Last change on <time datetime="2026-12-31T11:50:07Z">31 December 2026</time>. <a href="sort-into-labels.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/sort-into-labels.md">correct it on GitHub</a>.</p>
 <p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
 </main>

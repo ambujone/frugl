@@ -21,7 +21,7 @@
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="guides.css">
 <script src="guides.js" defer></script>
-<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Run and fine-tune Qwen3, Qwen 3.5 and Qwen4", "description": "Run and fine-tune Qwen2.5, Qwen3, Qwen 3.5, Qwen3.8 and Qwen4 on your own computer. Get the command and the memory for each, also for mixtures of experts.", "url": "https://ambujone.github.io/frugl/run-qwen.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/run-qwen.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T15:45:37+07:00", "dateModified": "2026-12-31T09:47:44Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Run and fine-tune Qwen3, Qwen 3.5 and Qwen4", "item": "https://ambujone.github.io/frugl/run-qwen.html"}]}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Run and fine-tune Qwen3, Qwen 3.5 and Qwen4", "description": "Run and fine-tune Qwen2.5, Qwen3, Qwen 3.5, Qwen3.8 and Qwen4 on your own computer. Get the command and the memory for each, also for mixtures of experts.", "url": "https://ambujone.github.io/frugl/run-qwen.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/run-qwen.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T15:45:37+07:00", "dateModified": "2026-12-31T11:50:14Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Run and fine-tune Qwen3, Qwen 3.5 and Qwen4", "item": "https://ambujone.github.io/frugl/run-qwen.html"}]}]}</script>
 </head>
 <body>
 <a class="skip" href="#text">Go to the text</a>
@@ -216,6 +216,7 @@ layer and a token goes through 8 of them. See what a LoRA step takes on a graphi
 requests to a home assistant the loss on 128 others went from 6.48 to 0.31. That was
 <a href="https://huggingface.co/Qwen/Qwen3.5-35B-A3B">Qwen3.5-35B-A3B</a>, held to 6 GiB of memory on a server with 4
 cores. The weights stay on the disk. Three commands do it:</p>
+<p>This needs the newest code. <code class=long>pip install --force-reinstall git+https://github.com/ambujone/frugl</code> <a href="install.html#the-newest-code">builds it with Rust</a> in about two minutes.</p>
 <div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy 3 commands</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> download Qwen/Qwen3.5-35B-A3B <i class="o">--no-weights</i>
 </b><b><i class="k">frugl</i> new Qwen/Qwen3.5-35B-A3B <i class="o">--lora</i> 16 <i class="o">--chat</i> <i class="o">--weights</i> q4 <i class="o">--batch</i> 64 <i class="o">--context</i> 64 <i class="o">-o</i> my.frugl
 </b><b><i class="k">frugl</i> train my.frugl <i class="o">--steps</i> 30 <i class="o">--tokenizer</i> tokenizer.json <i class="o">--save</i> my.ck
@@ -225,7 +226,8 @@ weights do not fit in the memory, <code>frugl train</code> leaves them on the di
 says how much of the disk the run takes and how long a step takes on your computer. Then it brings one file at
 a time. <a href="more-than-your-card-holds.html#a-model-of-122-billion-parameters">How it works</a>.</p>
 <p>On Linux and macOS one script does all of it on 1,920 requests to a home assistant. It checks the memory and
-the disk first and writes tokens an hour, memory and held-out loss into <code>result.json</code>:</p>
+the disk first and writes tokens an hour, memory and held-out loss into <code>result.json</code>. Run it after
+<code class=long>git clone --depth 1 https://github.com/ambujone/frugl &amp;&amp; cd frugl</code>:</p>
 <div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy command</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">python3</i> examples/small-computer/teach.py
 </b></code></pre></div>
 <h3 id="qwen4-35b-a3b">Qwen4-35B-A3B <a class="at" href="#qwen4-35b-a3b" aria-label="Link to this part"></a></h3>
@@ -313,7 +315,7 @@ reads images with it. <code>frugl export</code> writes the text model alone, as 
 <a href="newest-models.html"><span>Guide before</span><strong>The newest LLMs</strong></a>
 </nav>
 <footer>
-<p>Last change on <time datetime="2026-12-31T09:47:44Z">31 December 2026</time>. <a href="run-qwen.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/run-qwen.md">correct it on GitHub</a>.</p>
+<p>Last change on <time datetime="2026-12-31T11:50:14Z">31 December 2026</time>. <a href="run-qwen.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/run-qwen.md">correct it on GitHub</a>.</p>
 <p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
 </main>

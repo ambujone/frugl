@@ -21,7 +21,7 @@
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="guides.css">
 <script src="guides.js" defer></script>
-<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Write an AI compiler backend for a new chip", "description": "Give your coding agent the manual of a chip. 39 kernel tests show what its backend gets wrong and then a tiny GPT trains on the chip in its simulator.", "url": "https://ambujone.github.io/frugl/add-a-backend.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/add-a-backend.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-29T21:35:33+07:00", "dateModified": "2026-12-31T08:42:08Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Write an AI compiler backend for a new chip", "item": "https://ambujone.github.io/frugl/add-a-backend.html"}]}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Write an AI compiler backend for a new chip", "description": "Give your coding agent the manual of a chip. 39 kernel tests show what its backend gets wrong and then a tiny GPT trains on the chip in its simulator.", "url": "https://ambujone.github.io/frugl/add-a-backend.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/add-a-backend.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-29T21:35:33+07:00", "dateModified": "2026-12-31T13:27:34Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Write an AI compiler backend for a new chip", "item": "https://ambujone.github.io/frugl/add-a-backend.html"}]}]}</script>
 </head>
 <body>
 <a class="skip" href="#text">Go to the text</a>
@@ -64,7 +64,8 @@
 <p><strong>Give your coding agent the manual of a chip and train a GPT on that chip in its simulator.</strong> Try it on the T24, an
 invented chip with a <a href="https://github.com/ambujone/frugl/blob/main/examples/new-chip/t24/manual.md">manual</a> and a
 <a href="https://github.com/ambujone/frugl/blob/main/examples/new-chip/t24/chip.c">simulator</a> in one C file. An agent passed all 40 kernel tests in its simulator after
-ten minutes and then a tiny GPT learned there for 100 steps. Clone frugl and give this to your agent:</p>
+ten minutes and then a tiny GPT learned there for 100 steps.
+Run <code class=long>git clone --depth 1 https://github.com/ambujone/frugl &amp;&amp; cd frugl</code> and give this to your agent there:</p>
 <blockquote>
 <p>Read docs/add-a-backend.md and examples/new-chip/t24/manual.md. Build the simulator with
 <code class=long>cc -O2 -ffp-contract=off examples/new-chip/t24/chip.c -lm -o target/chipsim</code>. Write a backend in
@@ -163,7 +164,7 @@ in examples/new-chip/mychip until the kit passes every test, also with <code>--a
 <a href="your-ai-on-a-chip.html"><span>Guide before</span><strong>On a microcontroller</strong></a>
 </nav>
 <footer>
-<p>Last change on <time datetime="2026-12-31T08:42:08Z">31 December 2026</time>. <a href="add-a-backend.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/add-a-backend.md">correct it on GitHub</a>.</p>
+<p>Last change on <time datetime="2026-12-31T13:27:34Z">31 December 2026</time>. <a href="add-a-backend.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/add-a-backend.md">correct it on GitHub</a>.</p>
 <p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
 </main>

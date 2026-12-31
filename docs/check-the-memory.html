@@ -21,7 +21,7 @@
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="guides.css">
 <script src="guides.js" defer></script>
-<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "How much memory does it take to fine-tune an LLM?", "description": "See how much memory it takes to fine-tune an LLM before you download it. One command reads your computer and names the biggest model that it can teach.", "url": "https://ambujone.github.io/frugl/check-the-memory.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/check-the-memory.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T15:45:37+07:00", "dateModified": "2026-12-31T08:42:08Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "How much memory does it take to fine-tune an LLM?", "item": "https://ambujone.github.io/frugl/check-the-memory.html"}]}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "How much memory does it take to fine-tune an LLM?", "description": "See how much memory it takes to fine-tune an LLM before you download it. One command reads your computer and names the biggest model that it can teach.", "url": "https://ambujone.github.io/frugl/check-the-memory.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/check-the-memory.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T15:45:37+07:00", "dateModified": "2026-12-31T11:50:07Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "How much memory does it take to fine-tune an LLM?", "item": "https://ambujone.github.io/frugl/check-the-memory.html"}]}]}</script>
 </head>
 <body>
 <a class="skip" href="#text">Go to the text</a>
@@ -66,6 +66,13 @@ tokens a step on a computer with 16 GiB and no NVIDIA card. See the numbers for 
 <div class="code"><div class="bar"><span>Output</span></div><pre tabindex="0" class="output"><code>The biggest AI that it can teach is Qwen/Qwen3-14B with 14.8 billion parameters.
 </code></pre></div>
 <p>With an NVIDIA card it also says how much memory of the card (VRAM) the job needs.</p>
+<p>Do you ask for another computer? <a href="install.html">Install frugl</a> on the one in front of you. For a computer with 8 GB of memory write
+<code>frugl fit --budget 6GiB</code>, for one with 16 GB <code>frugl fit --budget 13GiB</code>. The rest is for the system and your other programs. The
+first line still describes the computer in front of you. The list below it is for the budget.</p>
+<p>To chat takes less memory than to teach. On 8 GB the biggest model of the list that you can chat with is Qwen3.5-9B. This checks it,
+and other models in the same way:</p>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy command</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> fit Qwen/Qwen3.5-9B <i class="o">--task</i> infer <i class="o">--weights</i> q4 <i class="o">--budget</i> 6GiB
+</b></code></pre></div>
 <a id="will-training-fit"></a>
 <h2 id="how-much-memory-does-a-training-step-take">How much memory does a training step take? <a class="at" href="#how-much-memory-does-a-training-step-take" aria-label="Link to this part"></a></h2>
 <p>frugl estimates the memory that a training step takes before it runs. That is its
@@ -138,7 +145,7 @@ too large for the browser, so use <code>frugl fit</code> for them.</p>
 <a href="will-it-fit.html"><span>Guide before</span><strong>Will it fit your GPU?</strong></a>
 </nav>
 <footer>
-<p>Last change on <time datetime="2026-12-31T08:42:08Z">31 December 2026</time>. <a href="check-the-memory.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/check-the-memory.md">correct it on GitHub</a>.</p>
+<p>Last change on <time datetime="2026-12-31T11:50:07Z">31 December 2026</time>. <a href="check-the-memory.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/check-the-memory.md">correct it on GitHub</a>.</p>
 <p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
 </main>

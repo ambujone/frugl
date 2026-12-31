@@ -21,7 +21,7 @@
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="guides.css">
 <script src="guides.js" defer></script>
-<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Chat with an LLM in your terminal", "description": "Download an LLM from Hugging Face with one line and chat with it in your terminal. Ask about a picture or use your own adapter. It all stays on your computer.", "url": "https://ambujone.github.io/frugl/chat.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/chat.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T15:45:37+07:00", "dateModified": "2026-12-31T08:42:09Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Chat with an LLM in your terminal", "item": "https://ambujone.github.io/frugl/chat.html"}]}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Chat with an LLM in your terminal", "description": "Download an LLM from Hugging Face with one line and chat with it in your terminal. Ask about a picture or use your own adapter. It all stays on your computer.", "url": "https://ambujone.github.io/frugl/chat.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/chat.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T15:45:37+07:00", "dateModified": "2026-12-31T11:50:07Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Chat with an LLM in your terminal", "item": "https://ambujone.github.io/frugl/chat.html"}]}]}</script>
 </head>
 <body>
 <a class="skip" href="#text">Go to the text</a>
@@ -52,6 +52,7 @@
 <li><a href="#text">Top of the page</a></li>
 <li><a href="#pick-what-it-talks-to">Pick what it talks to</a></li>
 <li><a href="#set-the-system-prompt-the-temperature-and-the-context">Set the system prompt, the temperature and the context</a></li>
+<li><a href="#ask-questions-about-your-own-notes">Ask questions about your own notes</a></li>
 <li><a href="#ask-from-a-script">Ask from a script</a></li>
 <li><a href="#download-a-large-model-in-4-bits">Download a large model in 4 bits</a></li>
 <li><a href="#get-a-model-that-asks-for-a-login">Get a model that asks for a login</a></li>
@@ -111,6 +112,13 @@ and does not read the ones before it. See <a href="https://github.com/ambujone/f
 exchanges and says so. The model keeps what it has read in a KV cache, so each turn reads only the new message.</p>
 <p>frugl writes your messages in the form that each model learned. <a href="chat-templates.html">Chat templates</a> lists the models it
 knows and what it does with thinking and tools.</p>
+<h2 id="ask-questions-about-your-own-notes">Ask questions about your own notes <a class="at" href="#ask-questions-about-your-own-notes" aria-label="Link to this part"></a></h2>
+<p>Put your notes as <code>.txt</code> files into a folder <code>notes</code>. The model reads them before your question:</p>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy 2 commands</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">echo</i> <i class="s">"When are we open on Saturday?"</i> &gt; question.txt
+</b><b><i class="k">frugl</i> chat Qwen/Qwen3-0.6B <i class="o">--context</i> 4096 <i class="o">--system</i> <i class="s">"Answer from these notes: $(cat notes/*.txt)"</i> &lt; question.txt
+</b></code></pre></div>
+<p>The first time it downloads the model (1.5 GB) and prepares it for your processor. Leave out <code>&lt; question.txt</code> to ask one question after another. With 4,096 tokens there is room for about 2,500 words of
+notes. A larger number of <code>--context</code> reads more.</p>
 <h2 id="ask-from-a-script">Ask from a script <a class="at" href="#ask-from-a-script" aria-label="Link to this part"></a></h2>
 <p><code>frugl chat</code> reads one message a line, so it also answers in a pipe:</p>
 <div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy command</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">printf</i> <i class="s">'What is the capital of France?\nAnd of Italy?\n'</i> | frugl chat HuggingFaceTB/SmolLM2-135M-Instruct <i class="o">--temperature</i> 0
@@ -239,7 +247,7 @@ there. <code>frugl serve</code> checks that the model fits.</li>
 <a href="add-a-model.html"><span>Guide before</span><strong>Add a new model</strong></a>
 </nav>
 <footer>
-<p>Last change on <time datetime="2026-12-31T08:42:09Z">31 December 2026</time>. <a href="chat.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/chat.md">correct it on GitHub</a>.</p>
+<p>Last change on <time datetime="2026-12-31T11:50:07Z">31 December 2026</time>. <a href="chat.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/chat.md">correct it on GitHub</a>.</p>
 <p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
 </main>
