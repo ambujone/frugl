@@ -269,7 +269,7 @@ fn rounding(kind: Stored) -> f64 {
         F32 | F16 | Bf16 => 0.01,
         Q8_0 | Q6K => 0.06,
         Q5_0 | Q5_1 | Q5K => 0.12,
-        Q4_0 | Q4_1 | Q4K | Iq4Nl | Iq4Xs => 0.25,
+        Q4_0 | Q4_1 | Q4K | Iq4Nl | Iq4Xs | Mxfp4 => 0.25,
         Q3K | Iq3Xxs | Iq3S => 0.4,
         Q1_0 | Q2_0 | Pq2_0 | Ptq1_0 | Q2K | Iq2Xxs | Iq2Xs | Iq2S | Iq1S | Iq1M => 0.7,
     }

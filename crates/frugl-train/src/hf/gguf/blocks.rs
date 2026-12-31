@@ -25,6 +25,7 @@ pub(super) fn values(kind: Stored, b: &[u8]) -> Vec<f32> {
     let mut out = Vec::with_capacity(b.len() / size * kind.block());
     let one = match kind {
         Stored::Q4_1 | Stored::Q5_1 => with_lowest,
+        Stored::Mxfp4 => mxfp4,
         Stored::Q1_0 => q1_0,
         Stored::Q2_0 | Stored::Pq2_0 => q2_0,
         Stored::Ptq1_0 => ptq1_0,
@@ -91,6 +92,16 @@ fn q3_k(b: &[u8], out: &mut Vec<f32>) {
         let code = quarter(&b[32..], i) | (b[i % 32] >> (i / 32) & 1) << 2;
         scale * (f32::from(low | high << 4) - 32.0) * (f32::from(code) - 4.0)
     }));
+}
+
+/// MXFP4: the power of two, whose exponent is a byte with 127 for 0, and the codes, of
+/// which byte `j` has those of value `j` and, in its high half, of value `j + 16`. A
+/// code is a sign and what it stands for.
+fn mxfp4(b: &[u8], out: &mut Vec<f32>) {
+    const VALUES: [f32; 8] = [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0];
+    let scale = 2f32.powi(i32::from(b[0]) - 127);
+    let value = |c: u8| VALUES[usize::from(c & 7)] * if c & 8 == 0 { scale } else { -scale };
+    out.extend((0..QBLOCK).map(|i| value(b[1 + i % 16] >> (i / 16 * 4))));
 }
 
 /// Q1_0: a scale and a bit for each value, 1 for a plus.
@@ -180,7 +191,7 @@ mod tests {
     /// reads in the same blocks.
     #[test]
     fn reads_blocks_as_llama_cpp() {
-        let cases: [(Stored, &[usize], f64); 18] = [
+        let cases: [(Stored, &[usize], f64); 19] = [
             (Stored::Q4_1, &[0, 2], 1340.5),
             (Stored::Q5_1, &[0, 2], 2597.25),
             (Stored::Q2K, &[80, 82], -16933.25),
@@ -191,6 +202,7 @@ mod tests {
             (Stored::Iq4Nl, &[0], 1259.0),
             (Stored::Iq4Xs, &[0], 1088955.0),
             // These are from `ggml-quants.c`.
+            (Stored::Mxfp4, &[], 7.036_639_274_571_425e-28),
             (Stored::Q1_0, &[0], 227.0),
             (Stored::Q2_0, &[0], 336.5),
             (Stored::Iq1S, &[0], 3815.0),

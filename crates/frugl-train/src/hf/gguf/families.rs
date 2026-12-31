@@ -13,6 +13,7 @@ mod llama;
 mod minicpm5_moe;
 mod muse_glimmer;
 mod nanbeige;
+mod nemochonk;
 mod nemotron_h_moe;
 mod olmo2;
 mod qwen2;
@@ -34,7 +35,7 @@ pub(super) struct Family {
 type Reader = fn(&Head) -> Result<Family, String>;
 
 /// The architectures, as `general.architecture` of a file names them.
-const FAMILIES: [(&str, Reader); 18] = [
+const FAMILIES: [(&str, Reader); 19] = [
     ("gemma3", gemma3::read),
     ("gemma4", gemma4::read),
     ("granite", granite::read),
@@ -44,6 +45,7 @@ const FAMILIES: [(&str, Reader); 18] = [
     ("minicpm5_moe", minicpm5_moe::read),
     ("muse-glimmer", muse_glimmer::read),
     ("nanbeige", nanbeige::read),
+    ("nemochonk", nemochonk::read),
     ("nemotron_h_moe", nemotron_h_moe::read),
     ("olmo2", olmo2::read),
     ("qwen2", qwen2::read),
@@ -56,9 +58,9 @@ const FAMILIES: [(&str, Reader); 18] = [
 ];
 
 /// The architectures whose loss was never compared with llama.cpp on the weights
-/// of a real model. frugl reads them in its tests and refuses them elsewhere, as
-/// a wrong loss would train a wrong model.
-const UNCHECKED: [&str; 1] = ["inkling2_loop"];
+/// of a real model. frugl reads them in its tests and for a file with a LoRA and
+/// refuses them elsewhere, as a wrong loss would train a wrong model.
+const UNCHECKED: [&str; 2] = ["inkling2_loop", "nemochonk"];
 
 /// Fails if the file with the head `h` is of an architecture in [`UNCHECKED`].
 pub(super) fn checked(h: &Head) -> Result<(), String> {
@@ -134,6 +136,7 @@ pub(super) fn is_unused(h: &Head, name: &str) -> bool {
     let ahead = layers.saturating_sub(ahead)..layers;
     name == ROPE_FREQS
         || layer(name).is_some_and(|l: u64| ahead.contains(&l))
+        || arch == "nemochonk" && nemochonk::left_out(name)
         || arch == "muse-glimmer" && muse_glimmer::NORMS.iter().any(|n| name.ends_with(n))
 }
 
