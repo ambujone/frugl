@@ -1383,6 +1383,7 @@ enum Stored {
     Iq4Xs = 23,
     Iq1M = 29,
     Bf16 = 30,
+    Mxfp4 = 39,
     Q1_0 = 41,
     Q2_0 = 42,
     Pq2_0 = 142,
@@ -1395,7 +1396,7 @@ impl Stored {
         use Stored::*;
         [
             F32, F16, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q2K, Q3K, Q4K, Q5K, Q6K, Iq2Xxs, Iq2Xs, Iq3Xxs,
-            Iq1S, Iq4Nl, Iq3S, Iq2S, Iq4Xs, Iq1M, Bf16, Q1_0, Q2_0, Pq2_0, Ptq1_0,
+            Iq1S, Iq4Nl, Iq3S, Iq2S, Iq4Xs, Iq1M, Bf16, Mxfp4, Q1_0, Q2_0, Pq2_0, Ptq1_0,
         ]
         .into_iter()
         .find(|k| *k as u32 == n)
@@ -1424,6 +1425,7 @@ impl Stored {
             * match self {
                 Stored::F32 => 4,
                 Stored::F16 | Stored::Bf16 => 2,
+                Stored::Mxfp4 => 17,
                 Stored::Q4_0 | Stored::Iq4Nl => 18,
                 Stored::Q4_1 => 20,
                 Stored::Q5_0 => 22,
@@ -1453,7 +1455,7 @@ impl Stored {
         use Stored::*;
         match self {
             F32 | F16 | Bf16 => 1,
-            Q4_0 | Q4_1 | Q5_0 | Q5_1 | Q8_0 | Iq4Nl => QBLOCK,
+            Q4_0 | Q4_1 | Q5_0 | Q5_1 | Q8_0 | Iq4Nl | Mxfp4 => QBLOCK,
             Q1_0 | Pq2_0 | Ptq1_0 => 128,
             Q2_0 => 64,
             _ => blocks::LARGE,
@@ -1486,6 +1488,7 @@ impl Stored {
             Iq4Nl => "IQ4_NL",
             Iq4Xs => "IQ4_XS",
             Bf16 => "BF16",
+            Mxfp4 => "MXFP4",
             Q1_0 => "Q1_0",
             Q2_0 => "Q2_0",
             Pq2_0 => "PQ2_0",
