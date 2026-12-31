@@ -378,12 +378,16 @@ impl ChatModel {
                     "frugl {cmd} takes a Hugging Face model's directory or a .frugl program, got `{path}`"
                 ));
             }
-            if context.is_some() {
-                return Err(
-                    "--context is for a model directory, a program sets its context with T".into(),
-                );
-            }
-            src = std::fs::read_to_string(path).map_err(|e| file_error(dir, &e))?;
+            let text = std::fs::read_to_string(path).map_err(|e| file_error(dir, &e))?;
+            src = match context {
+                Some(n) => with_context(&text, n).ok_or_else(|| {
+                    format!(
+                        "--context changes `const T = N;` in a program and {path} does not have \
+                         that once. Write the context into the program"
+                    )
+                })?,
+                None => text,
+            };
             program = path.to_string();
             eyes = None;
             load = o
@@ -436,6 +440,15 @@ impl ChatModel {
             eyes,
         })
     }
+}
+
+/// The program `src` with a context of `n` tokens. None if it does not set
+/// its context once as a number, as `frugl new` writes it.
+fn with_context(src: &str, n: usize) -> Option<String> {
+    let (before, rest) = src.split_once("const T = ")?;
+    let (old, after) = rest.split_once(';')?;
+    old.trim().parse::<usize>().ok()?;
+    (!after.contains("const T = ")).then(|| format!("{before}const T = {n};{after}"))
 }
 
 /// Reads messages from stdin, a line each, and writes the replies of
@@ -576,6 +589,15 @@ fn talk(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_gets_the_context_asked_for() {
+        let src = "const B = 4;  const T = 128;\nconst D = T / 2;\n";
+        let wide = "const B = 4;  const T = 512;\nconst D = T / 2;\n";
+        assert_eq!(with_context(src, 512).as_deref(), Some(wide));
+        assert_eq!(with_context("const T = D * 2;", 512), None);
+        assert_eq!(with_context("const T = 8; const T = 8;", 512), None);
+    }
 
     #[test]
     fn a_person_gets_help_and_a_pipe_gets_answers() {

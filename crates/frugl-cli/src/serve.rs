@@ -2762,10 +2762,13 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         stops,
         draw,
         seed: o.seed,
-        // A program sets its own context.
+        // The config.json is next to the program that `frugl new` writes.
         longest: match named.is_dir() {
             true => longest_context(path)?.unwrap_or(usize::MAX),
-            false => t.shape[1],
+            false => {
+                let dir = crate::dir_of(&named).display().to_string();
+                longest_context(&dir).map_or(t.shape[1], |n| n.unwrap_or(usize::MAX))
+            }
         },
         eyes: m.eyes,
     };
@@ -2965,7 +2968,7 @@ pub fn fit_serving(
     let device = o.device();
     let limit = budget.limit;
     let dir = Path::new(path).is_dir();
-    // A program has its own context and takes none.
+    // A program keeps its own context without --context.
     let find = |t: usize| {
         let context = if dir { Some(t) } else { context };
         ChatModel::find("serve", path, o, context, image_tokens, need_weights)
