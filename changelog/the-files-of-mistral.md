@@ -1,0 +1,1 @@
+- Use a model that comes only with the files of Mistral: frugl reads `params.json`, `tekken.json` and `consolidated.safetensors`. `frugl download mistralai/NemoChonk-Nano-95B-A7B-Preview --no-weights` gets the small ones.
