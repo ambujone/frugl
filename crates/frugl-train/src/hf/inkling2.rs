@@ -280,7 +280,7 @@ impl Config {
 }
 
 /// The params, each with its type, how it starts and its tensor.
-fn params(c: &Config) -> Vec<Param> {
+fn params(c: &Config) -> Vec<Param<'static>> {
     // The file counts these queries from the second layer.
     let asks = |full| list(c.of(full).filter(|&l| l > 0).map(|l| l - 1));
     on_layers(

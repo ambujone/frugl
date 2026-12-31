@@ -205,6 +205,11 @@ pub fn lora_on_gguf(
     o: &frugl_train::NewOptions,
     write: impl Fn(&frugl_train::NewOptions) -> Result<String, String>,
 ) -> Result<String, String> {
+    let src = write(o)?;
+    // Those of a ternary model stay as they are.
+    if src.contains("\n  store     ternary ") {
+        return Ok(src);
+    }
     let own = o.lora.as_ref().is_some_and(|l| l.weights.is_none());
     let mut q4 = o.clone();
     if let Some(l) = &mut q4.lora {
@@ -214,8 +219,7 @@ pub fn lora_on_gguf(
         true => frugl_train::store_as_gguf(&write(&q4)?, dir)?,
         false => None,
     };
-    let src = stored.map_or_else(|| write(o), Ok)?;
-    frugl_train::keep_norms(&src, dir)
+    frugl_train::keep_norms(&stored.unwrap_or(src), dir)
 }
 
 /// Makes the program `src` store the params that it trains in bf16.

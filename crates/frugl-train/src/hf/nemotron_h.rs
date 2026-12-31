@@ -401,7 +401,7 @@ fn write(c: &Config, o: &NewOptions, lora: Option<&Lora>) -> String {
 }
 
 /// Each param, its type, how it starts and its tensor in the files.
-fn params(c: &Config) -> Vec<Param> {
+fn params(c: &Config) -> Vec<Param<'static>> {
     let [mamba, attention, mlp, moe] =
         [Kind::Mamba, Kind::Attention, Kind::Mlp, Kind::Moe].map(|k| list(c.of(k)));
     let mut p = on_layers(

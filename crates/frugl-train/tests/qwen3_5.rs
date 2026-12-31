@@ -685,3 +685,143 @@ fn gradients_of_a_model_of_the_hub_match_transformers() {
     }
     assert!(off < 1e-4 && shares[0].0 < 1e-2);
 }
+
+/// A model whose matrices are ternary and read their input in another basis computes
+/// what the model with the matrices that they stand for does.
+#[test]
+fn ternary_matrices_in_another_basis_give_the_logits_of_the_plain_ones() {
+    const N: usize = 128;
+    let plain = r#"{"architectures": ["Qwen3_5ForCausalLM"],
+        "model_type": "qwen3_5_text", "hidden_size": 128, "intermediate_size": 384,
+        "num_attention_heads": 4, "num_key_value_heads": 2, "head_dim": 64,
+        "num_hidden_layers": 2, "layer_types": ["linear_attention", "full_attention"],
+        "linear_conv_kernel_dim": 4, "linear_key_head_dim": 16, "linear_value_head_dim": 32,
+        "linear_num_key_heads": 2, "linear_num_value_heads": 4, "rms_norm_eps": 1e-06,
+        "rope_parameters": {"rope_type": "default", "rope_theta": 10000000,
+            "partial_rotary_factor": 0.5, "mrope_section": [6, 5, 5]},
+        "tie_word_embeddings": true, "vocab_size": 64}"#;
+    let turned = plain.replacen('{', r#"{"hadamard_block_size": 128,"#, 1);
+    let dir = dir("qwen3-5-ternary");
+    let lora = || Some(Lora::new(2, vec!["q", "k", "v", "o", "gate", "up", "down"]));
+    // Without LoRA all but the basis trains.
+    let whole = tuned(&turned, 2, 12, None, true).train.unwrap().frozen;
+    let basis = |name: &String| name == "hadamard" || name.starts_with("signs_");
+    assert!(!whole.is_empty() && whole.iter().all(basis), "{whole:?}");
+    let (mut models, mut files) = (Vec::new(), [Vec::new(), Vec::new()]);
+    let sign = |i: usize| if i * i % 7 < 3 { -1.0 } else { 1.0 };
+    let h = |i: usize, j: usize| {
+        let size = (1.0 / (N as f64).sqrt()) as f32;
+        if (i & j).count_ones().is_multiple_of(2) {
+            size
+        } else {
+            -size
+        }
+    };
+    for (config, file) in [plain, &turned].into_iter().zip(&mut files) {
+        let m = tuned(config, 2, 12, lora(), true);
+        for (param, from) in &m.train.as_ref().unwrap().tensors {
+            let p = m.graph.params.iter().find(|p| p.name == *param).unwrap();
+            let (names, shape) = tensors(from, &p.ty.shape);
+            let n: usize = shape.iter().product();
+            let cols = *shape.last().unwrap();
+            for name in names {
+                let mut x: Vec<f32> = (0..n).map(|i| value(&name, i)).collect();
+                if name == "hadamard.matrix" {
+                    x = (0..n).map(|i| h(i / N, i % N)).collect();
+                } else if name.starts_with("hadamard.signs_") {
+                    x = (0..n).map(sign).collect();
+                } else if shape.len() == 2
+                    && !name.contains("in_proj_a")
+                    && !name.contains("in_proj_b")
+                {
+                    for (g, x) in x.chunks_mut(N).enumerate() {
+                        let scale = 0.0625 + g as f32 / 4096.0;
+                        x.iter_mut()
+                            .for_each(|x| *x = ((*x * 1e4) as i32).rem_euclid(3) as f32 - 1.0);
+                        x.iter_mut().for_each(|x| *x *= scale);
+                        if config == plain {
+                            let at = g * N % cols;
+                            let row: Vec<f32> = (0..N)
+                                .map(|j| (0..N).map(|i| x[i] * h(i, j)).sum::<f32>())
+                                .collect();
+                            (x.iter_mut().zip(row).enumerate())
+                                .for_each(|(j, (x, y))| *x = y * sign(at + j));
+                        }
+                    }
+                }
+                file.push((name, shape.clone(), x));
+            }
+        }
+        models.push(m);
+    }
+    let idx: Vec<f64> = (0..24).map(|i| f64::from(i * 7 % 64)).collect();
+    let batch = Batch {
+        tgt: idx.iter().map(|x| (x + 5.0) % 64.0).collect(),
+        idx,
+        mask: None,
+        adv: None,
+    };
+    let mut logits = Vec::new();
+    for (m, file) in models.iter().zip(&files) {
+        let outs: Vec<Out> = (file.iter())
+            .map(|(name, shape, data)| Out {
+                name: name.clone(),
+                shape: shape.clone(),
+                data: Box::new(|| Ok(Cow::Borrowed(data))),
+            })
+            .collect();
+        let path = dir.join("model.safetensors");
+        let mut f = std::fs::File::create(&path).unwrap();
+        safetensors::write(&mut f, &[("format", "pt")], &outs).unwrap();
+        // Writes the data files.
+        trainer(m, &dir, &batch);
+        let t = Trainer::for_model(m, &dir, None).unwrap();
+        let mut params = t.load_from(&path).unwrap();
+        // LoRA reads the input as it is in both.
+        for p in &t.fwd.params {
+            if p.name.contains("_lora_") {
+                let n = p.ty.elems();
+                params.push(Saved {
+                    name: p.name.clone(),
+                    shape: p.ty.shape.clone(),
+                    data: (0..n).map(|i| value(&p.name, i)).collect(),
+                });
+            }
+        }
+        let start = || RunOptions {
+            from: Some(params.clone()),
+            ..RunOptions::new(0, 0)
+        };
+        let env = t.start_env::<f64>(start()).unwrap();
+        logits.push(t.forward(&env, &batch).unwrap().1);
+        if logits.len() == 2 {
+            // No backend rounds what ternary does not hold.
+            let mut other = start();
+            let p = (other.from.iter_mut().flatten().find(|p| p.name == "down_w")).unwrap();
+            let n: usize = p.shape.iter().product();
+            p.data = (0..n).map(|i| value("down_w", i)).collect();
+            let t = Trainer::with_weights(m, &dir, None, Weights::of(m)).unwrap();
+            let e = t.start_env::<f64>(other).err().unwrap();
+            assert!(e.contains("`down_w` has more than three values"), "{e}");
+        }
+        if logits.len() == 2 && tools::have_cc() {
+            assert_eq!(Weights::of(m), Weights::Ternary);
+            let opts = COptions {
+                portable_gemm: true,
+                ..COptions::default()
+            };
+            let c = t.build_native(&opts, device(), || {}).unwrap();
+            let env = t.start_env::<f32>(start()).unwrap();
+            let got = t.forward_c(&c, &env, &batch).unwrap().1;
+            logits.push(got.into_iter().map(f64::from).collect());
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+    let size = norm(logits[0].iter().copied());
+    // The plain matrices are rounded to f32.
+    for got in &logits[1..] {
+        let diff = norm(got.iter().zip(&logits[0]).map(|(x, y)| x - y)) / size;
+        println!("relative difference {diff:.2e}");
+        assert!(diff < 1e-5, "{diff:e}");
+    }
+}

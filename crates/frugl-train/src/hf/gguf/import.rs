@@ -23,6 +23,9 @@ const FILES: [&str; 4] = [
     "tokenizer_config.json",
 ];
 
+/// The file for the params of a [`ternary::Basis`].
+const BASIS: &str = "basis.safetensors";
+
 /// Makes the folder `dir` one that frugl trains from: a `config.json`, a
 /// `tokenizer.json` and a `tokenizer_config.json` with the chat template, made
 /// from the header of the GGUF file `path`, and an index that names the file.
@@ -58,6 +61,8 @@ pub(super) fn into_folder(whole: &Whole, path: &Path, dir: &Path) -> Result<(), 
     let model = families::read(&whole.head).map_err(err)?;
     let tokenizer = tokenizer::json(&whole.head).map_err(err)?;
     let tokenizer_config = tokenizer::config(&whole.head).map_err(err)?;
+    let basis = ternary::Basis::read(&whole.head).map_err(err)?;
+    let basis = basis.map(|b| b.file()).transpose().map_err(err)?;
     let mut map = Vec::new();
     for (part, file) in whole.parts.iter().enumerate() {
         let name = name(file);
@@ -65,13 +70,17 @@ pub(super) fn into_folder(whole: &Whole, path: &Path, dir: &Path) -> Result<(), 
             map.push(format!("{}: {}", quote(&t.name), quote(&name)));
         }
     }
+    if let Some((names, _)) = &basis {
+        map.extend((names.iter()).map(|n| format!("{}: {}", quote(n), quote(BASIS))));
+    }
     let index = format!("{{\"weight_map\": {{\n{}\n}}}}\n", map.join(",\n"));
     let texts = [&index, &model.config, &tokenizer, &tokenizer_config];
-    let files = || FILES.iter().zip(texts);
+    let basis = basis.as_ref().map(|(_, bytes)| (&BASIS, &bytes[..]));
+    let files = || (FILES.iter().zip(texts.map(|t| t.as_bytes()))).chain(basis);
     // A second program for the same file finds them all.
     for (f, text) in files() {
         match std::fs::read(dir.join(f)) {
-            Ok(old) if old != text.as_bytes() => return there(f),
+            Ok(old) if old != text => return there(f),
             _ => {}
         }
     }
@@ -93,7 +102,7 @@ pub(super) fn into_folder(whole: &Whole, path: &Path, dir: &Path) -> Result<(), 
             made.push(to);
         }
         for (name, text) in files().filter(|f| !dir.join(f.0).exists()) {
-            crate::write_own(&dir.join(name), text.as_bytes())?;
+            crate::write_own(&dir.join(name), text)?;
             made.push(dir.join(name));
         }
         Ok(())
@@ -188,7 +197,13 @@ pub fn store_as_gguf(src: &str, dir: &Path) -> Result<Option<String>, String> {
         } else if (kinds.iter()).all(|k| {
             matches!(
                 k,
-                Stored::Q4_0 | Stored::Q4_1 | Stored::Q4K | Stored::Q1_0 | Stored::Q2_0
+                Stored::Q4_0
+                    | Stored::Q4_1
+                    | Stored::Q4K
+                    | Stored::Q1_0
+                    | Stored::Q2_0
+                    | Stored::Pq2_0
+                    | Stored::Ptq1_0
             )
         }) {
             four = true;
@@ -715,6 +730,7 @@ pub(super) fn placed(h: &Head, w: Want) -> Vec<Placed> {
 /// not among them.
 fn tensors(h: &Head, wants: &[Want], part: usize) -> Result<Vec<TensorInfo>, String> {
     let mut left: HashSet<&str> = h.tensors.keys().map(|k| &k[..]).collect();
+    let basis = ternary::Basis::read(h)?;
     let mut out = Vec::new();
     for w in wants {
         for p in placed(h, w.clone()) {
@@ -729,7 +745,12 @@ fn tensors(h: &Head, wants: &[Want], part: usize) -> Result<Vec<TensorInfo>, Str
             if t.part != part {
                 continue;
             }
+            let cols = match &basis {
+                Some(basis) => basis.cols(&p, t.kind)?,
+                None => p.piece.change.cols.clone(),
+            };
             let Piece { hf, shape, change } = p.piece;
+            let change = Change { cols, ..change };
             let start = t.start + t.kind.bytes(p.before) as u64;
             let end = start + t.kind.bytes(shape.iter().product()) as u64;
             let kept = Kept {

@@ -64,6 +64,7 @@ mod families;
 mod import;
 mod iq;
 mod kept;
+mod ternary;
 mod tokenizer;
 pub(crate) use adapter::{Added, layers, write_adapter};
 pub(crate) use import::{Kept as InGguf, open_gguf, rows as gguf_rows};
@@ -1376,6 +1377,8 @@ enum Stored {
     Bf16 = 30,
     Q1_0 = 41,
     Q2_0 = 42,
+    Pq2_0 = 142,
+    Ptq1_0 = 143,
 }
 
 impl Stored {
@@ -1384,7 +1387,7 @@ impl Stored {
         use Stored::*;
         [
             F32, F16, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q2K, Q3K, Q4K, Q5K, Q6K, Iq2Xxs, Iq2Xs, Iq3Xxs,
-            Iq1S, Iq4Nl, Iq3S, Iq2S, Iq4Xs, Iq1M, Bf16, Q1_0, Q2_0,
+            Iq1S, Iq4Nl, Iq3S, Iq2S, Iq4Xs, Iq1M, Bf16, Q1_0, Q2_0, Pq2_0, Ptq1_0,
         ]
         .into_iter()
         .find(|k| *k as u32 == n)
@@ -1425,6 +1428,8 @@ impl Stored {
                 Stored::Q6K => 210,
                 Stored::Iq4Xs => 136,
                 Stored::Q1_0 | Stored::Q2_0 => 18,
+                Stored::Ptq1_0 => 28,
+                Stored::Pq2_0 => 34,
                 Stored::Iq1S => 50,
                 Stored::Iq1M => 56,
                 Stored::Iq2Xxs => 66,
@@ -1441,7 +1446,7 @@ impl Stored {
         match self {
             F32 | F16 | Bf16 => 1,
             Q4_0 | Q4_1 | Q5_0 | Q5_1 | Q8_0 | Iq4Nl => QBLOCK,
-            Q1_0 => 128,
+            Q1_0 | Pq2_0 | Ptq1_0 => 128,
             Q2_0 => 64,
             _ => blocks::LARGE,
         }
@@ -1475,7 +1480,14 @@ impl Stored {
             Bf16 => "BF16",
             Q1_0 => "Q1_0",
             Q2_0 => "Q2_0",
+            Pq2_0 => "PQ2_0",
+            Ptq1_0 => "PTQ1_0",
         }
+    }
+
+    /// Whether PrismML stores matrices of three values so.
+    fn ternary(self) -> bool {
+        matches!(self, Stored::Q2_0 | Stored::Pq2_0 | Stored::Ptq1_0)
     }
 
     /// Whether the values are in blocks with a scale.
