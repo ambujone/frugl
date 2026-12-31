@@ -132,12 +132,15 @@ fn main() -> ExitCode {
     set_signals();
     quiet_print_errors();
     detach::adopt();
-    let args = folder::files(std::env::args().skip(1).collect());
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let last = folder::last_model(&args);
+    let args = folder::files(args);
     if args.is_empty() {
         eprint!("{SHORT_USAGE}");
         return ExitCode::FAILURE;
     }
-    match folder::same_system(&args).and_then(|_| deep(|| run(&args))) {
+    let good = last.and_then(|_| folder::same_system(&args));
+    match good.and_then(|_| deep(|| run(&args))) {
         Ok(()) => ExitCode::SUCCESS,
         Err(msg) => {
             interrupt::tell(&format!("error: {msg}"));

@@ -632,6 +632,26 @@ fn look(save: &Path) -> Result<Found, String> {
     }
 }
 
+/// Fails if the model in `save` is an older one, as the last run that saves
+/// there has not saved yet or ended before it did.
+pub fn is_older(save: &Path) -> Result<(), String> {
+    let (s, what) = match look(save) {
+        Ok(Found::Running(s)) => (s, "a run that is training has not saved yet"),
+        Ok(Found::Died(s)) => (s, "the last training died before it saved"),
+        Ok(Found::Ended(s)) if s.state != "done" => (s, "the last training failed before it saved"),
+        _ => return Ok(()),
+    };
+    if mark(save).is_none() || s.older != mark(save) || s.saved {
+        return Ok(());
+    }
+    let file = shell_arg(&save.display().to_string());
+    Err(format!(
+        "{} has the model of an earlier training, as {what}. See what became of it: frugl status \
+         {file}. To use the earlier model all the same add --load {file}",
+        save.display()
+    ))
+}
+
 /// `frugl status FILE [--wait SECONDS]`.
 pub fn command(args: &[String]) -> Result<(), String> {
     let (mut save, mut wait) = (None, 0);
@@ -829,6 +849,40 @@ mod tests {
             let e = claim(&dir.join(other)).unwrap_err();
             assert!(e.contains("another run"), "{e}");
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A person who trains again on better examples and stops it by accident
+    /// must not take the old answers for new ones.
+    #[test]
+    fn a_model_of_an_earlier_run_is_not_that_of_the_last() {
+        let dir = folder("older");
+        let save = dir.join("a.bin");
+        std::fs::write(&save, "old").unwrap();
+        assert_eq!(is_older(&save), Ok(()));
+        let write = |state: &str, older: Option<String>| {
+            let older = Status {
+                older,
+                ..status(state)
+            };
+            std::fs::write(status_file(&save), older.json()).unwrap();
+        };
+        for (state, word) in [("running", "died"), ("failed", "failed")] {
+            write(state, mark(&save));
+            assert!(is_older(&save).unwrap_err().contains(word));
+            // It had no older one or did not get to look.
+            write(state, None);
+            assert_eq!(is_older(&save), Ok(()));
+        }
+        write("done", mark(&save));
+        assert_eq!(is_older(&save), Ok(()));
+        write("running", mark(&save));
+        let lock = claim(&save).unwrap().unwrap();
+        assert!(is_older(&save).unwrap_err().contains("is training"));
+        // The run saved since.
+        std::fs::write(&save, "newer").unwrap();
+        assert_eq!(is_older(&save), Ok(()));
+        drop(lock);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
