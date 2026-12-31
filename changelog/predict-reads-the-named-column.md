@@ -1,1 +1,1 @@
-- Name the column that `frugl predict --text` reads exactly: with `Text` and `text` in a file `--text text` reads the second one now. If two columns could have the texts frugl stops and asks which one, in place of an answer for the wrong one.
+- Name the column that `frugl predict --text` reads exactly: with `Text` and `text` in a file `--text text` reads the second one. If two columns could have the texts frugl asks which one.

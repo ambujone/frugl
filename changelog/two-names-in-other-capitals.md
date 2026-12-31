@@ -1,1 +1,1 @@
-- Get asked by `frugl new` if a file has both `Text` and `text`, in place of a model that learned the wrong one.
+- Get asked by `frugl new` if a file has both `Text` and `text`.

@@ -1,1 +1,1 @@
-- Know when an Excel file has no results in it: `frugl new` names the cell with the formula and says how to save the file, in place of learning an empty field. Files that a script wrote with openpyxl have formulas like that.
+- Know when an Excel file has no results in it: `frugl new` names the cell with the formula and says how to save the file. Files that a script wrote with openpyxl have formulas like that.

@@ -1,1 +1,1 @@
-- Learn from an Excel file with merged cells: each row has the value that Excel shows over it. Before only the first one had it, so a field was learned as empty and rows had no label.
+- Learn from an Excel file with merged cells: each row has the value that Excel shows over it.

@@ -1,1 +1,1 @@
-- Give `frugl predict` or `frugl score --test` a table without the column that your model learned and frugl names it, in place of an answer to the `message` beside it.
+- Give `frugl predict` or `frugl score --test` a table without the column that your model learned and frugl names the column that it needs.

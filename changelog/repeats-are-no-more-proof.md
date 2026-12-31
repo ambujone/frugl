@@ -1,1 +1,1 @@
-- `frugl score` counts a test question that comes again once when it says how many new answers to expect to be right, as its page does. 80 rows with 8 different texts no longer promise 95% to 100%.
+- `frugl score` counts a test question that comes again once when it says how many new answers to expect to be right, as its page does.

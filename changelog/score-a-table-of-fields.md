@@ -1,1 +1,1 @@
-- Score a model that pulls out fields with a table that has a column for each: `frugl score orders --test new.csv` compares all of them. It stops and names the column if one is missing. Before it compared the whole answer with one cell and said that nothing was learned.
+- Score a model that pulls out fields with a table that has a column for each: `frugl score orders --test new.csv` compares all of them and names the column if one is missing.
