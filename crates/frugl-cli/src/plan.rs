@@ -6,7 +6,7 @@ use crate::options::{
     parse_weights, passes_through,
 };
 use crate::program::{program_dir, step_weights, training_step};
-use crate::{kinds, program, train};
+use crate::{choices, kinds, program, shell_arg, train};
 use frugl_front::Module;
 use frugl_plan::{Fit, FitError};
 use frugl_sched::Target;
@@ -21,9 +21,11 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     let (mut device, mut matmul, mut devices) = (None, None, None);
     let (mut memory, mut on_disk) = (None, None);
     let mut rest = args.iter();
+    let mut all = false;
     while let Some(a) = rest.next() {
         match a.as_str() {
             "--budget" => budget = Some(parse_budget(a, rest.next())?),
+            "--choices" => all = true,
             "--host-memory" => memory = Some(parse_host_memory(a, rest.next())?),
             "--disk" => on_disk = Some(parse_host_memory(a, rest.next())?),
             "--matmul" => matmul = Some(parse_matmul(rest.next())?),
@@ -52,6 +54,24 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     for (flag, given) in given {
         if given && !frugl {
             return Err(format!("{flag} needs a .frugl program, got `{path}`"));
+        }
+    }
+    if all {
+        let no = [
+            ("--budget", budget.is_some()),
+            ("--host-memory", memory.is_some()),
+            ("--disk", on_disk.is_some()),
+            ("--rows", rows.is_some()),
+            ("--sample", sample),
+            ("--devices", devices.is_some()),
+        ];
+        if let Some((flag, _)) = no.iter().find(|n| n.1) {
+            return Err(format!(
+                "--choices plans the training step for several budgets, leave out {flag}"
+            ));
+        }
+        if !frugl {
+            return Err(format!("--choices needs a .frugl program, got `{path}`"));
         }
     }
     if sample && rows.is_some() {
@@ -146,6 +166,25 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         }
         false => None,
     };
+    if all {
+        let t = trainer.ok_or_else(|| format!("{path}: frugl cannot train this program"))?;
+        let have = choices::Have::here(device);
+        let rows = noting_slow("plans that take less memory", || {
+            choices::rows(&t, &t.step, target, &have)
+        });
+        let rows = rows.map_err(|e| format!("{path}: {e}"))?;
+        if rows.is_empty() {
+            return Err(format!(
+                "{path}: no plan of this run fits, see `frugl plan {path}`"
+            ));
+        }
+        let command = format!("frugl train {}{}", shell_arg(path), choices::same(args));
+        print!("{}", choices::table(&rows, &command, &have, device));
+        if t.grpo.is_some() {
+            println!("  the time is that of the step alone, without its replies");
+        }
+        return Ok(());
+    }
     let fit = fit_step(at, budget, || match &trainer {
         Some(t) => t.plan_for(&t.step, budget, target),
         None => frugl_plan::fit_for(&g, budget, allow, target),
@@ -447,17 +486,21 @@ pub fn noting_slow_plan<T>(budget: Option<u64>, plan: impl FnOnce() -> T) -> T {
     let Some(b) = budget else {
         return plan();
     };
+    let fit = format!("a plan that fits {}", frugl_plan::fmt_bytes(b));
+    noting_slow(&fit, plan)
+}
+
+/// Runs `search`. If it is still running after 2 seconds, this says on stderr
+/// that frugl searches for `what`.
+fn noting_slow<T>(what: &str, search: impl FnOnce() -> T) -> T {
     let (done, wait) = std::sync::mpsc::channel::<()>();
     std::thread::scope(|s| {
         s.spawn(move || {
             if let Err(RecvTimeoutError::Timeout) = wait.recv_timeout(Duration::from_secs(2)) {
-                eprintln!(
-                    "searching for a plan that fits {}...",
-                    frugl_plan::fmt_bytes(b)
-                );
+                eprintln!("searching for {what}...");
             }
         });
-        let r = plan();
+        let r = search();
         drop(done);
         r
     })

@@ -16514,3 +16514,78 @@ train t {
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// The options at the ends of the rows of `frugl plan --choices` and what
+/// each says of memory in its first columns.
+fn choices(table: &str) -> Vec<(Vec<String>, String)> {
+    let row = |l: &str| {
+        let (cells, options) = l.split_once("--")?;
+        let cells = cells.trim();
+        if !cells.ends_with(['x', '*']) {
+            return None;
+        }
+        let options = format!("--{options}");
+        let options = options.split("  ").next()?.split(' ').map(String::from);
+        Some((options.collect(), cells.to_string()))
+    };
+    table.lines().skip(2).filter_map(row).collect()
+}
+
+/// Each row of `frugl plan --choices` names the options that plan and train
+/// with exactly its memory. The first is the fastest and the last the
+/// smallest, each a tenth smaller than the one before in some memory.
+#[test]
+fn each_choice_trains_in_the_memory_it_shows() {
+    let program = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/gpt2-124m/gpt2_16x256.frugl"
+    );
+    for backend in ["c", "cuda"] {
+        let on = |more: &[&str]| {
+            let out = frugl(&[&["plan", program, "--backend", backend], more].concat());
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let table = on(&["--choices"]);
+        let command = format!("  frugl train {program} --backend {backend}\n");
+        assert!(table.contains(&command), "{table}");
+        let rows = choices(&table);
+        assert!((3..=6).contains(&rows.len()), "{table}");
+        assert_eq!(rows[0].0, ["--budget", "none"], "{table}");
+        assert!(rows[0].1.ends_with("1.0x"), "{table}");
+        for (options, cells) in &rows {
+            let plan = on(&options.iter().map(String::as_str).collect::<Vec<_>>());
+            let size = cells.split(" GiB").next().unwrap();
+            let says = match backend {
+                "c" => format!("total planned          {size} GiB"),
+                _ => format!("on a CUDA GPU {size} GiB in all"),
+            };
+            assert!(plan.contains(&says), "{says}\n{plan}\n{table}");
+        }
+        let again = table.contains("* computes some values again");
+        assert_eq!(again, backend == "cuda", "{table}");
+    }
+}
+
+/// A step that has no smaller plan gives no choice and says so.
+#[test]
+fn a_step_without_a_choice_says_so() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/wine/wine.frugl"
+    );
+    let out = frugl(&["plan", path, "--choices"]);
+    let table = String::from_utf8(out.stdout).unwrap();
+    assert!(out.status.success(), "{table}");
+    let says = "there is nothing to choose, no other plan is clearly smaller\n";
+    assert!(table.contains(says), "{table}");
+    assert_eq!(choices(&table).len(), 1, "{table}");
+    for (flag, value) in [("--budget", "1GiB"), ("--rows", "2")] {
+        let out = frugl(&["plan", path, "--choices", flag, value]);
+        let e = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            !out.status.success() && e.contains(&format!("leave out {flag}")),
+            "{e}"
+        );
+    }
+}

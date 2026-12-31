@@ -28,6 +28,7 @@ mod audit;
 mod build;
 mod chat;
 mod chip;
+mod choices;
 mod datafile;
 mod decided;
 mod detach;
