@@ -1737,7 +1737,17 @@ impl<'a> Model<'a> {
             r#"/* The params on the disk lie in a file that is mapped at the end of the arena.
  * Before kernel `at` the bytes [from, end) come into memory, a little before a
  * kernel reads them, or leave it after the last one that did. */
+#if defined(_WIN32)
+struct frugl_range {{
+    void *at;
+    size_t bytes;
+}};
+__declspec(dllimport) void *__stdcall GetCurrentProcess(void);
+__declspec(dllimport) int __stdcall PrefetchVirtualMemory(void *process, size_t n, struct frugl_range *r, unsigned long flags);
+__declspec(dllimport) int __stdcall VirtualUnlock(void *at, size_t bytes);
+#else
 int madvise(void *at, size_t bytes, int advice);
+#endif
 static const struct {{
     int at, comes;
     ptrdiff_t from, end;
@@ -1747,22 +1757,35 @@ static const struct {{
 /* Does what the table says for kernel `at`. Row i of it is the next one. */
 static int {n}_fetch(uint8_t *A_, int i, int at)
 {{
+#if !defined(_WIN32)
     enum {{ WILLNEED = 3, DONTNEED = 4, PAGEOUT = 21 }};
+#endif
     for (; disk_[i].at == at; i++) {{
         uintptr_t page = {DISK_ALIGN} - 1, a = (uintptr_t)A_ + disk_[i].from, b = (uintptr_t)A_ + disk_[i].end;
         if (disk_[i].comes) {{
             a &= ~page;
+#if defined(_WIN32)
+            struct frugl_range r = {{(void *)a, ((b + page) & ~page) - a}};
+            PrefetchVirtualMemory(GetCurrentProcess(), 1, &r, 0);
+#else
             madvise((void *)a, ((b + page) & ~page) - a, WILLNEED);
+#endif
             continue;
         }}
         /* The pages at the ends may hold parts of others. */
         a = (a + page) & ~page;
         b &= ~page;
         if (a < b) {{
+#if defined(_WIN32)
+            /* Nobody locked these pages. To unlock them then takes them out of
+             * the memory of this process. */
+            VirtualUnlock((void *)a, b - a);
+#else
             /* Without PAGEOUT, which only Linux has, the pages stay in the
              * system's cache and push out some that are still to be read. */
             madvise((void *)a, b - a, PAGEOUT);
             madvise((void *)a, b - a, DONTNEED);
+#endif
         }}
     }}
     return i;
