@@ -40,7 +40,7 @@ PAGES = {
     "teach-your-data": "Turn a CSV or JSONL file, chats, scanned pages or a handbook into a model that learned from them. With the commands and file formats to copy.",
     "see-what-it-learns": "Check the training mask before you fine-tune. See every word of a chat that TRL, Unsloth, mlx-lm or frugl trains on and every word they skip.",
     "did-it-learn": "Test your fine-tuned LLM on questions that it never saw. One command counts the right answers, compares with the model before training and lists the mistakes.",
-    "check-a-training": "Check that a model was trained on the data they say. Train a few steps again on any computer and compare every bit. 20 of 20 changed trainings were found.",
+    "check-a-training": "Check that a model was trained on the data they say. Train parts of it again on your own computer and compare every bit. Each part matches or is named.",
     "train-on-numbers": "Train a model on columns of numbers that guesses a number or a class. Go from a CSV table to a model on your own computer, with a wine example to copy.",
     "lora": "Fine-tune an LLM with LoRA or QLoRA in less than half of the memory. Copy the commands, save only what trained and come over from Unsloth, TRL or PEFT.",
     "reward": "Train an LLM with GRPO on your own computer. Your model writes replies, your test scores them and the model learns. The example takes minutes on a MacBook Air.",

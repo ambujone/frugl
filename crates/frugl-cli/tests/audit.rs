@@ -111,6 +111,8 @@ fn the_last_state_is_the_model() {
     let args = ["train", "tiny.frugl", "--record", "4", "--no-check"];
     let said = dir.run(&args).unwrap();
     assert!(!said.contains("did not save"), "{said}");
+    let (before, _) = said.split_once("step  loss").unwrap();
+    assert!(before.contains("the record takes "), "{said}");
     assert!(said.contains("--load tiny.record/step-40.ck"), "{said}");
     let last = ["--load", "tiny.record/step-40.ck", "--tokens", "5"];
     dir.run(&[&["sample", "tiny.frugl"], &last[..]].concat())
@@ -243,4 +245,62 @@ fn a_run_that_nobody_can_repeat_gets_no_record() {
     );
     dir.change("tiny.frugl", "budget    64 MiB;", "budget none;");
     says(&["--record", "4"], "--budget 4GiB");
+    dir.change("tiny.frugl", "\"rhymes.txt\"", "\"../rhymes.txt\"");
+    says(
+        &["--record", "4", "--budget", "64MiB"],
+        "\"../rhymes.txt\" is not in the folder of the program",
+    );
+}
+
+/// A stranger wrote the folder. What it names stays inside and has an end.
+#[test]
+fn an_audit_reads_only_plain_files_of_the_folder() {
+    let dir = Dir::new("stranger");
+    dir.record();
+    let says = |want: &str| {
+        let said = dir.run(&ALL).unwrap_err();
+        assert!(said.contains(want), "{want}: {said}");
+    };
+    let away = dir.path("rhymes_val.txt").display().to_string();
+    let away = away.replace('\\', "/");
+    for name in ["../rhymes_val.txt", &away] {
+        dir.change("tiny.frugl", "\"rhymes_val.txt\"", &format!("\"{name}\""));
+        says("is not in the folder of the program");
+        dir.change("tiny.frugl", &format!("\"{name}\""), "\"rhymes_val.txt\"");
+    }
+    dir.change("tiny.record/record.txt", "\nfrugl ", "\nfrugl 1; x ");
+    says("the second line names no version of frugl");
+    dir.change("tiny.record/record.txt", "\nfrugl 1; x ", "\nfrugl ");
+    // A state far larger than the program can have. It takes no room.
+    let last = dir.path("tiny.record/step-40.ck");
+    let state = std::fs::read(&last).unwrap();
+    let file = std::fs::File::create(&last).unwrap();
+    file.set_len(1 << 30).unwrap();
+    drop(file);
+    says("is larger than any state of this program");
+    #[cfg(unix)]
+    {
+        std::fs::remove_file(&last).unwrap();
+        assert!(
+            Command::new("mkfifo")
+                .arg(&last)
+                .status()
+                .unwrap()
+                .success()
+        );
+        says("step-40.ck: it is not a plain file");
+        std::fs::remove_file(&last).unwrap();
+    }
+    std::fs::write(&last, state).unwrap();
+    dir.run(&ALL).unwrap();
+}
+
+/// Everybody who repeats this run gets these bits, on Linux, Windows and a Mac.
+/// A change that moves them on purpose writes the new ones here.
+#[test]
+fn every_computer_gets_the_same_bits() {
+    let dir = Dir::new("bits");
+    dir.record();
+    let want = "GOLDEN";
+    assert_eq!(dir.sum("my.ck"), want);
 }
