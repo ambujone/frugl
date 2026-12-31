@@ -1500,7 +1500,10 @@ impl Hub {
             let bytes = format!("{at}-{}", range.end - 1);
             let known = address.lock().unwrap().clone();
             let from = known.as_deref().unwrap_or(url);
-            let args = ["--fail", "--range", &bytes, from].map(std::ffi::OsStr::new);
+            // A server that gives no parts would send all of the file each time.
+            let most = (range.end - at).to_string();
+            let args = ["--fail", "--max-filesize", &most, "--range", &bytes, from];
+            let args = args.map(std::ffi::OsStr::new);
             // curl writes where `out` is, and both have one place in the file.
             let to = out.try_clone().map_err(error)?;
             let done = self.curl_to(&args, STALL, Some(held), Some(to))?;
@@ -1534,8 +1537,9 @@ impl Hub {
                     curl_error(&done.stderr)
                 ));
             }
+            // Nobody may be there to start a run of hours again.
+            std::thread::sleep(Duration::from_secs(WAITS[tries as usize]));
             tries += 1;
-            std::thread::sleep(Duration::from_secs(3));
         }
         Ok(())
     }
@@ -1914,6 +1918,31 @@ mod tests {
         );
         assert!(store.iter().all(|h| !h.contains("Authorization")));
         drop((hub, store, files));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A server that sends all of a file for a part of it fills no disk.
+    #[test]
+    fn a_server_without_parts_is_refused() {
+        if Command::new("curl").arg("--version").output().is_err() {
+            return;
+        }
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}", l.local_addr().unwrap());
+        serve(l, |_, _| {
+            let head = "HTTP/1.1 200 OK\r\nContent-Length: 9000\r\nConnection: close\r\n\r\n";
+            [head.as_bytes(), &[7; 9000]].concat()
+        });
+        let dir = std::env::temp_dir().join(format!("frugl-parts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (to, lock) = (dir.join("to"), File::create(dir.join("lock")).unwrap());
+        File::create(&to).unwrap();
+        let (url, token) = (format!("{endpoint}/w"), None);
+        let hub = Hub { endpoint, token };
+        let e = hub.part(&url, &Mutex::new(None), 0..1000, &to, &lock);
+        let e = e.unwrap_err();
+        assert!(e.contains("stopped: Maximum file size exceeded"), "{e}");
+        assert_eq!(to.metadata().unwrap().len(), 0);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
