@@ -5,7 +5,7 @@ use crate::datafile::{
     self, FEWEST, INSIDE, LABELS, NotText, TEXTS, chat, chat_line, first_few, object,
 };
 use crate::decided::{self, Decided, decisions};
-use crate::folder::Columns;
+use crate::folder::{self, Columns};
 use crate::job::{lines, of_fields, rows_on};
 use crate::right::{are_labels, fields};
 use crate::table::{self, Stop, Table};
@@ -446,6 +446,13 @@ pub fn asked(
         text && label || two && (text || label)
     };
     let (table, named) = ready(Table::of_text(text), names)?;
+    if let Some(l) = learned.filter(|l| named && table.names.len() > 2 && l.text.len() == 1) {
+        let one = |e| vec![e];
+        folder::there(l.text.first(), &TEXTS, "the file", &table.names).map_err(one)?;
+        // Fields have a check of their own.
+        let label = l.labels.first().filter(|_| known.is_empty());
+        folder::there(label, &LABELS, "the file", &table.names).map_err(one)?;
+    }
     let (question, answer) = match pick(&table) {
         Some(columns) => columns,
         None if table.names.len() == 2 => (0, 1),
@@ -1185,6 +1192,15 @@ mod tests {
         ] {
             let row = first(text, Some(["subject", "team"]));
             assert_eq!(row, Ok(("q".into(), "a".into())), "{text}");
+        }
+        // A `message` is no `subject` and a `topic` no `team`.
+        for (text, gone) in [
+            ("id,message,team\n1,x,a\n", "subject"),
+            ("subject,topic,other\nq,x,a\n", "team"),
+        ] {
+            let e = first(text, Some(["subject", "team"])).unwrap_err().concat();
+            let want = format!("the model learned the column {gone:?} and the file has no single");
+            assert!(e.starts_with(&want), "{e}");
         }
         // A run of the page can read several, each after its name.
         let both = Some(["Mail+Notes", "team"]);

@@ -1,7 +1,7 @@
 //! The folder that `frugl new DATA --job` writes as the argument of the
 //! other commands, so that `frugl train reviews` finds the files in it.
 
-use crate::shell_arg;
+use crate::{shell_arg, table};
 use frugl_train::json::{Json, quote};
 use std::path::{Path, PathBuf};
 
@@ -81,7 +81,7 @@ impl Columns {
             return Ok(None);
         }
         let at = |n: &String| {
-            crate::table::called(names, n).ok_or_else(|| {
+            table::called(names, n).ok_or_else(|| {
                 format!(
                     "the model learned to read {} together and {file} has no single column {n:?}. \
                      Its columns are {}",
@@ -97,6 +97,32 @@ impl Columns {
     pub fn shown(&self) -> String {
         let all: Vec<String> = self.text.iter().map(|n| format!("{n:?}")).collect();
         crate::list(&all)
+    }
+}
+
+/// Fails if the columns `names` of `file` lack the `learned` one and only another kind
+/// of text, such as a `message`, could be meant. The first two of the `usual` names,
+/// such as `text`, say enough. If the model learned one of the others any will do.
+pub fn there(
+    learned: Option<&String>,
+    usual: &[&str],
+    file: &str,
+    names: &[String],
+) -> Result<(), String> {
+    let has = |list: &[&str], n: &str| list.iter().any(|u| n.trim().eq_ignore_ascii_case(u));
+    match learned {
+        Some(n)
+            if !has(usual, n)
+                && !names.iter().any(|n| has(&usual[..2], n))
+                && table::called(names, n).is_none() =>
+        {
+            Err(format!(
+                "the model learned the column {n:?} and {file} has no single one with this name. \
+                 Its columns are {}. Give the right one the name {n:?}",
+                names.join(", ")
+            ))
+        }
+        _ => Ok(()),
     }
 }
 
