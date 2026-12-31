@@ -1,17 +1,9 @@
 # Export a fine-tuned LLM to GGUF, Ollama or PyTorch
 
 <a id="take-your-model-to-ollama-llamacpp-or-pytorch"></a>
-You write your model as a file that other tools load.
+**One command converts your fine-tuned model to GGUF. If Ollama runs on this computer, it gets the model too.**
 Run the commands in the folder that [holds `examples`](install.md#get-the-examples).
-
-## Use your model in Ollama
-
-[Teach the model that you run in Ollama](run-your-model-in-ollama.md) has the short way. This is every
-detail.
-
-`frugl export --ollama` writes your model as a GGUF file, the format Ollama reads,
-and a Modelfile next to it. If Ollama runs on this computer it gives it the model too.
-After the README's pirate fine-tune:
+This exports the model of the [pirate fine-tune](pirate.md):
 
 ```
 frugl export smol/pirate.frugl --load pirate.ck --merge-lora --ollama -o pirate.gguf
@@ -25,7 +17,17 @@ talk to it: ollama run pirate
 ...
 ```
 
-Last it asks the file and the trained model up to 200 questions of the program's
+For PyTorch go to [Take your own model to PyTorch](#take-your-own-model-to-pytorch).
+
+<a id="use-your-model-in-ollama"></a>
+## Convert your model to GGUF and run it in Ollama
+
+`frugl export --ollama` writes your model as a GGUF file, the format Ollama reads,
+and a Modelfile next to it. If Ollama runs on this computer it gives it the model too, as with
+the command at the top of this guide. [Teach the model that you run in
+Ollama](run-your-model-in-ollama.md) has the short way. This is every detail.
+
+At the end the export asks the file and the trained model up to 200 questions of the program's
 `val` file and says how many each has right. After about two minutes it stops and
 counts what it has. A model that needs longer than that for its first replies gets
 no score. If most answers there are sentences, as those of the pirate, it
@@ -45,9 +47,10 @@ The model gets the name of the file in small letters. The GGUF file holds the
 model's tensors, its config, its tokenizer and its chat template, taken from the
 folder of the program's `model ... from` file.
 
-### How good the model is there
+<a id="how-good-the-model-is-there"></a>
+### How good the GGUF file is in Ollama
 
-The file has 5 bits per value in the matrices that LoRA changed. Matrices that q4
+The GGUF file of `frugl export --ollama` has 5 bits per value in the matrices that LoRA changed. Matrices that q4
 holds exactly have 4. It has about the size of the Q4_K_M files that most models
 in Ollama have.
 
@@ -75,9 +78,10 @@ frugl reads the score of the file from the values in it and does not start Ollam
 [Krill-0.8B](https://huggingface.co/SovereignStudio/Krill-0.8B) (2026-12-25), a Qwen 3.5, gives
 files of 530 MB, 812 MB and 1.5 GB.
 
-### Which models it takes
+<a id="which-models-it-takes"></a>
+### Which models you can convert to GGUF
 
-GGUF export takes Llama models, such as SmolLM2 and Llama 3.2, Qwen2.5, Qwen3, also
+`frugl export` writes GGUF files of Llama models, such as SmolLM2 and Llama 3.2, Qwen2.5, Qwen3, also
 with a mixture of experts, Qwen 3.5 and Gemma 3. With `--gguf` it writes the matrices
 in f16 and the norms in f32, under llama.cpp's names, as llama.cpp's
 `convert_hf_to_gguf.py` does with `--outtype f16`.
@@ -93,9 +97,10 @@ model in the folder `smol` with such a file, use:
 python3 scripts/check-gguf.py same smol smollm2-135m.gguf
 ```
 
-### Train a GGUF file further
+<a id="train-a-gguf-file-further"></a>
+### Fine-tune a GGUF file
 
-**Teach the model that you already run in Ollama.** Name it as `ollama list` does:
+frugl fine-tunes the model in a GGUF file, also one that you already run in Ollama. Name it as `ollama list` does:
 
 ```
 frugl new cafe.csv --job answers --model ollama:qwen3:0.6b
@@ -204,7 +209,8 @@ compares the matrices that the adapter trained, the embedding, the output layer 
 It does not run the model or look at the values of other matrices. It takes files in f32, f16, bf16, Q8_0 and the blocks of names such as Q2_K, Q4_K_M, Q6_K and
 IQ4_XS.
 
-### The chat format and the settings
+<a id="the-chat-format-and-the-settings"></a>
+### The chat template and the settings in the Modelfile
 
 The Modelfile has the chat format that `frugl chat` uses, the tokens that end a
 reply there and the same temperature, 0.2. `--modelfile FILE` writes it to
@@ -318,7 +324,7 @@ does read Qwen3's.
 
 ## Take your own model to PyTorch
 
-A model that you wrote yourself goes to PyTorch with one command, together
+`frugl export --torch` takes a model that you wrote yourself to PyTorch, together
 with what it learned:
 
 ```

@@ -4,6 +4,11 @@
 **The second question about a prompt of 7,359 tokens starts after 0.12 s in place of 2.85 s.** That was Qwen3.5-0.8B on a
 Tesla T4 and `frugl serve` does it by itself. You need nothing here to use it. Look here for how it counts memory, which
 settings a request can have and what a schema may hold. To start go to [Serve a model to your apps](serve.md).
+This server prints its memory plan before the weights load:
+
+```
+frugl serve HuggingFaceTB/SmolLM2-135M-Instruct
+```
 
 ## How the memory is counted
 
@@ -34,7 +39,7 @@ then wait in the computer's memory. The GPU holds as many of them as fit in the 
 
 ## Why the second start is faster
 
-The first start keeps the weights as it rounded them and the next ones read only those. For Qwen4-35B-A3B-FP8, created on 3
+`frugl serve` keeps the weights as it rounded them and the next starts read those in place of the original files. For Qwen4-35B-A3B-FP8, created on 3
 December 2026, in q4 that is 20 GB in place of 38 GB. frugl does this by itself for weights from 4 GiB on. Rounding has to
 make them at least a third smaller and the disk needs room for them twice. It says where the file is.
 
@@ -71,7 +76,10 @@ The options of `frugl serve` hold for requests that give none. Qwen3 recommends 
 - **Roles.** A message with the role `developer` is read as one with the role `system`.
 - **`/v1/models`** answers at once, also while the model writes replies.
 
-## Which schema rules work
+<a id="which-schema-rules-work"></a>
+## Which JSON schema rules work
+
+`frugl serve` keeps a reply to these rules of a JSON schema:
 
 | Type | Rules |
 |---|---|
@@ -103,7 +111,8 @@ the counts in a `pattern` go up to 4096. A request with another rule, such as `f
   the client gets an error with the code `context_length_exceeded` and can make the conversation shorter.
 - **`"none"`** leaves the tools out of the prompt.
 
-## The probability of each token
+<a id="the-probability-of-each-token"></a>
+## Get the logprobs of each token
 
 `"logprobs": true` adds the log probability of each token of the content to a reply, in the shape of OpenAI's API, also in a
 stream. `top_logprobs`, from 0 to 20, also lists the most likely tokens at each position. It needs `logprobs`. Start a server
@@ -189,7 +198,7 @@ tokens.
 
 ## How a long prompt is read
 
-A prompt is read in chunks of 256 tokens, or fewer if the context is shorter. A long new part, such as a pasted file, is read
+`frugl serve` reads a prompt in chunks of 256 tokens, or fewer if the context is shorter. A long new part, such as a pasted file, is read
 in these chunks too, which is faster than reading it a token at a time. Two cases get larger chunks, up to 2048 tokens, if
 enough memory is left:
 

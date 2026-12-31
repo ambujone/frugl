@@ -5,7 +5,8 @@
 message. frugl takes the template from the model's `chat_template.jinja` or `tokenizer_config.json`, so you write nothing.
 This page says which ones it knows and what each does with your system message, with thinking and with tools.
 
-## Find your model
+<a id="find-your-model"></a>
+## Which chat template your model has
 
 | Models | The template | Thinking | Tools |
 |---|---|---|---|

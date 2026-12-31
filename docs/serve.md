@@ -1,7 +1,7 @@
 # Serve an LLM on your computer with OpenAI's API
 
 <a id="serve-a-model-to-your-apps"></a>
-**Your apps call a model on your computer as they call OpenAI.** You only change the address. Start the server:
+**Your apps call a model on your computer as they call OpenAI.** The address is all that you change. Start the server:
 
 ```
 frugl serve slm4all/SLM4ALL-v1 --memory 2GB
@@ -68,9 +68,10 @@ memory and reads prompts more slowly, even short ones.
 [The server in detail](serve-in-detail.md#how-the-memory-is-counted) has the limits on each kind of card and how a large
 model starts faster from the second time on.
 
-## Get the reply word by word
+<a id="get-the-reply-word-by-word"></a>
+## Stream the reply word by word
 
-Add `"stream": true`:
+`frugl serve` sends the reply word by word if you add `"stream": true` to the request:
 
 ```
 curl http://127.0.0.1:8080/v1/chat/completions -d '{"messages": [{"role": "user", "content": "Hi"}], "stream": true}'
@@ -78,7 +79,7 @@ curl http://127.0.0.1:8080/v1/chat/completions -d '{"messages": [{"role": "user"
 
 ## Answer several people at once
 
-`--rows N` answers up to N requests at once. Ask for as many rows as the requests that you send at once:
+`frugl serve --rows N` answers up to N requests at once. Ask for as many rows as the requests that you send at once:
 
 ```
 frugl serve HuggingFaceTB/SmolLM2-135M-Instruct --rows 8
@@ -88,9 +89,11 @@ It works with models such as Llama, Qwen2.5 and Gemma 3 and `--backend metal`, `
 requests run one after another and take no more memory. The plan at the start says how much memory the rows take. [How rows
 share the model](serve-in-detail.md#how-rows-share-the-model) has the rest.
 
-## Get JSON of your schema
+<a id="get-json-of-your-schema"></a>
+## Get structured output as JSON of your schema
 
-`response_format` makes the reply JSON that your app can read, with any model. Add this to the first program of this page:
+With `response_format` the reply of `frugl serve` is JSON that your app can read, with any model. Add this to the first
+program of this page:
 
 ```python
 import json
@@ -157,9 +160,9 @@ request with tools gets a 400 error that says so.
 `parameters`. [Tool calls in detail](serve-in-detail.md#tool-calls) says what comes back when there is no room for a call.
 
 <a id="the-responses-api"></a>
-## The Responses API
+## Use OpenAI's Responses API
 
-Codex and OpenAI's Agents SDK use `POST /v1/responses`. Ask it with OpenAI's client:
+`frugl serve` answers OpenAI's Responses API at `POST /v1/responses`, which Codex and OpenAI's Agents SDK use. Ask it with OpenAI's client:
 
 ```python
 from openai import OpenAI
@@ -181,8 +184,8 @@ print(r.output_text)
 <a id="long-texts"></a>
 ## Ask about long texts
 
-Ask about a text of 4,000 tokens and the answer starts after 0.76 s on a Tesla T4. For 16,000 tokens it is 5.5 s. That is
-with a Qwen3 0.6B model. Give `--context` room for your text and the answer:
+Ask `frugl serve` about a text of 4,000 tokens and the answer starts after 0.76 s with a Qwen3 0.6B model on a Tesla T4. For
+16,000 tokens it is 5.5 s. Give `--context` room for your text and the answer:
 
 ```
 frugl serve Qwen/Qwen3-0.6B --weights q4 --context 17408 --backend cuda
