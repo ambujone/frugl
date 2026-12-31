@@ -16,8 +16,8 @@ use crate::program::{program_dir, step_weights, warn};
 use crate::right::question;
 use crate::score::same_question;
 use crate::{
-    agent, detach, file_error, first_lines, folder, interrupt, profile, score, seal, serve, sha256,
-    shell_arg, status, together,
+    agent, detach, file_error, first_lines, folder, from_disk, interrupt, profile, score, seal,
+    serve, sha256, shell_arg, status, together,
 };
 use frugl_codegen_c::GemmLib;
 use frugl_front::Module;
@@ -182,7 +182,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     if memory.is_some() && o.backend == Some(Backend::Interp) {
         return Err(HOST_MEMORY_NEEDS.into());
     }
-    let memory = host_memory(memory, o.device(), devices, &mut budget)?;
+    let mut memory = host_memory(memory, o.device(), devices, &mut budget)?;
     let paired = hosts || joins.is_some();
     let in_parts = paired || parts.is_some();
     if in_parts {
@@ -338,9 +338,10 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         }
         _ => None,
     };
-    // The step as it is before the fit, to plan it for the memory a GPU
-    // has free.
-    let unfitted = cuda.then(|| t.step.clone());
+    // The step as it is before the fit, to plan it for the memory a GPU or
+    // this computer has.
+    let on_cpu = o.device() == Device::Cpu && o.backend != Some(Backend::Interp) && !in_parts;
+    let unfitted = (cuda || on_cpu).then(|| t.step.clone());
     let mut whole = noting_slow_plan(budget, || t.fit_for(budget, target));
     let two = match budget {
         Some(room) if cuda && devices == 2 => {
@@ -381,7 +382,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         println!("{limit}");
     }
     // The budget that this run chose for what is free.
-    let mut chosen = limit.as_ref().and(budget);
+    let mut chosen = limit.as_ref().and(budget).map(|b| ("--budget", b));
     let (fit, rows) = if let OnTwo::Split {
         t: split,
         fits,
@@ -443,7 +444,34 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
                 );
             }
             t.use_plan(&less, target);
-            (budget, fit, run, chosen) = (Some(room), less, whole, Some(room));
+            (budget, fit, run) = (Some(room), less, whole);
+            chosen = Some(("--budget", room));
+        }
+        // On a CPU the frozen weights then stay on the disk.
+        if let (true, Some(step), None, false) = (on_cpu, &unfitted, budget, asked)
+            && let Some(all) = serve::memory_bytes().filter(|&all| too_large(need, all).is_some())
+        {
+            for room in from_disk::rooms(all) {
+                t.host_memory = Some(room);
+                if let Ok(less) =
+                    noting_slow_plan(Some(room), || t.plan_for(step, Some(room), target))
+                    && less.hosted.is_some()
+                    && let Ok(whole) = fit_run(&at, Some(room), &t, &less, asked_text)
+                {
+                    println!(
+                        "the step takes {} and this computer has {}, so the frozen weights stay on \
+                         the disk. To repeat this run exactly, add:\n  --host-memory {}MiB",
+                        frugl_plan::fmt_bytes(need),
+                        frugl_plan::fmt_bytes(all),
+                        room >> 20
+                    );
+                    t.use_plan(&less, target);
+                    (budget, fit, run, memory) = (Some(room), less, whole, Some(room));
+                    chosen = Some(("--host-memory", room));
+                    break;
+                }
+                t.host_memory = None;
+            }
         }
         if let Some(note) = &run.note {
             interrupt::tell(note);
@@ -632,6 +660,18 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     let agents = (server.as_ref()).map(|s| {
         |c: &frugl_train::AgentCalls, logits: &mut frugl_train::RowLogits| s.run(c, logits)
     });
+    drop(unfitted);
+    // Both before the step compiles, which takes all cores and a minute.
+    let disk = fit.hosted.as_ref().map_or(0, |h| h.disk);
+    let cache = (disk > 0).then(frugl_train::default_cache).flatten();
+    let step_time = match &cache {
+        Some(dir) => {
+            from_disk::check_room(dir, disk)?;
+            // It counts what a processor computes.
+            (o.device() == Device::Cpu).then(|| from_disk::step_time(&fit, dir))
+        }
+        None => None,
+    };
     // The compiled step takes seconds, so the weights are read meanwhile.
     let native = o.backend != Some(Backend::Interp);
     std::thread::scope(|scope| {
@@ -649,15 +689,21 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         };
         let c = native.then(|| (on, o.c_options()));
         let checking = (!no_check).then(|| frugl_train::Checking::start(src, weights, &fit, c));
-        let check = |checking: Option<&frugl_train::Checking>| match checking {
-            Some(c) => say_checked(
-                path,
-                src,
-                &fit,
-                |compiled| what_ran(&o, devices, compiled),
-                c.wait(),
-            ),
-            None => Ok(()),
+        let states = fit.quantized.as_ref().map_or(0, |q| q.states.len());
+        let rounding = rounding(&fit);
+        let check = |checking: Option<&frugl_train::Checking>| {
+            // The run has no more use for the plan of a large model after this.
+            let fit = fit;
+            match checking {
+                Some(c) => say_checked(
+                    path,
+                    src,
+                    &fit,
+                    |compiled| what_ran(&o, devices, compiled),
+                    c.wait(),
+                ),
+                None => Ok(()),
+            }
         };
         let from = match &file {
             Some(file) => {
@@ -676,16 +722,24 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         };
         let params = from.as_ref().or(resume.as_ref().map(|r| &r.params));
         let (all, most) = params.map_or((0, 0), |p| p.downloads());
+        if let Some(dir) = &cache {
+            from_disk::check_room(dir, disk + most)?;
+            println!(
+                "the run takes {} of the disk",
+                crate::hub::megabytes(disk + most)
+            );
+            if let Some(time) = step_time.flatten() {
+                println!(
+                    "a step takes {} on this computer, reading included",
+                    about(time)
+                );
+            }
+        }
         if all > 0 {
-            let step = fit.hosted.as_ref().map_or(0, |h| h.disk);
             println!(
                 "the weights download one file at a time, {} in all, and each file is deleted \
-                 before the next one\nthe run needs {} of the disk: {} for the step and {} for \
-                 those files",
-                crate::hub::megabytes(all),
-                crate::hub::megabytes(step + most),
-                crate::hub::megabytes(step),
-                crate::hub::megabytes(most)
+                 before the next one",
+                crate::hub::megabytes(all)
             );
         }
         // Both read their files first. So a missing one is named before somebody
@@ -714,7 +768,6 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         let split = Arc::<OnceLock<_>>::default();
         // A fine-tune shows the held-out loss of the model it starts from.
         // Both computers have to have the same of each of these.
-        let states = fit.quantized.as_ref().map_or(0, |q| q.states.len());
         let same = [
             (frugl_train::PAIR_VERSION, env!("CARGO_PKG_VERSION").into()),
             (&format!("the program {path}"), sha256::text(src)),
@@ -734,7 +787,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
                 link: Arc::new(link),
                 first: hosts,
                 same: same.map(|(name, value)| (name.into(), value)).into(),
-                rounding: rounding(&fit),
+                rounding,
                 split: split.clone(),
             }),
             ..Default::default()
@@ -897,6 +950,10 @@ fn into_ollama(
     Ok(crate::export::ollama::load(name, &file))
 }
 
+/// A budget that a run chose for the memory that is there: the option that gives
+/// the same and its bytes.
+pub type Chosen = (&'static str, u64);
+
 /// The value of --save-every.
 fn minutes(v: Option<&String>) -> Result<f64, String> {
     v.and_then(|v| v.parse().ok())
@@ -907,14 +964,13 @@ fn minutes(v: Option<&String>) -> Result<f64, String> {
 /// The command that goes on with a run of program `path` with `options`, each
 /// with its values, from the checkpoint `save`, without the number of steps
 /// that are left. The log of the run stays, so the new one goes to another
-/// file. `free` is the budget that the run chose for what the GPUs have free,
-/// and the command names it.
-fn go_on(path: &str, options: &[&[String]], save: &Path, free: Option<u64>) -> String {
+/// file. The command names the budget that the run chose, if it did.
+fn go_on(path: &str, options: &[&[String]], save: &Path, chosen: Option<Chosen>) -> String {
     let mut command = format!("frugl train {}", shell_arg(path));
     for o in options {
         match (o[0].as_str(), o.get(1)) {
             ("--steps" | "--load" | "--join", _) => {}
-            ("--budget", _) if free.is_some() => {}
+            ("--budget", _) if chosen.is_some() => {}
             ("--log", Some(log)) => {
                 let log = Path::new(log);
                 let ext = log.extension().unwrap_or_default().to_string_lossy();
@@ -926,8 +982,8 @@ fn go_on(path: &str, options: &[&[String]], save: &Path, free: Option<u64>) -> S
                 .for_each(|a| command += &format!(" {}", shell_arg(a))),
         }
     }
-    if let Some(bytes) = free {
-        command += &format!(" --budget {bytes}");
+    if let Some((option, bytes)) = chosen {
+        command += &format!(" {option} {bytes}");
     }
     format!(
         "{command} --load {}",
@@ -948,14 +1004,14 @@ fn with_parts(command: String, parts: Option<[usize; 2]>) -> String {
 
 /// The command that checks every value of step `k` of a run of program `path`
 /// with `options`, each with its values. It goes on from the checkpoint
-/// `from` if there is one. `chosen` is the budget that the run chose for what
-/// the GPUs have free, and the command names it.
+/// `from` if there is one. The command names the budget that the run chose, if
+/// it did.
 fn check_command(
     path: &str,
     options: &[&[String]],
     k: u64,
     from: Option<&Path>,
-    chosen: Option<u64>,
+    chosen: Option<Chosen>,
 ) -> String {
     let mut command = format!("frugl train {}", shell_arg(path));
     for o in options {
@@ -969,8 +1025,8 @@ fn check_command(
                 .for_each(|a| command += &format!(" {}", shell_arg(a))),
         }
     }
-    if let Some(bytes) = chosen {
-        command += &format!(" --budget {bytes}");
+    if let Some((option, bytes)) = chosen {
+        command += &format!(" {option} {bytes}");
     }
     if let Some(from) = from {
         command += &format!(" --load {}", shell_arg(&from.display().to_string()));
@@ -2892,12 +2948,12 @@ mod tests {
         let on = |chosen| go_on("p.frugl", &options, Path::new("a.ck"), chosen);
         assert_eq!(on(None), "frugl train p.frugl --backend cuda --load a.ck");
         assert_eq!(
-            on(Some(700 << 20)),
+            on(Some(("--budget", 700 << 20))),
             "frugl train p.frugl --backend cuda --budget 734003200 --load a.ck"
         );
         // So do the command that checks a step and the line of a sealed run.
         assert_eq!(
-            check_command("p.frugl", &options, 7, None, Some(700 << 20)),
+            check_command("p.frugl", &options, 7, None, Some(("--budget", 700 << 20))),
             "frugl train p.frugl --steps 9 --backend cuda --budget 734003200 --check-step 7"
         );
         // Two computers agree on their parts in the run.
@@ -2918,7 +2974,7 @@ mod tests {
             "frugl train p.frugl --parts 3,1 --load a.ck"
         );
         let typed = ["--weights", "q4", "--budget", "9GiB"].map(String::from);
-        let line = seal::rounding(&typed, Some(700 << 20));
+        let line = seal::rounding(&typed, Some(("--budget", 700 << 20)));
         assert!(
             line.starts_with(" --weights q4 --budget 734003200"),
             "{line}"

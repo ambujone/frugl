@@ -129,7 +129,8 @@ frugl train big.frugl --backend cuda --matmul f32 --budget 12.5GiB --host-memory
 - **A token of Hugging Face** in `HF_TOKEN` lets you download more in a day.
 
 It also works without a graphics card. With `--backend c --host-memory 12GiB` the same step plans 11.19 GiB of the computer's
-memory in all.
+memory in all. Without `--host-memory`, `frugl train` leaves the weights on the disk by itself if the step does not fit in the
+memory of the computer.
 
 Tests with small models check that the step gives the bits of a step with all weights in memory, also after a stop and a
 restart.

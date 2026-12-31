@@ -296,6 +296,7 @@ const NEEDS: &[(&str, &str)] = &[
     ("fetch.sh", "a download"),
     ("pip install ", "a download"),
     ("examples/wine/wine.py", "a download"),
+    ("small-computer/teach.py", "a download"),
     ("uv run ", "a download"),
     ("check-card.sh", "a graphics card"),
     ("--backend vulkan", "a graphics card"),

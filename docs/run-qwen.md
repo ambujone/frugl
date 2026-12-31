@@ -180,7 +180,7 @@ weights `--budget 10GiB` plans 10.44 GiB, with 21.18 GiB of the weights in the c
 ### Qwen 3.5 with a mixture of experts
 
 [Qwen3.5-35B-A3B](https://huggingface.co/Qwen/Qwen3.5-35B-A3B) and Qwen3.6-35B-A3B have 256 experts in each
-layer and a token goes through 8 of them. See what a LoRA step takes:
+layer and a token goes through 8 of them. See what a LoRA step takes on a graphics card:
 
 ```
 frugl new Qwen/Qwen3.5-35B-A3B --lora 16 --chat --weights q4 --batch 1 --context 1024 -o moe35.frugl
@@ -188,8 +188,30 @@ frugl plan moe35.frugl --backend cuda
 ```
 
 LoRA adapts the attention and the Gated DeltaNets. The experts stay frozen, so `--lora-targets` refuses
-`gate`, `up`, `down` and `all`. The design was checked on a small random model. The published weights were
-not run. frugl shows these models no pictures.
+`gate`, `up`, `down` and `all`. frugl shows these models no pictures.
+
+#### Teach a 35B model on a computer with 8 GB of memory
+
+All 36 billion weights of [Qwen3.5-35B-A3B](https://huggingface.co/Qwen/Qwen3.5-35B-A3B) took part in a LoRA
+run that was held to 6 GiB of memory, on a server with 4 cores and no graphics card. The weights stay on the
+disk. These two commands do it:
+
+```
+frugl new Qwen/Qwen3.5-35B-A3B --lora 16 --chat --weights q4 --batch 64 --rows 16 --context 64 -o my.frugl
+frugl train my.frugl --tokenizer ~/.cache/frugl/hf/Qwen/Qwen3.5-35B-A3B/tokenizer.json --save my.ck
+```
+
+`train.jsonl` and `val.jsonl` go next to `my.frugl`. The first command prints the second one. If the weights
+do not fit in the memory, `frugl train` leaves them on the disk by itself. Before it downloads them it says
+how much of the disk the run takes and how long a step takes on your computer. Then it brings one file at a
+time. [How it works](more-than-your-card-holds.md#a-step-on-the-cpu-that-reads-the-disk).
+
+On Linux and macOS one script does all of it on 1,920 requests to a home assistant. It checks the memory and
+the disk first and writes tokens an hour, memory and held-out loss into `result.json`:
+
+```
+python3 examples/small-computer/teach.py
+```
 
 ### Qwen4-35B-A3B
 
