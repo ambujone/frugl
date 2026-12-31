@@ -5,7 +5,8 @@ use crate::expr::{element, inst, literal, reg_ty, storage_ty, store};
 use frugl_ir::{BinaryOp, DType, Init, Origin, ReduceOp, UnaryOp};
 use frugl_sched::{
     ALIGN, Access, Arena, BufKind, BufferId, Conv, ConvOf, DISK_ALIGN, Gemm, Inst, Kernel,
-    KernelBody, KernelProgram, Layout, LoopNest, Pass, Reduction, Store, moves, parts_on_disk,
+    KernelBody, KernelProgram, Layout, LoopNest, Pass, Reduction, Store, bytes_on_disk, moves,
+    parts_on_disk,
 };
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
@@ -1739,20 +1740,10 @@ impl<'a> Model<'a> {
         let mut rows = String::new();
         for m in &moves {
             let x = &parts[m.part];
-            let b = self.p.buffer(x.buf);
-            let mut row = |start: u64, end: u64| {
+            for r in bytes_on_disk(self.p, x).iter().filter(|r| !r.is_empty()) {
                 let at = self.addr(x.buf);
-                let (from, end) = (at + start, at + end);
+                let (from, end) = (at + r.start, at + r.end);
                 writeln!(rows, "    {{{}, {}, {from}, {end}}},", m.at, m.comes as u8).unwrap();
-            };
-            let (start, end) = (x.elems.start, x.elems.end);
-            if b.dtype.is_quantized() {
-                // The codes and then the scales.
-                row(b.dtype.code_bytes(start), b.dtype.code_bytes(end));
-                let scales = |n: usize| b.dtype.code_bytes(b.elems) + b.dtype.scale_bytes(n);
-                row(scales(start), scales(end));
-            } else {
-                row(b.dtype.bytes(start), b.dtype.bytes(end));
             }
         }
         let n = self.name;

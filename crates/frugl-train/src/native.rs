@@ -1006,11 +1006,13 @@ impl Trainer {
         }
         let on_disk = step.host[step.host.len() - step.disk..].first();
         let addresses = on_disk.map(|_| frugl_codegen_c::addresses(&step, &step_plan.layout));
-        let disk_at = (addresses.as_ref().zip(on_disk)).map(|(at, b)| at[b.index()] as usize);
+        let first = (addresses.as_ref().zip(on_disk)).map(|(at, b)| at[b.index()]);
+        let disk_at = first.map(|at| (at + step.kept) as usize);
         let mut disk_layout = Fnv::default();
         if let Some(at) = &addresses {
+            disk_layout.write(format!("{} ", step.kept).as_bytes());
             for b in &step.host[step.host.len() - step.disk..] {
-                let (at, b) = (at[b.index()] - disk_at.unwrap() as u64, step.buffer(*b));
+                let (at, b) = (at[b.index()] - first.unwrap(), step.buffer(*b));
                 disk_layout.write(format!("{} {} {} {at} ", b.name, b.dtype, b.elems).as_bytes());
             }
         }
@@ -6170,7 +6172,7 @@ impl<'a> Model<'a> {
         });
         let at = places[i];
         let to_gpu = match self.arena.disk_at {
-            Some(disk) if at >= disk => None,
+            Some(disk) if at + self.persistent[i] > disk => None,
             _ => Some((self.take?, i as c_int)),
         };
         Some(Leaves {
@@ -6465,13 +6467,18 @@ impl Leaves {
     /// Moves `part` of the tensor, which nobody uses in the arena after this.
     fn take(&self, part: Range<usize>) -> Result<(), String> {
         let Some((take, i)) = self.to_gpu else {
-            let at = self.at + part.start;
-            // SAFETY: the arena has these bytes and nothing writes them now.
-            let bytes = unsafe { std::slice::from_raw_parts(self.arena.ptr.add(at), part.len()) };
+            // The start of the tensor may stay in memory.
             let from = self.arena.disk_at.expect("a file holds them");
+            let at = from.max(self.at + part.start);
+            let len = (self.at + part.end).saturating_sub(at);
+            if len == 0 {
+                return Ok(());
+            }
+            // SAFETY: the arena has these bytes and nothing writes them now.
+            let bytes = unsafe { std::slice::from_raw_parts(self.arena.ptr.add(at), len) };
             let wrote = Written::new((at - from) as u64, bytes);
             self.arena.wrote.borrow_mut().push(wrote);
-            return self.arena.write_out(at, part.len());
+            return self.arena.write_out(at, len);
         };
         // SAFETY: the function is one of a model in this arena, and the part
         // lies in its tensor `i`.

@@ -636,8 +636,8 @@ impl Params {
                 let (file, bytes) = st.later[k].clone();
                 let file = &file[..];
                 // Whether all that the file gives lies on the disk.
-                let lies =
-                    (of_file.iter()).all(|(_, p, ..)| (stored.iter()).any(|s| s.holds(&p.name)));
+                let lies = (of_file.iter())
+                    .all(|(_, p, _, at)| (stored.iter()).any(|s| s.holds(&p.name, at.start)));
                 let there = stored.as_ref().filter(|_| lies).and_then(|s| s.get(file));
                 let gives = (of_file.iter())
                     .map(|(_, p, _, range)| there?.get(&(p.name.clone(), range.start)))
@@ -975,7 +975,7 @@ pub const PIECE: u64 = 1 << 30;
 /// The parts of a file of `bytes` bytes that a run reads one after another, each
 /// at most `piece` bytes. `tensors` has the values of each tensor that it reads,
 /// where they start and the bytes of one. No part ends within a block of
-/// [`QBLOCK`] values, which are rounded together.
+/// values that are rounded together. Those of [`DType::Ternary`] are the longest.
 fn pieces(
     bytes: u64,
     piece: u64,
@@ -990,7 +990,7 @@ fn pieces(
         let mut end = bytes.min(at + piece);
         let cut = |t: &&(usize, (u64, u64))| t.1.0 < end && end < t.1.0 + t.0 as u64 * t.1.1;
         if let Some((_, (start, size))) = tensors.iter().find(cut) {
-            end -= (end - start) % (QBLOCK as u64 * size);
+            end -= (end - start) % (DType::Ternary.block() as u64 * size);
         }
         parts.push(at..end);
         at = end;
@@ -3204,7 +3204,7 @@ mod tests {
         };
         let (want, seen, _) = bring(u64::MAX);
         assert!((want["b"].0.iter().enumerate()).all(|(i, x)| *x == value(i, 1)));
-        for piece in [400, 1000, 4099, 1 << 20] {
+        for piece in [600, 1000, 4099, 1 << 20] {
             let (got, hashed, given) = bring(piece);
             assert!(got == want && hashed == seen, "{piece}");
             assert!(got.values().all(|v| v.1 == 1), "{piece}");

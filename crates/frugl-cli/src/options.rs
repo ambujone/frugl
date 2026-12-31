@@ -736,6 +736,14 @@ pub fn host_memory(
     }
 }
 
+/// The value of `--disk`, for a run with `device`.
+pub fn disk(size: Option<u64>, device: Device) -> Result<Option<u64>, String> {
+    match size {
+        Some(_) if device != Device::Cpu => Err(DISK_NEEDS.into()),
+        size => Ok(size),
+    }
+}
+
 /// What `--host-memory` leaves out of a run in which no weights wait, if it is
 /// given: they are in the computer's memory while they load.
 pub fn passes_through(most: Option<u64>, fit: &frugl_plan::Fit) -> Option<String> {
@@ -749,7 +757,7 @@ pub fn passes_through(most: Option<u64>, fit: &frugl_plan::Fit) -> Option<String
     })
 }
 
-/// The size after `--host-memory`.
+/// The size after `--host-memory` or `--disk`.
 pub fn parse_host_memory(name: &str, v: Option<&String>) -> Result<u64, String> {
     parse_budget(name, v)?.ok_or_else(|| format!("{name} needs a size such as 12GiB"))
 }
@@ -770,6 +778,9 @@ pub fn parse_budget(name: &str, v: Option<&String>) -> Result<Option<u64>, Strin
 
 pub const HOST_MEMORY_NEEDS: &str =
     "--host-memory reads frozen weights from the disk, which needs --backend c or --backend cuda";
+
+pub const DISK_NEEDS: &str =
+    "--disk says how much of the disk the frozen weights take, which needs --backend c";
 
 pub const MATMUL_NEEDS_CUDA: &str = "--matmul needs --backend cuda";
 

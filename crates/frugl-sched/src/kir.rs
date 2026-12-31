@@ -698,6 +698,10 @@ pub struct KernelProgram {
     /// They are params that the step does not write. A copy of a part of one
     /// to the GPU reads it from the disk first.
     pub disk: usize,
+    /// How many bytes at the start of `host` stay in memory although they are
+    /// part of what lies on the disk, in a step for the CPU: a multiple of
+    /// [`DISK_ALIGN`](crate::DISK_ALIGN).
+    pub kept: u64,
     /// How many matrices of each table in `host` the GPU holds, those used
     /// last. Matrix `i` of every table comes and goes together, as the
     /// weights of one expert do. 0 if no GEMM reads `host`. In a program for

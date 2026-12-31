@@ -595,7 +595,7 @@ pub fn rounding(args: &[String], chosen: Option<crate::train::Chosen>) -> String
         let words = match a.as_str() {
             "--portable-gemm" => 1,
             "--budget" if chosen.is_some() => continue,
-            "--weights" | "--gemm" | "--matmul" | "--budget" | "--host-memory" => 2,
+            "--weights" | "--gemm" | "--matmul" | "--budget" | "--host-memory" | "--disk" => 2,
             _ => continue,
         };
         for w in &args[k..args.len().min(k + words)] {

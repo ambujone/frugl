@@ -10,8 +10,8 @@
 use crate::checkpoint::Params;
 use crate::native::{Fnv, default_cache, in_parallel, prune};
 use crate::{HOME, io_message, sys};
-use frugl_sched::KernelProgram;
-use std::collections::{HashMap, HashSet};
+use frugl_sched::{ALIGN, KernelProgram};
+use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{Error, ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -189,8 +189,9 @@ fn hash(bytes: &[u8]) -> u64 {
 pub(crate) struct OnDisk {
     weights: PathBuf,
     list: PathBuf,
-    /// The params that lie there.
-    params: HashSet<String>,
+    /// The params that lie there and the first of their values that does. Those
+    /// before it stay in memory.
+    params: HashMap<String, usize>,
     files: HashMap<String, Seen>,
     /// The file that was found to hold `files`, if there are any. Another run
     /// may end and delete it since, and a new one at its path has only zeros.
@@ -219,6 +220,18 @@ impl OnDisk {
         if !lie().all(|b| from.comes(&b.name, b.dtype, &mut key)) {
             return Ok(None);
         }
+        let mut at = 0;
+        let params = lie().map(|b| {
+            let n = b.dtype.block();
+            let block = match b.dtype.is_quantized() {
+                true => b.dtype.code_bytes(n),
+                false => b.dtype.bytes(n),
+            };
+            let first = p.kept.saturating_sub(at).div_ceil(block) as usize * n;
+            at += b.bytes().next_multiple_of(ALIGN);
+            (b.name.clone(), first)
+        });
+        let params = params.collect();
         let path = |ext| dir.join(format!("{STORED}{:016x}.{ext}", key.0));
         let (weights, list) = (path("weights"), path("list"));
         let (files, found) = stored(&weights, &list)
@@ -226,7 +239,7 @@ impl OnDisk {
         Ok(Some(OnDisk {
             weights,
             list,
-            params: lie().map(|b| b.name.clone()).collect(),
+            params,
             files,
             found,
         }))
@@ -268,9 +281,9 @@ impl OnDisk {
         done
     }
 
-    /// Whether param `name` lies there.
-    pub(crate) fn holds(&self, name: &str) -> bool {
-        self.params.contains(name)
+    /// Whether the values of param `name` from `start` on lie there.
+    pub(crate) fn holds(&self, name: &str, start: usize) -> bool {
+        self.params.get(name).is_some_and(|&first| start >= first)
     }
 
     /// What `file` gave, if it is stored.
@@ -445,7 +458,7 @@ mod tests {
         let mine = OnDisk {
             weights: path("1.weights"),
             list: path("1.list"),
-            params: HashSet::new(),
+            params: HashMap::new(),
             files: HashMap::new(),
             found: None,
         };
@@ -484,7 +497,7 @@ mod tests {
         let stored = OnDisk {
             weights: dir.join("a.weights"),
             list: dir.join("a.list"),
-            params: HashSet::new(),
+            params: HashMap::new(),
             files: HashMap::new(),
             found: None,
         };
@@ -525,7 +538,7 @@ mod tests {
         let mut mine = OnDisk {
             weights: weights.clone(),
             list: list.clone(),
-            params: HashSet::new(),
+            params: HashMap::new(),
             files: HashMap::new(),
             found: None,
         };

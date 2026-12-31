@@ -32,7 +32,7 @@ use crate::report::fmt_bytes;
 use frugl_ir::{CROSS, DType, Graph, Origin, Phase};
 use frugl_sched::{
     Access, BufKind, Buffer, BufferId, DiskPart, Fetch, Inst, Kernel, KernelBody, KernelProgram,
-    LoopNest, Pass, Rows, Table, Way, most_in_memory, parts_on_disk, span, spans,
+    LoopNest, Pass, Rows, Table, Way, bytes_on_disk, most_in_memory, parts_on_disk, span, spans,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
@@ -101,16 +101,16 @@ impl Hosted {
     /// What lies on the disk in the step `p` for the CPU, whose kernels read
     /// it there.
     pub(crate) fn read_in_place(p: &KernelProgram, nodes: usize) -> Hosted {
-        let bytes = |x: &DiskPart| p.buffer(x.buf).dtype.bytes(x.elems.len());
+        let bytes = |x: &DiskPart| bytes_on_disk(p, x).iter().map(|r| r.end - r.start).sum();
         let parts = parts_on_disk(p);
-        let disk = p.host.iter().map(|&b| p.buffer(b).bytes()).sum();
+        let all: u64 = p.host.iter().map(|&b| p.buffer(b).bytes()).sum();
         Hosted {
             names: waiting(p).names,
-            bytes: disk,
-            frozen: disk,
+            bytes: all,
+            frozen: all,
             values: 0,
             on_disk: waiting(p).disk,
-            disk,
+            disk: all.saturating_sub(p.kept),
             read: parts.iter().map(bytes).sum(),
             staged: most_in_memory(&parts, bytes),
             copied: 0,
@@ -190,7 +190,7 @@ impl Hosted {
 
 impl fmt::Display for Hosted {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.copied == 0 && self.disk == self.bytes {
+        if self.copied == 0 && self.disk > 0 {
             write!(
                 f,
                 "frozen weights on the disk: {} of {}\n  {} read from it per step. At 1 GB/s that \
@@ -201,6 +201,10 @@ impl fmt::Display for Hosted {
                 self.read as f64 / DISK,
                 fmt_bytes(self.staged)
             )?;
+            if self.disk < self.bytes {
+                let kept = fmt_bytes(self.bytes - self.disk);
+                write!(f, ", {kept} for weights that have no room on the disk")?;
+            }
             return match self.own {
                 0 => Ok(()),
                 own => write!(f, " and {} for frugl itself", fmt_bytes(own)),
@@ -277,13 +281,19 @@ pub struct Waiting {
     pub names: Vec<String>,
     /// Those of `names` that lie on the disk.
     pub disk: Vec<String>,
+    /// See [`KernelProgram::kept`].
+    pub kept: u64,
 }
 
 impl Waiting {
     /// `names` in host memory and nothing on the disk.
     pub fn in_memory(names: Vec<String>) -> Waiting {
         let disk = Vec::new();
-        Waiting { names, disk }
+        Waiting {
+            names,
+            disk,
+            kept: 0,
+        }
     }
 }
 
@@ -298,6 +308,7 @@ pub fn waiting(p: &KernelProgram) -> Waiting {
     Waiting {
         names: values.into_iter().chain(names).collect(),
         disk: on_disk.collect(),
+        kept: p.kept,
     }
 }
 
@@ -338,12 +349,17 @@ fn from_disk(p: &KernelProgram, k: &Kernel) -> Option<BufferId> {
 }
 
 /// Lets the params `names` of the step `p` for the CPU lie on the disk, where
-/// its kernels read them.
-pub(crate) fn read_in_place(p: &mut KernelProgram, names: &[String]) {
+/// its kernels read them, but for the first `kept` bytes of them. The largest
+/// params come first then, so that these are of few layers: a run that goes on
+/// reads them from few files of the model again.
+pub(crate) fn read_in_place(p: &mut KernelProgram, names: &[String], kept: u64) {
     p.host = may_wait(p);
     p.host
         .retain(|&b| names.contains(&p.buffers[b.index()].name));
-    p.disk = p.host.len();
+    if kept > 0 {
+        (p.host).sort_by_key(|&b| std::cmp::Reverse(p.buffers[b.index()].bytes()));
+    }
+    (p.disk, p.kept) = (p.host.len(), kept);
 }
 
 /// Lets the params `names` of those in host memory lie on the disk.

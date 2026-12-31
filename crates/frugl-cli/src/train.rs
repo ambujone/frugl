@@ -4,7 +4,7 @@ use crate::datafile::shared_system;
 use crate::dir_of;
 use crate::help::unknown_option;
 use crate::options::{
-    Backend, Common, HOST_MEMORY_NEEDS, MATMUL_NEEDS_CUDA, check_output, host_memory, num,
+    self, Backend, Common, HOST_MEMORY_NEEDS, MATMUL_NEEDS_CUDA, check_output, host_memory, num,
     parse_budget, parse_host_memory, parse_image_tokens, parse_matmul, passes_through, positive,
     step_name,
 };
@@ -47,7 +47,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     let mut steps = m.train.as_ref().and_then(|t| t.steps);
     let (mut warmup, mut sample, mut every_eval, mut save) = (0, None, false, None);
     let (mut budget, mut log, mut matmul) = (None, None, None);
-    let (mut devices, mut memory) = (1, None);
+    let (mut devices, mut memory, mut on_disk) = (1, None, None);
     let (mut hosts, mut joins, mut parts) = (false, None, None);
     let (mut save_every, mut record) = (None, None);
     let (mut f32, mut f64, mut detach) = (false, false, false);
@@ -79,6 +79,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             "--log" => log = Some(Path::new(rest.next().ok_or("--log needs a file")?)),
             "--budget" => budget = Some(parse_budget(a, rest.next())?),
             "--host-memory" => memory = Some(parse_host_memory(a, rest.next())?),
+            "--disk" => on_disk = Some(parse_host_memory(a, rest.next())?),
             "--matmul" => matmul = Some(parse_matmul(rest.next())?),
             "--devices" => match num("--devices", rest.next())? {
                 0 => return Err("--devices needs at least 1".into()),
@@ -195,6 +196,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         return Err(HOST_MEMORY_NEEDS.into());
     }
     let mut memory = host_memory(memory, o.device(), devices, &mut budget)?;
+    let on_disk = options::disk(on_disk, o.device())?;
     let paired = hosts || joins.is_some();
     let in_parts = paired || parts.is_some();
     if in_parts {
@@ -290,7 +292,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     t.check_devices(o.device())?;
     let no_text = t.check_logits().err();
     // Text that nobody asked for is left out where it does not fit.
-    t.host_memory = memory;
+    (t.host_memory, t.disk) = (memory, on_disk);
     // Without --host-memory a faster step leaves a quarter of the computer's
     // memory free. Each GPU has its own weights there.
     let all = serve::memory_bytes().filter(|_| o.device() == Device::Cuda && memory.is_none());

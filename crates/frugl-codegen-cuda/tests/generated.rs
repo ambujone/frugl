@@ -132,6 +132,7 @@ fn waiting_with(disk: &[&str]) -> (KernelProgram, Layout) {
     let waiting = Waiting {
         names: names(&["w", "t"]),
         disk: names(disk),
+        kept: 0,
     };
     let (p, _, plan) = prepare_waiting(&g, Target::Cuda, &waiting, 0).unwrap();
     (p, plan.layout)

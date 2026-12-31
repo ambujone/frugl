@@ -299,6 +299,9 @@ pub struct Trainer {
     /// The most bytes of it that a CUDA step may keep in use only to be faster
     /// (see [`Planner::spare`]).
     pub spare: Option<u64>,
+    /// The most bytes of the disk that they take in a step for the CPU (see
+    /// [`Planner::disk`]).
+    pub disk: Option<u64>,
     /// How GRPO trains, if the train block has a `reward` clause.
     pub grpo: Option<frugl_front::Grpo>,
     /// The tokens that end a reply: the line break of `lines` data, or
@@ -1676,6 +1679,7 @@ impl Trainer {
             waiting: (Waiting::default(), 0),
             host_memory: None,
             spare: None,
+            disk: None,
             grpo: train.grpo.clone(),
             stops,
             answer_after: train.answer_after.clone(),
@@ -1840,7 +1844,8 @@ impl Trainer {
             let mut planner = Planner::new(Cow::Borrowed(step), target)
                 .counting(outside)
                 .host_memory(self.host_memory)
-                .spare(self.spare);
+                .spare(self.spare)
+                .disk(self.disk);
             let fit = planner.fit(None, self.allow)?;
             Ok((planner, fit))
         };
