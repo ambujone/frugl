@@ -19,7 +19,7 @@ use frugl_train::{
     Conversation, Message, Role, Source, Stop, Template, TokenSampling, Trainer, last_learned,
     safetensors, write_bytes,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -453,6 +453,8 @@ struct Table<'a> {
     done: usize,
     /// The labels of the model by their meaning, if its answers are labels.
     labels: HashMap<String, String>,
+    /// The texts in the fields of what it learned.
+    learned: HashSet<(String, String)>,
     /// The fields of its answers, a column for each after that of the whole
     /// answer. None if the answer is one text.
     fields: Vec<String>,
@@ -481,6 +483,7 @@ impl<'a> Table<'a> {
             out: None,
             done: 0,
             labels: HashMap::new(),
+            learned: HashSet::new(),
             fields,
             given: HashMap::new(),
             unread: Vec::new(),
@@ -503,7 +506,12 @@ impl<'a> Table<'a> {
         let label = self.labels.get(&meaning(answer)).cloned();
         match &label {
             Some(label) => {
-                answer = label;
+                // mW and MW can both be right, and then the model says which.
+                let said = named_texts(answer);
+                let known = said.iter().all(|text| self.learned.contains(text));
+                if said == named_texts(label) || !known {
+                    answer = label;
+                }
                 *self.given.entry(label.clone()).or_default() += 1;
             }
             // Fields that no training row had together are no mistake.
@@ -609,6 +617,19 @@ fn emptied(path: &Path) -> Result<File, String> {
     (File::options().append(true).open(path)).map_err(|e| file_error(path, &e))
 }
 
+/// The fields of `answer` that are texts, with their names in order.
+fn named_texts(answer: &str) -> Vec<(String, String)> {
+    let all = fields(answer).unwrap_or_default().into_iter();
+    let mut texts: Vec<_> = all
+        .filter_map(|(name, v)| match v {
+            Json::Str(text) => Some((name, text)),
+            _ => None,
+        })
+        .collect();
+    texts.sort();
+    texts
+}
+
 /// Says on stderr how many texts have an answer, about four times.
 struct Progress {
     done: usize,
@@ -669,6 +690,7 @@ fn chats(
         for r in &rights {
             let label = table.labels.entry(meaning(r));
             label.or_insert_with(|| r.to_string());
+            table.learned.extend(named_texts(r));
         }
     }
     let (Some(tk_path), Some(tk)) = (o.tokenizer, t.tokenizer()) else {
@@ -858,6 +880,30 @@ mod tests {
             "",
         ];
         assert_eq!(std::fs::read_to_string(&out).unwrap(), want.join("\n"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Two values of a field can differ in their capitals alone. Then the answer
+    /// stays, and any other gets the spelling of a training row.
+    #[test]
+    fn a_field_keeps_the_capitals_that_the_model_wrote() {
+        let texts = Texts::read("a.txt", "x\nx\nx\n", None, &[COLUMN, "unit"]).unwrap();
+        let dir = frugl_codegen_c::new_temp_dir("predict-capitals").unwrap();
+        let out = dir.join("out.csv");
+        let mut table = Table::new(&texts, Some(&out), vec!["unit".into()]).unwrap();
+        for learned in [r#"{"unit":"mW"}"#, r#"{"unit":"MW"}"#] {
+            let label = table.labels.entry(meaning(learned));
+            label.or_insert(learned.into());
+            table.learned.extend(named_texts(learned));
+        }
+        for (row, said) in ["MW", "mW", "mw."].iter().enumerate() {
+            let said = format!(r#"{{"unit":"{said}"}}"#);
+            table.add(row, &said, true).unwrap();
+        }
+        table.end("a.txt").unwrap();
+        let got = std::fs::read_to_string(&out).unwrap();
+        let units = got.lines().skip(1).map(|l| l.rsplit_once(',').unwrap().1);
+        assert_eq!(units.collect::<Vec<_>>(), ["MW", "mW", "mW"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

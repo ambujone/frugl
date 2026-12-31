@@ -1,0 +1,1 @@
+- `frugl predict` keeps the capitals of a field if they tell two values apart, such as MW and mW.
