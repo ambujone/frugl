@@ -21,7 +21,7 @@
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="guides.css">
 <script src="guides.js" defer></script>
-<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Run and fine-tune Gemma, Llama, Nemotron and more", "description": "Run and fine-tune Llama 3.2, Gemma 3, Gemma 4, Nemotron, Granite, SmolLM3 and OLMo 2 on your own computer. Get the command and the memory for each.", "url": "https://ambujone.github.io/frugl/run-gemma-llama-and-more.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/run-gemma-llama-and-more.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T15:45:37+07:00", "dateModified": "2026-12-31T08:42:09Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Run and fine-tune Gemma, Llama, Nemotron and more", "item": "https://ambujone.github.io/frugl/run-gemma-llama-and-more.html"}]}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Run and fine-tune Gemma, Llama, Nemotron and more", "description": "Run and fine-tune Llama 3.2, Gemma 3, Gemma 4, Nemotron, Granite, SmolLM3 and OLMo 2 on your own computer. Get the command and the memory for each.", "url": "https://ambujone.github.io/frugl/run-gemma-llama-and-more.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/run-gemma-llama-and-more.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T15:45:37+07:00", "dateModified": "2026-12-31T17:25:54+07:00", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Run and fine-tune Gemma, Llama, Nemotron and more", "item": "https://ambujone.github.io/frugl/run-gemma-llama-and-more.html"}]}]}</script>
 </head>
 <body>
 <a class="skip" href="#text">Go to the text</a>
@@ -282,7 +282,7 @@ your work in a budget of 4 GiB:</p>
 32B. If a message has a marker of the chat format in it, such as <code>&lt;|user|&gt;</code>, frugl puts a space into it so
 that it stays text.</p>
 <h2 id="olmo-3-aion-and-minicpm5-moe">OLMo 3, Aion and MiniCPM5-MoE <a class="at" href="#olmo-3-aion-and-minicpm5-moe" aria-label="Link to this part"></a></h2>
-<p><strong>A LoRA step of MiniCPM5-15B-A2.5B-Midtrain with its 15,002,556,640 params takes 6.97 GiB of GPU memory</strong>, by its plan for 1,024
+<p><strong>A LoRA step of MiniCPM5-15B-A2.5B-Midtrain with its 15,002,556,640 params takes 6.94 GiB of GPU memory</strong>, by its plan for 1,024
 tokens. That fits a card with 8 GB. Each token goes through 16 of the 160 experts of
 <a href="https://huggingface.co/ml-resources/MiniCPM5-15B-A2.5B-Midtrain">MiniCPM5-15B-A2.5B-Midtrain</a>
 (2026-12-01):</p>
@@ -297,7 +297,7 @@ tokens. That fits a card with 8 GB. Each token goes through 16 of the 160 expert
 </b></code></pre></div>
 <p><code>frugl new</code> takes Microsoft's Aion 1.0 Instruct too. The three designs were checked on small random models.</p>
 <h2 id="muse-glimmer-15">Muse Glimmer 1.5 <a class="at" href="#muse-glimmer-15" aria-label="Link to this part"></a></h2>
-<p>frugl plans a LoRA step of <a href="https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B">Muse Glimmer 1.5 30B</a> on 1,024 tokens in 6.90 GiB of a GPU with <code>--budget 6.5GiB</code>. 11.57 GiB of the weights then wait in the memory of the computer. A larger budget keeps more of them on the GPU.
+<p>frugl plans a LoRA step of <a href="https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B">Muse Glimmer 1.5 30B</a> on 1,024 tokens in 6.99 GiB of a GPU with <code>--budget 6.5GiB</code>. 13.89 GiB of the weights then wait in the memory of the computer. A larger budget keeps more of them on the GPU.
 The model reads text, images and video.
 frugl writes a program for its text model with 27,854,780,928 params:</p>
 <div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy 2 commands</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> new meta-models/Muse-Glimmer-1.5-30B <i class="o">--chat</i> <i class="o">--lora</i> 16 <i class="o">--weights</i> q4 <i class="o">--batch</i> 1 <i class="o">--context</i> 512 <i class="o">-o</i> glimmer.frugl
@@ -308,8 +308,8 @@ a rank-16 LoRA step with q4 weights on a CUDA GPU:</p>
 <div class="table" tabindex="0" role="region" aria-label="Table"><table>
 <thead><tr><th>batch</th><th>without a budget</th><th>with <code>--budget 21GiB</code></th><th>with <code>--budget 17.5GiB</code></th></tr></thead>
 <tbody>
-<tr><td>4x128</td><td>23.52 GiB</td><td>21.46 GiB</td><td>17.93 GiB</td></tr>
-<tr><td>1x512</td><td>24.13 GiB</td><td>21.47 GiB</td><td>18.00 GiB</td></tr>
+<tr><td>4x128</td><td>23.58 GiB</td><td>21.14 GiB</td><td>17.99 GiB</td></tr>
+<tr><td>1x512</td><td>24.19 GiB</td><td>21.31 GiB</td><td>17.95 GiB</td></tr>
 </tbody></table></div>
 <p><code>frugl new</code> refuses a context above 4096 tokens, the longest that was checked. frugl shows this model no
 pictures and <code>frugl export --gguf</code> does not support it. <code>--lora-targets</code> with <code>gate</code> adapts the gate of the MLP
@@ -346,13 +346,13 @@ train.jsonl and val.jsonl in the model's directory:</p>
 </b><b><i class="k">frugl</i> train dory/tune.frugl <i class="o">--backend</i> cuda <i class="o">--budget</i> 14GiB <i class="o">--tokenizer</i> dory/tokenizer.json <i class="o">--save</i> dory/tune.ck
 </b><b><i class="k">frugl</i> chat dory/tune.frugl <i class="o">--load</i> dory/tune.ck <i class="o">--tokenizer</i> dory/tokenizer.json <i class="o">--weights</i> q4
 </b></code></pre></div>
-<p>This step plans 13.97 GiB on a CUDA GPU with 2 loops. <code>const K</code> in the program
+<p>This step plans 14.03 GiB on a CUDA GPU with 2 loops. <code>const K</code> in the program
 is the number of loops, 1 to 4. <code>frugl export --merge-lora</code> writes the tuned
 model back into a directory that <code>frugl chat</code> reads, with that number of loops.
 If you save an adapter instead, use it with a folder of the model whose
 config.json has the same number.</p>
 <p>Your documents can be long: a LoRA step on a conversation of 8,192 tokens, about
-20 pages, plans 12.94 GiB for the GPU, with all 4 loops of the model.
+20 pages, plans 12.96 GiB for the GPU, with all 4 loops of the model.
 The plan reads only the
 config, so you can see it before you download the model:</p>
 <div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy 2 commands</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> new nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16 <i class="o">--lora</i> 16 <i class="o">--chat</i> <i class="o">--weights</i> q4 <i class="o">--batch</i> 1 <i class="o">--context</i> 8192 <i class="o">-o</i> long.frugl
@@ -416,7 +416,7 @@ loads the adapter that frugl saves and frugl runs one that PEFT saved.
 <a href="run-qwen.html"><span>Guide before</span><strong>Qwen</strong></a>
 </nav>
 <footer>
-<p>Last change on <time datetime="2026-12-31T08:42:09Z">31 December 2026</time>. <a href="run-gemma-llama-and-more.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/run-gemma-llama-and-more.md">correct it on GitHub</a>.</p>
+<p>Last change on <time datetime="2026-12-31T17:25:54+07:00">31 December 2026</time>. <a href="run-gemma-llama-and-more.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/run-gemma-llama-and-more.md">correct it on GitHub</a>.</p>
 <p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
 </main>

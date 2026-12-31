@@ -21,7 +21,7 @@
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="guides.css">
 <script src="guides.js" defer></script>
-<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "How frugl plans the memory to train an LLM", "description": "GPT-2 at batch 16x256 goes from 6.28 GiB down to 1.21 GiB. See how buffers share memory, which values are computed twice and which are stored in fewer bits.", "url": "https://ambujone.github.io/frugl/how-the-planner-works.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/how-the-planner-works.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T09:09:50Z", "dateModified": "2026-12-31T08:42:08Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "How frugl plans the memory to train an LLM", "item": "https://ambujone.github.io/frugl/how-the-planner-works.html"}]}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "How frugl plans the memory to train an LLM", "description": "GPT-2 at batch 16x256 goes from 6.28 GiB down to 1.21 GiB. See how buffers share memory, which values are computed twice and which are stored in fewer bits.", "url": "https://ambujone.github.io/frugl/how-the-planner-works.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/how-the-planner-works.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T09:09:50Z", "dateModified": "2026-12-31T09:47:44Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "How frugl plans the memory to train an LLM", "item": "https://ambujone.github.io/frugl/how-the-planner-works.html"}]}]}</script>
 </head>
 <body>
 <a class="skip" href="#text">Go to the text</a>
@@ -132,7 +132,7 @@ their gradient. <code>frugl plan</code> says <code class=long>attention scores t
 <p><strong>Short stretches.</strong> The planner keeps the few values that are alive between two stretches and finds the places to cut where they
 take the fewest bytes. So the backward pass holds the values of one sublayer at once, however many a layer has. This also works for
 a model without a loop over its layers. A LoRA step of <a href="run-gemma-llama-and-more.html#dory-20">Dory 2.0</a> (created 2026-12-20), whose
-layers have up to 24 sublayers each, so plans 8,192 tokens in 12.94 GiB on the GPU with q4 weights. <code>frugl plan</code> says <code class=long>every op a
+layers have up to 24 sublayers each, so plans 8,192 tokens in 12.96 GiB on the GPU with q4 weights. <code>frugl plan</code> says <code class=long>every op a
 short stretch at a time in layers 0-3</code> where it does that.</p>
 <p><strong>With the logits in pieces.</strong> If the logits are large, it tries all of this with the logits in <a href="#logits-in-pieces">pieces</a> too. The
 planner counts the pieces as extra work when it orders its plans: half the work of the head with pieces of 128 rows and less with
@@ -194,7 +194,7 @@ with a report when the step cannot fit.</p>
 <a href="memory-measured.html"><span>Guide before</span><strong>Planned and measured</strong></a>
 </nav>
 <footer>
-<p>Last change on <time datetime="2026-12-31T08:42:08Z">31 December 2026</time>. <a href="how-the-planner-works.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/how-the-planner-works.md">correct it on GitHub</a>.</p>
+<p>Last change on <time datetime="2026-12-31T09:47:44Z">31 December 2026</time>. <a href="how-the-planner-works.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/how-the-planner-works.md">correct it on GitHub</a>.</p>
 <p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
 </main>

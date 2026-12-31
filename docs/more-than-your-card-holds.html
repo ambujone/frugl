@@ -21,7 +21,7 @@
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="guides.css">
 <script src="guides.js" defer></script>
-<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Run and train an LLM larger than your GPU memory", "description": "Run a model of 18.37 GiB on 13 GiB of a graphics card. Weights, experts and optimizer states wait in the memory of your computer until the card needs them.", "url": "https://ambujone.github.io/frugl/more-than-your-card-holds.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/more-than-your-card-holds.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T09:09:50Z", "dateModified": "2026-12-31T08:42:08Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Run and train an LLM larger than your GPU memory", "item": "https://ambujone.github.io/frugl/more-than-your-card-holds.html"}]}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Run and train an LLM larger than your GPU memory", "description": "Run a model of 18.37 GiB on 13 GiB of a graphics card. Weights, experts and optimizer states wait in the memory of your computer until the card needs them.", "url": "https://ambujone.github.io/frugl/more-than-your-card-holds.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/more-than-your-card-holds.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T09:09:50Z", "dateModified": "2026-12-31T09:47:44Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Run and train an LLM larger than your GPU memory", "item": "https://ambujone.github.io/frugl/more-than-your-card-holds.html"}]}]}</script>
 </head>
 <body>
 <a class="skip" href="#text">Go to the text</a>
@@ -64,7 +64,7 @@
 <h1 id="run-and-train-an-llm-larger-than-your-gpu-memory">Run and train an LLM larger than your GPU memory</h1>
 <a id="more-than-your-card-holds"></a>
 <p><strong>Run a model of 18.37 GiB on 13.00 GiB of a graphics card.</strong> What the card does not need yet waits in the memory of your
-computer (RAM). frugl does it by itself when no other plan fits your budget. The model is Qwen4-35B-A3B, created on 3 December 2026:</p>
+computer (RAM). frugl does it by itself when your budget needs it. The model is Qwen4-35B-A3B, created on 3 December 2026:</p>
 <div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy command</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> serve Qwen/Qwen4-35B-A3B <i class="o">--backend</i> cuda <i class="o">--weights</i> q4 <i class="o">--budget</i> 13GiB
 </b></code></pre></div>
 <p>This serves the model with as many of its experts on the GPU as the budget has room for. The other experts wait in RAM.
@@ -96,42 +96,50 @@ It took 74 minutes with the download and the answers and ends itself after at mo
 <a href="run-gemma-llama-and-more.html#nemotron-3-and-cascade-3">Nemotron 3 and Cascade 3</a> has the commands for your own computer.</p>
 <a id="frozen-weights-in-host-memory"></a>
 <h2 id="offload-the-weights-to-ram-while-you-train-a-lora">Offload the weights to RAM while you train a LoRA <a class="at" href="#offload-the-weights-to-ram-while-you-train-a-lora" aria-label="Link to this part"></a></h2>
-<p>frugl plans a rank-16 LoRA of Qwen3-8B at batch 4x512 in 5.96 GiB with q4 weights and <code>--budget 6GiB</code>, while 333.84 MiB of
-the weights wait in RAM. On a CUDA GPU that is 6.46 GiB in all:</p>
+<p><strong><code>frugl plan</code> fits a LoRA step of a dense 32B model on texts of 2,048 tokens in 14.39 GiB of the GPU.</strong> 16.58 GiB of its
+weights wait in RAM. By the plan the GPU waits 1.7 ms a step for them:</p>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy 2 commands</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> new Qwen/Qwen2.5-32B-Instruct <i class="o">--lora</i> 16 <i class="o">--weights</i> q4 <i class="o">--batch</i> 1 <i class="o">--context</i> 2048 <i class="o">-o</i> long.frugl
+</b><b><i class="k">frugl</i> plan long.frugl <i class="o">--backend</i> cuda <i class="o">--budget</i> 14GiB
+</b></code></pre></div>
+<p>frugl plans a rank-16 LoRA of Qwen3-8B at batch 4x512 in 5.97 GiB with q4 weights and <code>--budget 6GiB</code>, while 3.89 GiB of
+the weights wait in RAM. On a CUDA GPU that is 6.47 GiB in all:</p>
 <div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy 2 commands</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> new Qwen/Qwen3-8B <i class="o">--lora</i> 16 <i class="o">--weights</i> q4 <i class="o">--batch</i> 4 <i class="o">--context</i> 512 <i class="o">-o</i> lora.frugl
 </b><b><i class="k">frugl</i> plan lora.frugl <i class="o">--backend</i> cuda <i class="o">--budget</i> 6GiB
 </b>...
-frozen weights in host memory: 333.84 MiB of wte
-  4.50 MiB copied to the GPU per step. At 12 GB/s that takes 0 ms and the GPU waits for 0.4 ms of it
-on a CUDA GPU 6.46 GiB in all, with 19.88 MiB for matmuls outside the arena and 512.00 MiB for CUDA itself
+frozen weights in host memory: 3.89 GiB of wte, q_w, k_w, o_w, gate_w, up_w, down_w
+  7.02 GiB copied to the GPU per step. At 12 GB/s that takes 629 ms and the GPU waits for 1.2 ms of it
+on a CUDA GPU 6.47 GiB in all, with 100.00 MiB for matmuls outside the arena and 512.00 MiB for CUDA itself
 </code></pre></div>
 <ul>
 <li><strong>What waits.</strong> The frozen weights of a LoRA, stored in f16, bf16, q8 or q4, on an NVIDIA GPU.</li>
 <li><strong>What a step copies.</strong> One layer of a weight at a time to the GPU. It reuses that memory for the next layer. Nothing is
 copied back, since a frozen weight never changes. Of the token embedding it copies only the rows of the tokens in the batch.</li>
-<li><strong>Your computer's memory.</strong> It holds the weights anyway, from the time it reads their file.</li>
+<li><strong>Your computer's memory.</strong> It holds the weights that wait. <code>--host-memory 8GiB</code> gives them at most that much and
+<a href="#frozen-weights-on-the-disk">the rest waits on the disk</a>. Without it <code>frugl train</code> lets more weights wait than have to
+only if all that wait take at most 3/4 of this memory.</li>
 <li><strong>When it copies.</strong> frugl knows the order of all reads before the run. So each copy starts while the GPU still computes with
 earlier weights, as soon as the budget has memory for it.</li>
 <li><strong>The time.</strong> <code>frugl plan</code> estimates how long the GPU waits for the copies, for the speed of a Tesla T4 and 12 GB/s to the
 GPU.</li>
 </ul>
 <p>The planner starts with all weights in host memory and brings back each one that the budget has room for. The last to come
-back are those that free the most for each byte copied. What stays free goes to less recomputation. With <code>--batch 1</code> the same
-LoRA plans 5.47 GiB in all with <code>--budget 5GiB</code>.</p>
+back are those that free the most for each byte copied. What stays free goes to less recomputation. The planner also starts
+from a step that computes less twice and lets more weights wait for it. It takes the one with less time at that speed. With
+<code>--batch 1</code> the same LoRA plans 5.49 GiB in all with <code>--budget 5GiB</code>.</p>
 <p>Tests check that the step gives the bits of the same step with all weights on the GPU, for the losses, the trained params and
 the optimizer state.</p>
 <a id="frozen-weights-on-the-disk"></a>
 <h2 id="offload-the-weights-to-disk-when-ram-is-short">Offload the weights to disk when RAM is short <a class="at" href="#offload-the-weights-to-disk-when-ram-is-short" aria-label="Link to this part"></a></h2>
-<p><code>frugl plan</code> fits a rank-16 LoRA of a dense 32B model in 6.48 GiB of the GPU, with 6.22 GiB of the computer's memory for the
+<p><code>frugl plan</code> fits a rank-16 LoRA of a dense 32B model in 6.35 GiB of the GPU, with 7.86 GiB of the computer's memory for the
 weights that wait. The rest of them stays on the disk:</p>
 <div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy 2 commands</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> new Qwen/Qwen2.5-32B-Instruct <i class="o">--lora</i> 16 <i class="o">--weights</i> q4 <i class="o">--batch</i> 1 <i class="o">--context</i> 1024 <i class="o">-o</i> lora.frugl
 </b><b><i class="k">frugl</i> plan lora.frugl <i class="o">--backend</i> cuda <i class="o">--budget</i> 6GiB <i class="o">--host-memory</i> 8GiB
 </b>...
-frozen weights in host memory: 15.12 GiB of q_w, up_w, gate_w, down_w
-  30.00 GiB copied to the GPU per step. At 12 GB/s that takes 2684 ms and the GPU waits for 2040.4 ms of it
+frozen weights in host memory: 16.76 GiB of wte, q_w, k_w, v_w, o_w, up_w, gate_w, down_w
+  32.44 GiB copied to the GPU per step. At 12 GB/s that takes 2903 ms and the GPU waits for 2040.4 ms of it
   9.49 GiB of them on the disk: gate_w, down_w
   18.84 GiB read from it per step. At 1 GB/s that takes 20.2 s
-  6.22 GiB of the computer's memory in use, 607.50 MiB of it for what comes from the disk
+  7.86 GiB of the computer's memory in use, 607.50 MiB of it for what comes from the disk
   the program, its data and tokenizer, the compiler, CUDA and up to 2 MiB of weights on their way need memory beside that
 </code></pre></div>
 <ul>
@@ -140,9 +148,7 @@ each step. <code>frugl train</code> takes the same option.</li>
 <li><strong>Loading.</strong> frugl loads a model a few MB at a time, so a model larger than the memory loads too.</li>
 <li><strong>Where they lie.</strong> The weights that have no room there lie in <code>~/.cache/frugl</code> or <code>$XDG_CACHE_HOME/frugl</code> while it trains.
 Give the variable a folder on your fastest disk.</li>
-<li><strong>The time.</strong> frugl reads each layer ahead of the GPU. By the plan above the GPU waits for 2.0 of the 20.2 seconds of reading.
-The planner also tries to keep all frozen weights off the GPU and to spend that memory on less recomputation. It takes the
-faster of the two.</li>
+<li><strong>The time.</strong> frugl reads each layer ahead of the GPU. By the plan above the GPU waits for 2.0 of the 20.2 seconds of reading.</li>
 </ul>
 <p>Tests check that a step that reads from the disk gives the same bits.</p>
 <a id="a-model-of-122-billion-parameters"></a>
@@ -204,7 +210,7 @@ set 2 loops</a> first:</p>
 </b>...
 optimizer states and gradients in host memory: 17.92 GiB beside 0 B of frozen weights
   17.93 GiB copied to the GPU and 17.92 GiB back per step. At 12 GB/s that takes 1604 ms and the GPU waits for 190.6 ms of it
-on a CUDA GPU 14.49 GiB in all, with 39.97 MiB for matmuls outside the arena and 512.00 MiB for CUDA itself
+on a CUDA GPU 14.49 GiB in all, with 78.00 MiB for matmuls outside the arena and 512.00 MiB for CUDA itself
 </code></pre></div>
 <p>Each param is updated as soon as its last gradient is there. The optimizer states of that param are on the GPU only then. One
 copy brings them and one takes the new values back, both while the GPU computes something else. They wait in the types that the
@@ -236,7 +242,7 @@ budget. They come back just before they are read.</li>
 <a href="memory-planning.html"><span>Guide before</span><strong>Plan the memory</strong></a>
 </nav>
 <footer>
-<p>Last change on <time datetime="2026-12-31T08:42:08Z">31 December 2026</time>. <a href="more-than-your-card-holds.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/more-than-your-card-holds.md">correct it on GitHub</a>.</p>
+<p>Last change on <time datetime="2026-12-31T09:47:44Z">31 December 2026</time>. <a href="more-than-your-card-holds.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/more-than-your-card-holds.md">correct it on GitHub</a>.</p>
 <p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
 </main>
