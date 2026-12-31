@@ -569,9 +569,18 @@ fn files(
         let of = |r: &(usize, Vec<Json>)| cell(&r.1[c]).filter(|name| is_text_file(name));
         table.rows.iter().filter_map(of).collect::<Vec<String>>()
     };
-    let asked =
-        |c: &usize| (o.text.as_ref()).is_none_or(|t| t.eq_ignore_ascii_case(&table.names[*c]));
+    // A column of texts is the text, also if another one names files. An answer can
+    // be the name of a file too.
+    let is = |c: usize, name: &str| table.names[c].trim().eq_ignore_ascii_case(name);
     let most = |c: &usize| names(*c).len() * 2 > table.rows.len();
+    let texts = (0..table.names.len()).any(|c| TEXTS.iter().any(|t| is(c, t)) && !most(&c));
+    if !matches!(o.job, Job::Labels | Job::Fields) || (o.text.is_none() && texts) {
+        return Ok(None);
+    }
+    let asked = |c: &usize| match &o.text {
+        Some(text) => is(*c, text),
+        None => !o.label.iter().any(|l| is(*c, l)),
+    };
     let Some(column) = (0..table.names.len()).filter(asked).find(most) else {
         return Ok(None);
     };
@@ -613,10 +622,19 @@ fn files(
             bad.push(Bad { line, what });
             continue;
         }
-        let bytes = std::fs::read(&path).map_err(|e| crate::file_error(&path, &e))?;
-        let text = super::read_text(&path.display().to_string(), &bytes)?;
-        cells[column] = Json::Str(text.trim().to_string());
-        rows.push((line, cells));
+        let text = std::fs::read(&path)
+            .map_err(|e| crate::file_error(&path, &e))
+            .and_then(|bytes| {
+                let text = super::read_text(&path.display().to_string(), &bytes)?;
+                Ok(text.trim().to_string())
+            });
+        match text {
+            Ok(text) => {
+                cells[column] = Json::Str(text);
+                rows.push((line, cells));
+            }
+            Err(what) => bad.push(Bad { line, what }),
+        }
     }
     table.rows = rows;
     Ok(Some((column, place)))
