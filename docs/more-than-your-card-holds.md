@@ -88,7 +88,7 @@ the optimizer state.
 ## Offload the weights to disk when RAM is short
 
 `frugl plan` fits a rank-16 LoRA of a dense 32B model in 6.35 GiB of the GPU, with 7.86 GiB of the computer's memory for the
-weights that wait. The rest of them stays on the disk:
+weights that wait. The rest of them stays on the disk.
 
 This needs the newest code. `pip install --force-reinstall git+https://github.com/ambujone/frugl` [builds it with Rust](install.md#the-newest-code) in about two minutes.
 
