@@ -198,6 +198,8 @@ frugl serve Qwen/Qwen3-0.6B --weights q4 --context 17408 --backend cuda
 Ask about a long manual today and go on tomorrow: of a chat with 8,209 tokens `frugl serve` read only the 44 new ones after a
 restart. Start it on the processor as always:
 
+This needs the newest code. `pip install --force-reinstall git+https://github.com/ambujone/frugl` [builds it with Rust](install.md#the-newest-code) in about two minutes.
+
 ```
 frugl serve Qwen/Qwen3.5-0.8B
 ```
@@ -219,7 +221,8 @@ temperature 0 or a `seed`.
 - **Which models.** Models of text such as Qwen3, Qwen 3.5 and Gemma 3, on the processor with one request at a time, the
   default. With `--memory` add `--rows 1`.
 
-Time it on your computer with three models, in the folder of the repo:
+Time it on your computer with three models, after
+`git clone --depth 1 https://github.com/ambujone/frugl && cd frugl`:
 
 ```
 python3 bench/restart/restart.py

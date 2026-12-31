@@ -10,7 +10,7 @@ pip install frugl
 `frugl --version` prints your version. Now you can train and chat on the processor.
 
 Does `pip` stop with `externally-managed-environment`? It may not install for the whole computer. Give frugl a
-folder of its own:
+folder of its own. You can also start with these lines:
 
 ```
 python3 -m venv ~/.frugl-py && . ~/.frugl-py/bin/activate
@@ -145,6 +145,20 @@ python3 -m venv ~/.frugl-cuda
 Now add `--backend cuda` to `frugl train`, `frugl chat` and `frugl serve`. NVIDIA says that CUDA works in WSL 2
 with GeForce and RTX cards. frugl was tested in WSL on the processor and not on a card yet. [More on
 CUDA](use-your-graphics-card.md#cuda).
+
+<a id="the-newest-code"></a>
+## Get the newest code
+
+A guide may show something that came after the last release. With [Rust](https://rustup.rs) 1.88 or newer and Git one
+line puts the newest code in place of the frugl that you got with `pip`:
+
+```
+pip install --force-reinstall git+https://github.com/ambujone/frugl
+```
+
+It builds in about two minutes. `pip install --force-reinstall frugl` brings the release back. Do you have frugl from Homebrew
+or as a download? Then run `cargo install --git https://github.com/ambujone/frugl frugl-cli`. If your terminal still
+starts the release after that, write `~/.cargo/bin/frugl` in place of `frugl`.
 
 ## From source
 
