@@ -143,7 +143,7 @@ For `labels` it prints how many rows each label has. The share of the most commo
 one is the score to beat. If the answers are a few that come again it also prints how many of the rows kept
 back a plain method gets right that only counts words. So you know before you train if you need a model.
 
-**Accepted and refused answers.** Your table may say which answers were good, with yes or no in a
+**Accepted and refused answers.** Your table may say which answers were good, with yes or no, also as `oui` and `non`, in a
 column `accepted`, `approved` or `rejected`. `frugl new` and `frugl app` then learn the accepted ones only and
 say which rows they left out. A row that says `pending` is left out too. For answers that are texts a column
 `status` with `approved` and `rejected` does the same. For `fields` name those to learn with `--label`. If
