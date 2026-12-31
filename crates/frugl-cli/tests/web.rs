@@ -8,6 +8,7 @@
 mod tools;
 
 use frugl_codegen_c::{CC, new_temp_dir};
+use frugl_train::{RunOptions, TokenSampling, Trainer, Weights};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use tools::have_cc;
@@ -794,4 +795,186 @@ fn what_webgpu_lacks_names_the_line_and_what_to_write() {
     let said = |target| String::from_utf8(build_for(target, &p, &dir.0).stdout).unwrap();
     let note = format!("`{line}` does nothing with --target webgpu");
     assert!(said("webgpu").contains(&note) && !said("web").contains(&note));
+}
+
+const DISK_MJS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/disk.mjs");
+
+/// A mixture of experts whose weights do not fit in the budget learns in a page
+/// that reads them from its disk. The LoRA file that the page saves is that of
+/// `frugl train` and its answers, with room for a few experts, are those of the
+/// interpreter. The page goes on after it was closed.
+#[test]
+fn a_page_trains_experts_from_the_disk_with_webgpu() {
+    const EVEN: &str = "\"num_experts\": 128";
+    let dir = temp_dir();
+    let path = |name: &str| dir.0.join(name);
+    let config = include_str!("../../frugl-train/tests/qwen3_5_moe_config.json");
+    let layers = "[\"linear_attention\", \"full_attention\", \"linear_attention\"]";
+    let config = config
+        .replace("\"num_experts\": 8", EVEN)
+        .replace("\"num_hidden_layers\": 3", "\"num_hidden_layers\": 2")
+        .replace(layers, "[\"linear_attention\", \"full_attention\"]")
+        // Equal sizes share kernels, which take the most time to compile.
+        .replace(
+            "\"shared_expert_intermediate_size\": 64",
+            "\"shared_expert_intermediate_size\": 32",
+        )
+        .replace("\"linear_num_key_heads\": 2", "\"linear_num_key_heads\": 4")
+        .replace("\"num_key_value_heads\": 2", "\"num_key_value_heads\": 4");
+    assert!(config.contains(EVEN));
+    std::fs::write(path("config.json"), config).unwrap();
+    let frugl = |args: &[&str]| {
+        let mut run = Command::new(env!("CARGO_BIN_EXE_frugl"));
+        let out = run.current_dir(&dir.0).args(args).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    frugl(&[
+        "new",
+        "config.json",
+        "-o",
+        "new.frugl",
+        "--batch",
+        "1",
+        "--context",
+        "16",
+        "--lora",
+        "2",
+        "--lora-targets",
+        "o",
+        "--weights",
+        "q4",
+    ]);
+    // The file has the params under the names of the program.
+    let src = std::fs::read_to_string(path("new.frugl")).unwrap();
+    let lines = src
+        .lines()
+        .map(|l| match l.trim_start().starts_with("param ") {
+            true => {
+                l.split(" from ").next().unwrap().to_string()
+                    + if l.contains(" from ") { ";" } else { "" }
+            }
+            false => l.to_string(),
+        });
+    let src = lines.collect::<Vec<_>>().join("\n");
+    let eval = src
+        .lines()
+        .find(|l| l.trim_start().starts_with("eval "))
+        .unwrap()
+        .to_string();
+    let src = src
+        .replace(&eval, "")
+        .replace("steps     200;", "steps 2;")
+        .replace("lr = 1e-3", "lr = 0.03");
+    let paged = src.replace("budget    none;", "budget 480KiB;");
+    assert_ne!(src, paged);
+    std::fs::write(path("native.frugl"), &src).unwrap();
+    std::fs::write(path("paged.frugl"), &paged).unwrap();
+
+    let m = frugl_front::compile(&src).unwrap();
+    let params: Vec<_> = (m.graph.params.iter().filter(|p| !p.name.contains("lora")))
+        .enumerate()
+        .map(|(k, p)| frugl_train::safetensors::Out {
+            name: p.name.clone(),
+            shape: p.ty.shape.clone(),
+            data: Box::new(move || {
+                let value = |i| ((i * 37 + i / 7 + k) % 101) as f32 / 256.0 - 0.1953125;
+                Ok((0..p.ty.elems()).map(value).collect())
+            }),
+        })
+        .collect();
+    let mut file = std::fs::File::create(path("model.safetensors")).unwrap();
+    frugl_train::safetensors::write(&mut file, &[], &params).unwrap();
+    let row: Vec<u32> = (0..17).map(|i| i * 7 % 32).collect();
+    for data in ["train.bin", "val.bin"] {
+        frugl_train::write_tokens(&path(data), &row, 32).unwrap();
+    }
+
+    for (from, to, why) in [
+        (
+            "batch.idx), batch.tgt))",
+            "batch.idx), batch.tgt) * batch.adv)",
+            "does not support `batch.adv`",
+        ),
+        (
+            "f32[L, E, 2 * H, C]",
+            "f32[L, E, 2 * H + 1, C]",
+            "a page copies 4 at a time: give it a multiple of 64 values",
+        ),
+    ] {
+        let other =
+            (paged.replace(from, to)).replace("gu[:, :, :, :, H:]", "gu[:, :, :, :, H:2 * H]");
+        assert_ne!(paged, other, "{from}");
+        std::fs::write(path("other.frugl"), other).unwrap();
+        let out = build_for("webgpu", &path("other.frugl"), &dir.0);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && stderr.contains(why), "{stderr}");
+    }
+
+    if !built_for("webgpu", &path("paged.frugl"), &dir.0) {
+        return;
+    }
+    let out = Command::new("node")
+        .arg(DISK_MJS)
+        .arg(&dir.0)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if out.status.code() == Some(77) {
+        return skip(&stderr);
+    }
+    assert!(out.status.success(), "{stderr}");
+    frugl(&[
+        "train",
+        "native.frugl",
+        "--backend",
+        "interp",
+        "--save",
+        "native.safetensors",
+    ]);
+
+    let learned = |name: &str| {
+        let bytes = std::fs::read(path(name)).unwrap();
+        let start = 8 + u64::from_le_bytes(bytes[..8].try_into().unwrap()) as usize;
+        let values = bytes[start..]
+            .chunks(4)
+            .map(|c| f32::from_le_bytes(c.try_into().unwrap()));
+        (bytes[..start].to_vec(), values.collect::<Vec<_>>())
+    };
+    let (native, page) = (learned("native.safetensors"), learned("paged.safetensors"));
+    let head = |h: &[u8]| String::from_utf8_lossy(h).into_owned();
+    assert_eq!(head(&native.0), head(&page.0));
+    let norm = |x: &mut dyn Iterator<Item = f32>| x.map(|v| v * v).sum::<f32>().sqrt();
+    let far = norm(&mut native.1.iter().zip(&page.1).map(|(a, b)| a - b));
+    let far = far / norm(&mut native.1.iter().copied());
+    assert!(far < 1e-4, "the learned params are {far} apart");
+
+    let t = Trainer::with_weights(&m, &dir.0, None, Weights::of(&m)).unwrap();
+    let from = |file: &str| {
+        let from = t.load_from(&path(file)).unwrap();
+        let o = RunOptions {
+            from: Some(from),
+            ..RunOptions::new(0, 0)
+        };
+        let env = t.start_env::<f32>(o).unwrap();
+        let ask = TokenSampling {
+            prompt: row[..4].to_vec(),
+            tokens: 8,
+            temperature: 0.0,
+            seed: 0,
+            logprob: false,
+            stops: Vec::new(),
+        };
+        let mut answer = Vec::new();
+        t.sample_tokens(&env, &[ask], 1, |r| {
+            answer.extend(r.into_iter().flat_map(|r| r.tokens));
+            Ok(())
+        })
+        .unwrap();
+        format!("{answer:?}")
+    };
+    let answer = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(answer.trim(), from("paged.safetensors"));
+    assert_ne!(answer.trim(), from("model.safetensors"));
+    eprintln!("the learned params are within {far:.1e}");
 }
