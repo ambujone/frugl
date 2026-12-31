@@ -589,6 +589,11 @@ fn score_of_running_text_is_a_loss() {
     assert!(!text.contains("twice the steps"), "{text}");
     let err = stderr(score(&prog, &ck, &["-o", &d.path("x.jsonl")]));
     assert!(err.contains("is running text"), "{err}");
+    // One that knows its short text far better than new text hears that.
+    d.write("rhymes.txt", &read("rhymes.txt")[..800]);
+    train(&prog, &ck, &["--steps", "100"]);
+    let text = stdout(score(&prog, &ck, &[]));
+    assert!(text.contains("learned a part of that by heart"), "{text}");
     let alone = d.tiny("alone.frugl", r#"train = tokens("rhymes.txt", B, T)"#);
     let err = stderr(score(&alone, &ck, &[]));
     assert!(err.contains("keeps none back to test on"), "{err}");
