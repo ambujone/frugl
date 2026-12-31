@@ -246,6 +246,13 @@ impl Texts {
                 "{name} already has a column {again:?}. Give it another name or take it out"
             ));
         }
+        // Some programs end each row with a separator, as `frugl new` knows.
+        for (_, cells) in &mut all {
+            let more = cells.iter().skip(names.len());
+            if more.into_iter().all(|c| c.trim().is_empty()) {
+                cells.truncate(names.len());
+            }
+        }
         if let Some((line, cells)) = all.iter().find(|r| r.1.len() != names.len()) {
             return Err(format!(
                 "{name} line {line}: there are {} cells and line {at} names {} columns. Put \
@@ -1050,6 +1057,12 @@ mod tests {
                 "a.csv",
                 "id|text|to\n1|a, b|\n2|c|d\n",
                 "id|text|to|predicted\n1|a, b||x\n2|c|d|x\n",
+            ),
+            // A separator at the end of each row is no cell.
+            (
+                "a.csv",
+                "id;text\n1;a;\n2;c;;\n",
+                "id;text;predicted\n1;a;x\n2;c;x\n",
             ),
             // A title is no text.
             (
