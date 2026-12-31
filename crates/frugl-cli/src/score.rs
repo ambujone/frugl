@@ -1914,7 +1914,7 @@ fn score_text(
         _ => Some(o.build(&t, None)?),
     };
     // A run of no steps that evaluates first.
-    let loss = |params: Params| -> Result<f64, String> {
+    let loss = |t: &Trainer, params: Params| -> Result<f64, String> {
         let mut run = RunOptions {
             seed: o.seed,
             eval_first: true,
@@ -1931,9 +1931,9 @@ fn score_text(
         }
         val.ok_or_else(|| "the model gave no loss".into())
     };
-    let trained = loss(open_params(&t, opts.load)?)?;
+    let trained = loss(&t, open_params(&t, opts.load)?)?;
     let untrained = match opts.untrained {
-        true => Some(loss(start_params(&t, m, files)?)?),
+        true => Some(loss(&t, start_params(&t, m, files)?)?),
         false => None,
     };
     let more = saved_command("sample", files.program, opts.load, o);
@@ -1957,20 +1957,38 @@ fn score_text(
     );
     let better = trained < pairs * (1.0 - BETTER) && untrained.is_none_or(|u| trained < u);
     let worse = untrained.is_some_and(|u| trained > u);
-    s += &match better {
+    // One that knows its own text much better than new text learned a part of
+    // it by heart. More text helps then, and more steps may not.
+    let own = match better || worse {
+        true => None,
+        false => {
+            t.eval.as_mut().expect("it was set above").on = t.sources[0].0.clone();
+            let own = loss(&t, open_params(&t, opts.load)?)?;
+            Some(own).filter(|own| *own < trained * (1.0 - BETTER))
+        }
+    };
+    s += &match (better, own) {
         // More steps on the same text would make it even worse.
-        false if worse => format!(
+        (false, _) if worse => format!(
             "It is worse than before training. That happens when it learns a short text by \
              heart. To make it better add more text to {} or train for fewer steps with --steps \
              and score it again.\n",
             files.train.display()
         ),
-        true => format!(
+        (false, Some(own)) => format!(
+            "It is no better than the table. On {} its loss is {:.4} lower than on new text, so it \
+             learned a part of that by heart. More text helps most. If the `val` losses of `frugl \
+             train` rose at the end train for fewer steps with --steps, and if they still fell \
+             for more.\n",
+            files.train.display(),
+            trained - own
+        ),
+        (true, _) => format!(
             "It learned more than which letter follows which: its loss is {:.4} lower. Read what \
              it writes before you say how good it is.\n",
             pairs - trained
         ),
-        false => {
+        (false, None) => {
             let mut tips = more_training(src, m, files, opts, o);
             tips[0] = format!("add more text to {}", files.train.display());
             format!(
