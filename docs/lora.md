@@ -361,7 +361,8 @@ frugl plan lora.frugl --backend cuda --budget 6.5GiB
 ```
 
 Frozen weights wait in the memory of the computer when the budget needs it
-or when that makes the step faster. Their copies to the GPU run while it computes. A program without a budget
+or when that makes the step faster and the weights that wait take at most 3/4
+of that memory. Their copies to the GPU run while it computes. A program without a budget
 gets one from `frugl train --backend cuda` if the step takes more than the
 screen and other programs leave free on the card. That budget keeps 512 MiB for
 CUDA itself. The run prints that `--budget`, so you can repeat it exactly. The

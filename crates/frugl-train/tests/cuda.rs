@@ -1487,6 +1487,19 @@ fn more_weights_wait_in_place_of_recomputation() {
     assert!(f.flops < less.flops, "{:?}", f.hosted);
     let hosted = f.hosted.as_ref().expect("no weights wait");
     assert!(hosted.names.iter().any(|n| n == "gate_w"), "{hosted}");
+    // They do only where the computer has room for them.
+    let keeps = hosted.in_memory();
+    let with = |spare| {
+        let mut t = new();
+        t.spare = Some(spare);
+        t.fit_for(Some(least + least / 4), Target::Cuda).unwrap()
+    };
+    let (few, more) = (with(keeps - 1), with(keeps));
+    let of_few = few.hosted.as_ref().expect("no weights wait");
+    assert!(of_few.in_memory() < keeps && of_few.disk == 0, "{of_few}");
+    assert_eq!((few.flops, few.faster), (less.flops, Some(keeps)));
+    assert_eq!((more.flops, more.faster), (f.flops, None));
+    assert_eq!(more.hosted, f.hosted);
     plain.fit_for(None, Target::Cuda).unwrap();
     let mut on_gpu = f;
     let all_there = frugl_plan::prepare(&on_gpu.graph, Target::Cuda).unwrap();
