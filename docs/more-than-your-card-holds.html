@@ -166,7 +166,8 @@ rows at a time, so all 64 fit.</li>
 <li><strong>A token of Hugging Face</strong> in <code>HF_TOKEN</code> lets you download more in a day.</li>
 </ul>
 <p>It also works without a graphics card. With <code>--backend c --host-memory 12GiB</code> the same step plans 11.19 GiB of the computer's
-memory in all.</p>
+memory in all. Without <code>--host-memory</code>, <code>frugl train</code> leaves the weights on the disk by itself if the step does not fit in the
+memory of the computer.</p>
 <p>Tests with small models check that the step gives the bits of a step with all weights in memory, also after a stop and a
 restart.</p>
 <h2 id="experts-in-host-memory">Experts in host memory</h2>

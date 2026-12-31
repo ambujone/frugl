@@ -186,12 +186,26 @@ databricks-dolly-15k with <code>lr = 2e-4</code> the loss on held-out chats went
 weights <code>--budget 10GiB</code> plans 10.44 GiB, with 21.18 GiB of the weights in the computer's memory.</p>
 <h3 id="qwen-35-with-a-mixture-of-experts">Qwen 3.5 with a mixture of experts</h3>
 <p><a href="https://huggingface.co/Qwen/Qwen3.5-35B-A3B">Qwen3.5-35B-A3B</a> and Qwen3.6-35B-A3B have 256 experts in each
-layer and a token goes through 8 of them. See what a LoRA step takes:</p>
+layer and a token goes through 8 of them. See what a LoRA step takes on a graphics card:</p>
 <pre tabindex="0"><code>frugl new Qwen/Qwen3.5-35B-A3B --lora 16 --chat --weights q4 --batch 1 --context 1024 -o moe35.frugl
 frugl plan moe35.frugl --backend cuda</code></pre>
 <p>LoRA adapts the attention and the Gated DeltaNets. The experts stay frozen, so <code>--lora-targets</code> refuses
-<code>gate</code>, <code>up</code>, <code>down</code> and <code>all</code>. The design was checked on a small random model. The published weights were
-not run. frugl shows these models no pictures.</p>
+<code>gate</code>, <code>up</code>, <code>down</code> and <code>all</code>. frugl shows these models no pictures.</p>
+<h3 id="teach-a-35b-model-in-6-gib-of-memory">Teach a 35B model in 6 GiB of memory</h3>
+<p><strong>A 35B model learned to answer requests in 6 GiB of memory without a graphics card.</strong> After 30 steps on 1,920
+requests to a home assistant the loss on 128 others went from 6.48 to 0.31. That was
+<a href="https://huggingface.co/Qwen/Qwen3.5-35B-A3B">Qwen3.5-35B-A3B</a>, held to 6 GiB of memory on a server with 4
+cores. The weights stay on the disk. Three commands do it:</p>
+<pre tabindex="0"><code>frugl download Qwen/Qwen3.5-35B-A3B --no-weights
+frugl new Qwen/Qwen3.5-35B-A3B --lora 16 --chat --weights q4 --batch 64 --context 64 -o my.frugl
+frugl train my.frugl --steps 30 --tokenizer tokenizer.json --save my.ck</code></pre>
+<p>The first one prints a folder. Put <code>train.jsonl</code> and <code>val.jsonl</code> there and run the other two in it. If the
+weights do not fit in the memory, <code>frugl train</code> leaves them on the disk by itself. Before it downloads them it
+says how much of the disk the run takes and how long a step takes on your computer. Then it brings one file at
+a time. <a href="more-than-your-card-holds.html#a-model-of-122-billion-parameters">How it works</a>.</p>
+<p>On Linux and macOS one script does all of it on 1,920 requests to a home assistant. It checks the memory and
+the disk first and writes tokens an hour, memory and held-out loss into <code>result.json</code>:</p>
+<pre tabindex="0"><code>python3 examples/small-computer/teach.py</code></pre>
 <h3 id="qwen4-35b-a3b">Qwen4-35B-A3B</h3>
 <p>Talk to 35 billion params on one 16 GB GPU. On a Tesla T4
 <a href="https://huggingface.co/Qwen/Qwen4-35B-A3B">Qwen4-35B-A3B</a> wrote 36 tokens a
@@ -226,6 +240,11 @@ frugl plan tune.frugl --backend cuda --budget 13GiB</code></pre>
 <p><a href="https://github.com/ambujone/frugl/blob/main/examples/qwen4/one_t4.py">examples/qwen4</a> has a script for one T4 of a free Kaggle machine. It plans,
 downloads the model, trains it and scores it on requests that it has not seen. A step of 512 tokens takes
 5.5 seconds there and 13.45 GiB of the GPU.</p>
+<p>You also train it on a computer without a graphics card. The plan for 512 tokens a step is 23.80 GiB, so a
+computer with 32 GB of memory holds it:</p>
+<pre tabindex="0"><code>frugl new Qwen/Qwen4-35B-A3B-FP8 --lora 16 --chat --weights q4 --batch 1 --context 512 -o tune.frugl
+frugl plan tune.frugl --budget 24GiB</code></pre>
+<p>With <code>--save tune.ck</code> Ctrl-C saves the training and <code>--load tune.ck</code> goes on with the same losses.</p>
 <h3 id="inkling-2-mini">Inkling-2-Mini</h3>
 <p><strong>You fine-tune 26 billion params in 10.12 GiB of GPU memory</strong>, by the plan for 512 tokens. The <code>inkling2</code> directory holds the
 <code>config.json</code> of <a href="https://huggingface.co/thinkingmachines/Inkling-2-Mini">Inkling-2-Mini</a>:</p>
