@@ -114,8 +114,19 @@ fn read(j: &Json) -> Result<Config, String> {
         {
             let at = format!("rope_parameters.{kind}");
             let rope = p.get(kind).ok_or_else(|| refused(&at, "is not set"))?;
-            if (rope.get("rope_type")).is_some_and(|t| t.as_str() != Some("default")) {
-                return Err(refused(&format!("{at}.rope_type"), "is not default"));
+            // LiquidAI renamed the type of full attention on 2026-12-31. Its code computed the
+            // same angles before.
+            let new = if *kind == "full_attention" {
+                "proportional"
+            } else {
+                "default"
+            };
+            let known = |t: &Json| [Some("default"), Some(new)].contains(&t.as_str());
+            if !rope.get("rope_type").is_none_or(known) {
+                return Err(refused(
+                    &format!("{at}.rope_type"),
+                    &format!("is not {new}"),
+                ));
             }
             *theta = positive(rope, &format!("{at}."), "rope_theta", *theta)?;
             part = positive(rope, &format!("{at}."), "partial_rotary_factor", 1.0)?;
@@ -431,6 +442,17 @@ mod tests {
         assert_eq!(elems(false), 1_728_801_536);
         assert!(src.contains(&format!("adds {} params", grouped(elems(true)))));
         assert_eq!(hf_longest(LFM3.as_bytes()), Ok(Some(262_144)));
+    }
+
+    #[test]
+    fn both_names_for_the_rope_of_full_attention_give_one_program() {
+        let new = LFM3.replacen(
+            r#""rope_type": "default"}"#,
+            r#""rope_type": "proportional"}"#,
+            1,
+        );
+        assert_ne!(new, LFM3);
+        assert_eq!(program(&new, None), program(LFM3, None));
     }
 
     #[test]
