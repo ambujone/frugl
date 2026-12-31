@@ -306,12 +306,14 @@ fn shared(xml: &str) -> Result<Vec<String>, String> {
 /// What a number is.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Format {
-    Number,
+    /// It has at least so many digits after the point, as in 1.50.
+    Number(usize),
     Date,
     Time,
     /// The hours of a sum of times, which can be more than a day has.
     Hours,
-    Percent,
+    /// As [`Format::Number`].
+    Percent(usize),
     /// A number with zeros in front up to so many digits, such as a postcode.
     Zeros(usize),
 }
@@ -334,8 +336,10 @@ fn formats(xml: &str) -> Vec<Format> {
                     Ok(14..=17 | 22 | 27..=31 | 36 | 50..=58) => Format::Date,
                     Ok(18..=21 | 32..=35 | 45 | 47) => Format::Time,
                     Ok(46) => Format::Hours,
-                    Ok(9 | 10) => Format::Percent,
-                    _ => Format::Number,
+                    Ok(9) => Format::Percent(0),
+                    Ok(10) => Format::Percent(2),
+                    Ok(2 | 4 | 7 | 8 | 39 | 40 | 43 | 44) => Format::Number(2),
+                    _ => Format::Number(0),
                 };
                 all.push(own.get(&id).copied().unwrap_or(known));
             }
@@ -370,6 +374,12 @@ fn format_of(code: &str) -> Format {
         }
     }
     let letters = letters.replace("general", "");
+    // A comma after the digits counts in thousands and an `e` moves the point.
+    let zeros = letters.split_once('.').map_or(0, |(_, after)| {
+        let zeros = after.chars().take_while(|c| *c == '0').count();
+        let plain = !after.contains([',', 'e', '/']);
+        if plain { zeros.min(DIGITS) } else { 0 }
+    });
     if letters.contains(['y', 'd']) {
         Format::Date
     } else if letters.contains(['h', 's', ':']) {
@@ -377,11 +387,11 @@ fn format_of(code: &str) -> Format {
     } else if letters.contains('m') {
         Format::Date
     } else if letters.contains('%') {
-        Format::Percent
+        Format::Percent(zeros)
     } else if (2..=DIGITS).contains(&letters.len()) && letters.chars().all(|c| c == '0') {
         Format::Zeros(letters.len())
     } else {
-        Format::Number
+        Format::Number(zeros)
     }
 }
 
@@ -396,10 +406,22 @@ fn shown(value: &str, format: Format, since_1904: bool) -> String {
         Ok(n) => n.to_string(),
         Err(_) => value.to_string(),
     };
+    // Texts next to the number have it with these zeros too.
+    let padded = |n: f64, zeros: usize| {
+        let text = digits(n);
+        let (_, after) = text.split_once('.').unwrap_or((&text, ""));
+        let more = "0".repeat(zeros.saturating_sub(after.len()));
+        let point = if after.is_empty() && zeros > 0 {
+            "."
+        } else {
+            ""
+        };
+        text + point + &more
+    };
     match format {
-        Format::Percent => return digits(n * 100.0) + "%",
+        Format::Percent(zeros) => return padded(n * 100.0, zeros) + "%",
         Format::Zeros(wide) => return format!("{:0>wide$}", digits(n)),
-        Format::Number => return digits(n),
+        Format::Number(zeros) => return padded(n, zeros),
         _ if !(0.0..2_958_466.0).contains(&n) => return digits(n),
         _ => {}
     }
@@ -460,7 +482,7 @@ fn cells(
     let mut rows: Vec<(usize, Vec<String>)> = Vec::new();
     let (mut line, mut row) = (0, Vec::new());
     // Where the cell is, its kind and its style.
-    let (mut at, mut kind, mut style) = (0, String::new(), Format::Number);
+    let (mut at, mut kind, mut style) = (0, String::new(), Format::Number(0));
     let (mut all, mut bytes) = (0, 0);
     for t in Tags(xml) {
         match (t.name, t.ends) {
@@ -485,7 +507,8 @@ fn cells(
                 };
                 kind = t.get("t").unwrap_or_default();
                 let style_at = t.get("s").and_then(|s| s.parse::<usize>().ok());
-                style = (style_at.and_then(|s| formats.get(s).copied())).unwrap_or(Format::Number);
+                style =
+                    (style_at.and_then(|s| formats.get(s).copied())).unwrap_or(Format::Number(0));
                 if row.len() <= at {
                     row.resize(at + 1, String::new());
                 }
@@ -618,7 +641,7 @@ mod tests {
             [
                 row(2, "Item||Paid|"),
                 row(5, "Tea & milk|2026-01-01|TRUE|"),
-                row(6, "12.3|2026-01-01 18:00||2"),
+                row(6, "12.3|2026-01-01 18:00||2.00"),
             ]
         );
     }
@@ -665,7 +688,7 @@ mod tests {
         let last = format!("<row r=\"{}\"><c><v>1</v></c></row>", usize::MAX);
         let rows = cells(&last.repeat(2), &[], &[], false).unwrap();
         assert_eq!(*rows[1].0.start(), 2);
-        assert_eq!(format_of(&"0".repeat(70_000)), Format::Number);
+        assert_eq!(format_of(&"0".repeat(70_000)), Format::Number(0));
         assert!(read(&zip(&[])).is_err_and(|e| e.contains("Word file")));
     }
 
@@ -678,16 +701,30 @@ mod tests {
         assert_eq!(of("0", true), "1904-01-01");
         assert_eq!(shown("0.5", Format::Time, false), "12:00");
         assert_eq!(shown("1.25", Format::Hours, false), "30:00");
-        assert_eq!(shown("0.07", Format::Percent, false), "7%");
+        for (n, format, want) in [
+            ("0.07", Format::Percent(0), "7%"),
+            ("0.015", Format::Percent(2), "1.50%"),
+            ("1.5", Format::Number(2), "1.50"),
+            ("-1000", Format::Number(2), "-1000.00"),
+            ("0", Format::Number(0), "0"),
+            // A digit that Excel hides is not lost.
+            ("1.234", Format::Number(2), "1.234"),
+        ] {
+            assert_eq!(shown(n, format, false), want);
+        }
         assert_eq!(shown("1234", Format::Zeros(5), false), "01234");
         for (code, format) in [
-            ("General", Format::Number),
-            ("#,##0.00 \"dollars\"", Format::Number),
+            ("General", Format::Number(0)),
+            ("#,##0.00 \"dollars\"", Format::Number(2)),
+            ("0.0#;[Red]-0.000", Format::Number(1)),
+            ("0.00,", Format::Number(0)),
+            ("0.00E+00", Format::Number(0)),
+            ("0.0%", Format::Percent(1)),
             ("[$-409]mmm yy;@", Format::Date),
             ("[h]:mm", Format::Hours),
-            ("0.00%", Format::Percent),
+            ("0.00%", Format::Percent(2)),
             ("00000", Format::Zeros(5)),
-            ("0", Format::Number),
+            ("0", Format::Number(0)),
             ("h:mm", Format::Time),
         ] {
             assert_eq!(format_of(code), format, "{code}");
