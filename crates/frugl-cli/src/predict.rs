@@ -22,7 +22,7 @@ use frugl_train::{
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The name of the new column.
 const COLUMN: &str = "predicted";
@@ -224,6 +224,13 @@ impl Texts {
     }
 }
 
+/// The text files in the folder `dir`. None if it is no folder.
+pub fn files_in(dir: &Path) -> Vec<PathBuf> {
+    let all = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    let text = |e: &std::fs::DirEntry| is_text_file(&e.file_name().to_string_lossy());
+    all.filter(text).map(|e| e.path()).collect()
+}
+
 /// Which of the columns `names` of the file `name` has the texts.
 fn text_column(name: &str, names: &[String], column: Option<&str>) -> Result<usize, String> {
     let is = |n: &str| {
@@ -314,7 +321,10 @@ pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(),
     let added: Vec<&str> = columns.iter().map(String::as_str).collect();
     let texts = Texts::open(file, column.map(String::as_str), &added)?;
     if let Some(out) = out {
-        check_output("-o", out, (path, m), &o, &[load, Path::new(file)])?;
+        let texts = files_in(Path::new(file));
+        let mut read = vec![load, Path::new(file)];
+        read.extend(texts.iter().map(PathBuf::as_path));
+        check_output("-o", out, (path, m), &o, &read)?;
         check_writable(out)?;
     }
     let beside = score::own_tokenizer(path, m);
@@ -837,6 +847,10 @@ mod tests {
         table.add(1, "no object", true).unwrap();
         assert_eq!(table.odd, [3]);
         table.end("x").unwrap();
+        // -o must not take the place of one of these.
+        let mut found = files_in(&dir);
+        found.sort();
+        assert_eq!(found, ["a.md", "b.txt"].map(|n| dir.join(n)));
         let want = [
             "file,predicted,shop,n",
             r#"a.md,"{""n"": 4.5, ""shop"": ""Al, \""A\""""}","Al, ""A""",4.5"#,
