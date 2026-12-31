@@ -189,8 +189,13 @@ impl Texts {
         // this sign in it.
         let alone = above == 0 && first(sep) == 1;
         let mut all = Vec::new();
+        let mut next = None;
         for (at, cells, quotes) in records(text, if alone { '\0' } else { sep }) {
             let line = *at.start();
+            // An empty cell of a sheet with one column is an empty line. Its row
+            // stays, so that the answers stay next to their rows.
+            let gap = next.replace(at.end() + 1).filter(|_| alone);
+            all.extend((gap.unwrap_or(line)..line).map(|l| (l, vec![String::new()])));
             match quotes {
                 Quotes::Good => all.push((line, cells)),
                 Quotes::Open => {
@@ -1006,6 +1011,12 @@ mod tests {
                 "a.csv",
                 "It is very good\nBad, very\n",
                 "text,predicted\nIt is very good,x\n\"Bad, very\",x\n",
+            ),
+            // An empty cell between two others stays one.
+            (
+                "a.csv",
+                "\nmail\nGood\n\n\"a\n\nb\"\n \nBad\n\n",
+                "mail,predicted\nGood,x\n,x\n\"a\n\nb\",x\n,x\nBad,x\n",
             ),
             // The other columns stay, as do the ends of the lines.
             (
