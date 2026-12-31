@@ -296,7 +296,7 @@ impl LoopNest {
 /// `batch_stride` is 0 for an operand shared across the batch. For the `B`
 /// of a GEMM with a [`Pick`], `p` is the index the batch picks. A quantized
 /// operand's `offset`, `ld` and `batch_stride` are multiples of
-/// [`frugl_ir::QBLOCK`], so each row as stored starts a block.
+/// [`DType::block`], so each row as stored starts a block.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Matrix {
     pub buf: BufferId,
@@ -733,7 +733,7 @@ impl KernelProgram {
     /// has whole blocks in each matrix.
     pub fn table(&self, b: BufferId) -> Option<Table> {
         let all = self.buffer(b).elems;
-        let quantized = self.buffer(b).dtype.is_quantized();
+        let dtype = self.buffer(b).dtype;
         let mut table: Option<Table> = None;
         for k in self.kernels.iter().filter(|k| k.reads_from(b)) {
             let KernelBody::Gemm(g) = &k.body else {
@@ -744,7 +744,7 @@ impl KernelProgram {
             let i = g.pick?;
             let ok = (g.b.buf == b && g.a.buf != b && g.c.buf != b)
                 && (elems > 0 && all.is_multiple_of(elems))
-                && (!quantized || elems.is_multiple_of(frugl_ir::QBLOCK))
+                && (!dtype.is_quantized() || elems.is_multiple_of(dtype.block()))
                 && g.b.offset % elems + (rows - 1) * g.b.ld + cols <= elems
                 && g.b.offset / elems + i.bound <= all / elems
                 && table.is_none_or(|t| t.elems == elems);

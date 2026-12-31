@@ -28,7 +28,7 @@
 use crate::fit::Fit;
 use crate::live::{aligned, liveness};
 use crate::report::fmt_bytes;
-use frugl_ir::{CROSS, DType, Graph, Origin, Phase, QBLOCK};
+use frugl_ir::{CROSS, DType, Graph, Origin, Phase};
 use frugl_sched::{
     Access, BufKind, Buffer, BufferId, DiskPart, Fetch, Inst, Kernel, KernelBody, KernelProgram,
     LoopNest, Pass, Rows, Table, Way, most_in_memory, parts_on_disk, span, spans,
@@ -865,7 +865,7 @@ fn picked(p: &KernelProgram, k: &Kernel, b: BufferId) -> Option<Rows> {
             let ok = p.inputs.contains(&at.buf)
                 && !input.name.starts_with(CROSS)
                 && ix.stride as usize * ix.bound == p.buffer(b).elems
-                && (ix.stride as usize).is_multiple_of(QBLOCK)
+                && (ix.stride as usize).is_multiple_of(p.buffer(b).dtype.block())
                 && (0 <= lo && hi <= ix.stride)
                 && input.elems < ix.bound;
             let this = Rows {
@@ -913,8 +913,8 @@ fn elems(p: &KernelProgram, k: &Kernel, b: BufferId) -> Range<usize> {
     let spans = || spans(p, k).into_iter().filter(|s| s.0 == b).map(|s| s.1);
     let first = spans().map(|s| s.0).min().unwrap_or(0) as usize;
     let end = spans().map(|s| s.1).max().unwrap_or(0) as usize;
-    let all = p.buffer(b).elems;
-    first / QBLOCK * QBLOCK..end.next_multiple_of(QBLOCK).min(all)
+    let (all, block) = (p.buffer(b).elems, p.buffer(b).dtype.block());
+    first / block * block..end.next_multiple_of(block).min(all)
 }
 
 /// Makes `k` use element `i` of `b` at `i - by`.

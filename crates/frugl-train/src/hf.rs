@@ -2125,7 +2125,7 @@ pub(crate) fn train_block(
         Some((frozen, w)) => {
             let store = match w {
                 None => String::new(),
-                Some(w @ (Weights::F32 | Weights::Bf16 | Weights::F16)) => {
+                Some(w @ (Weights::F32 | Weights::Bf16 | Weights::F16 | Weights::Ternary)) => {
                     format!("  store     {} for frozen;\n", w.dtype())
                 }
                 Some(w @ (Weights::Q8 | Weights::Q4)) => {

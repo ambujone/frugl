@@ -148,6 +148,7 @@ fn bounds(name: &str) -> &'static [(&'static str, u64)] {
         "rows" => &[("tgt", 97)],
         "scatter_rows" => &[("idx", 70), ("few", 3)],
         "sorted" => &[("idx", 3), ("pair", 2), ("few", 4)],
+        "ternary" => &[("idx", 24), ("pick", 5)],
         "xent" | "xent_narrow" => &[("tgt", 5)],
         "xent_long" => &[("tgt", 50000)],
         _ => &[],
@@ -234,9 +235,12 @@ fn products_are_close_to_the_interpreter() {
         (DType::F16, "f16"),
         (DType::Q8, "q8"),
         (DType::Q4, "q4"),
+        (DType::Ternary, "ternary"),
     ];
     for (d, name) in types {
-        let src = products(d, &[1, 3, 8, 9, 33], &[1, 2, 9, 65], &[7, 96]);
+        // A row of three values has whole blocks of 128.
+        let ns = [[7, 96], [128, 256]][(d == DType::Ternary) as usize];
+        let src = products(d, &[1, 3, 8, 9, 17, 33, 64], &[1, 2, 9, 65], &ns);
         compare(one_step(name, src), None, false).unwrap();
     }
 }
@@ -282,7 +286,12 @@ fn several_blocks_give_the_same_bits() {
     if !can_run() {
         return;
     }
-    let types = [(DType::F16, "f16"), (DType::Q8, "q8"), (DType::Q4, "q4")];
+    let types = [
+        (DType::F16, "f16"),
+        (DType::Q8, "q8"),
+        (DType::Q4, "q4"),
+        (DType::Ternary, "ternary"),
+    ];
     let products = types.map(|(d, name)| one_step(name, products(d, &[3, 9], &[2, 65], &[96])));
     for case in graphs("c").into_iter().chain(products) {
         // The driver chooses where a product and a sum round only once, and

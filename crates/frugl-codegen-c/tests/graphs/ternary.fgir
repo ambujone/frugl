@@ -1,0 +1,76 @@
+// Weights stored in ternary and read as f32: matmuls that read them as B,
+// transposed and as stored, as a backward pass reads them, with few rows of
+// C, one that takes four or eight columns at once and many, large ones that
+// split over threads or run tiled on a GPU, a prompt of 17 rows, a layer of a
+// stacked param, matmuls that pick a matrix of a table, a gather, an
+// elementwise op and an output of their values.
+param w: ternary[24,128] = normal(1.0)
+param s: ternary[2,24,384] = normal(0.5)
+param big: ternary[2053,512] = normal(0.1)
+input x: f32[4,128]
+input xx: f32[12,128]
+input y: f32[3,24]
+input z: f32[4,384]
+input one: f32[1,512]
+input two: f32[2,512]
+input xt: f32[64,512]
+input xs: f32[16,2053]
+param e: ternary[5,8,256] = normal(1.0)
+input x17: f32[17,512]
+input xe: f32[2,3,1,256]
+input ye: f32[2,3,2,8]
+input idx: i32[2,3]
+input pick: i32[2,3]
+
+%w = param(w) : ternary[24,128]
+%wf = cast(%w) : f32[24,128]
+%x = input(x) : f32[4,128]
+%xx = input(xx) : f32[12,128]
+%y = input(y) : f32[3,24]
+%a = matmul(%x, %wf, tb) : f32[4,24] loc("few_rows")
+%b = matmul(%xx, %wf, tb) : f32[12,24] loc("many_rows")
+%c = matmul(%y, %wf) : f32[3,128] loc("as_stored")
+%s = param(s) : ternary[2,24,384]
+%sf = cast(%s) : f32[2,24,384]
+%l1 = slice(%sf, start=[1,0,0], end=[2,24,384]) : f32[1,24,384]
+%l1r = reshape(%l1) : f32[24,384]
+%z = input(z) : f32[4,384]
+%d = matmul(%z, %l1r, tb) : f32[4,24] loc("layer")
+%idx = input(idx) : i32[2,3]
+%g = gather(%wf, %idx, axis=0) : f32[2,3,128] loc("gather")
+%h = mul(%wf, %wf) : f32[24,128] loc("elementwise")
+%big = param(big) : ternary[2053,512]
+%bigf = cast(%big) : f32[2053,512]
+%one = input(one) : f32[1,512]
+%two = input(two) : f32[2,512]
+%e = matmul(%one, %bigf, tb) : f32[1,2053] loc("eight_columns")
+%f = matmul(%two, %bigf, tb) : f32[2,2053] loc("four_columns")
+%xt = input(xt) : f32[64,512]
+%t = matmul(%xt, %bigf, tb) : f32[64,2053] loc("tiled")
+%xs = input(xs) : f32[16,2053]
+%u = matmul(%xs, %bigf) : f32[16,512] loc("tiled_as_stored")
+%x17 = input(x17) : f32[17,512]
+%v = matmul(%x17, %bigf, tb) : f32[17,2053] loc("prompt")
+%e_ = param(e) : ternary[5,8,256]
+%ef = cast(%e_) : f32[5,8,256]
+%pick = input(pick) : i32[2,3]
+%eg = gather(%ef, %pick, axis=0) : f32[2,3,8,256]
+%xe = input(xe) : f32[2,3,1,256]
+%ye = input(ye) : f32[2,3,2,8]
+%p = matmul(%xe, %eg, tb) : f32[2,3,1,8] loc("picked")
+%q = matmul(%ye, %eg) : f32[2,3,2,256] loc("picked_as_stored")
+
+output a = %a
+output b = %b
+output c = %c
+output d = %d
+output e = %e
+output f = %f
+output g = %g
+output h = %h
+output p = %p
+output q = %q
+output t = %t
+output u = %u
+output v = %v
+output w = %wf

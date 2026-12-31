@@ -389,7 +389,7 @@ fn frozen(g: &Graph, n: NodeId) -> bool {
 }
 
 fn narrow(d: DType) -> bool {
-    matches!(d, DType::F16 | DType::BF16 | DType::Q4)
+    matches!(d, DType::F16 | DType::BF16 | DType::Q4 | DType::Ternary)
 }
 
 /// True if `m` can read its operand `o` in f16: it is a cuBLAS call and its

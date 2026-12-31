@@ -23,7 +23,7 @@ use frugl_ir::{
     DType, Graph, Init, Leaf, Node, Op, ParamSource, Persistent, TensorType, math, sum_bytes,
 };
 pub use ops::{compute, eval_op};
-pub use quant::{dequantize, quantize, quantize_into, round_values};
+pub use quant::{dequantize, f16_to_f32, quantize, quantize_into, round_values};
 use std::convert::Infallible;
 use std::fmt;
 

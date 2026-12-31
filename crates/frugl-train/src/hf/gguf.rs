@@ -102,6 +102,9 @@ pub(crate) fn write_gguf<'a, 'b: 'a>(
         Weights::Bf16 => (Stored::Bf16, 32),
         Weights::Q8 => (Stored::Q8_0, 7),
         Weights::Q4 => (Stored::Q5_0, 8),
+        Weights::Ternary => {
+            return Err("a whole GGUF file takes --weights bf16, f16, q8 or q4".into());
+        }
     };
     let list = model_tensors(&c, tensors, finest, small)?;
     // After the name of the architecture.

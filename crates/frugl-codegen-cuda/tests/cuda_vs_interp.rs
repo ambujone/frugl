@@ -484,6 +484,33 @@ fn quantized_weights() {
     });
 }
 
+/// Weights stored in ternary, read in the same ways. f16 holds their values,
+/// so a training step widens them to f16 as a prompt does.
+#[test]
+fn ternary_weights() {
+    let src = include_str!("../../frugl-codegen-c/tests/graphs/ternary.fgir");
+    let case = |name| Case {
+        name,
+        src,
+        steps: 2,
+        seed: 3,
+        int_bounds: &[("idx", 24), ("pick", 5)],
+        scalars: &[],
+    };
+    check_for(case("ternary"), Target::Cuda, GEMM_TOL);
+    check_with(case("ternary_f16"), Target::Cuda, ROUNDED_TOL, Widen::F16);
+    let p = schedule_for(&text::parse(src).unwrap(), Target::Cuda).unwrap();
+    for widen in [Widen::F16, Widen::F16Step] {
+        let files = emit_with(&p, &Layout::no_reuse(&p), &options("ternary"), widen);
+        let mut files = files.unwrap().files.into_iter();
+        let cu = files.find(|f| f.0.ends_with(".cu")).unwrap().1;
+        assert_eq!(
+            cu.matches("    frugl_cuda_gemm_narrow(m_, 1, 5, ").count(),
+            5
+        );
+    }
+}
+
 /// The same with A and B rounded to f16 for cuBLAS, as a prompt is read. A
 /// training step keeps a q8 B in f32.
 #[test]
@@ -1166,7 +1193,7 @@ fn rows_that_pick_a_matrix_multiply_it_together() {
         let layout = frugl_plan::plan(&p).layout;
         let files = emit_with(&p, &layout, &options(name), widen).unwrap().files;
         let cu = &files.iter().find(|(f, _)| f.ends_with(".cu")).unwrap().1;
-        assert_eq!(cu.matches("frugl_cuda_gemm_picked(m_").count(), 12);
+        assert_eq!(cu.matches("frugl_cuda_gemm_picked(m_").count(), 14);
         let case = Case {
             name,
             src,
@@ -2932,27 +2959,27 @@ int main(void)
 /// experts does. The first layer's are read again at the end.
 fn experts(up: &str, down: &str) -> String {
     let mut src = format!(
-        "param u: {up}[12,32,64] = normal(0.3)\nparam d: {down}[12,64,32] = normal(0.3)\n\
-         param bias: f32[64] = normal(0.1)\n\
-         input a: i32[4]\ninput b: i32[4]\ninput x: f32[4,1,64]\n\
-         %us = param(u) : {up}[12,32,64]\n%ds = param(d) : {down}[12,64,32]\n\
-         %u = cast(%us) : f32[12,32,64]\n%d = cast(%ds) : f32[12,64,32]\n\
-         %bias = param(bias) : f32[64]\n\
-         %a = input(a) : i32[4]\n%b = input(b) : i32[4]\n%x0 = input(x) : f32[4,1,64]\n"
+        "param u: {up}[12,128,256] = normal(0.3)\nparam d: {down}[12,256,128] = normal(0.3)\n\
+         param bias: f32[256] = normal(0.1)\n\
+         input a: i32[4]\ninput b: i32[4]\ninput x: f32[4,1,256]\n\
+         %us = param(u) : {up}[12,128,256]\n%ds = param(d) : {down}[12,256,128]\n\
+         %u = cast(%us) : f32[12,128,256]\n%d = cast(%ds) : f32[12,256,128]\n\
+         %bias = param(bias) : f32[256]\n\
+         %a = input(a) : i32[4]\n%b = input(b) : i32[4]\n%x0 = input(x) : f32[4,1,256]\n"
     );
     for (k, (first, pick)) in [(0, "a"), (6, "b"), (0, "a")].into_iter().enumerate() {
         let (end, next) = (first + 6, k + 1);
         src += &format!(
-            "%p{k} = slice(%u, start=[{first},0,0], end=[{end},32,64]) : f32[6,32,64]\n\
-             %q{k} = slice(%d, start=[{first},0,0], end=[{end},64,32]) : f32[6,64,32]\n\
-             %g{k} = gather(%p{k}, %{pick}, axis=0) : f32[4,32,64]\n\
-             %h{k} = gather(%q{k}, %{pick}, axis=0) : f32[4,64,32]\n\
-             %y{k} = matmul(%x{k}, %g{k}, tb) : f32[4,1,32]\n%t{k} = tanh(%y{k}) : f32[4,1,32]\n\
-             %z{k} = matmul(%t{k}, %h{k}, tb) : f32[4,1,64]\n\
-             %x{next} = add(%x{k}, %z{k}) : f32[4,1,64]\n"
+            "%p{k} = slice(%u, start=[{first},0,0], end=[{end},128,256]) : f32[6,128,256]\n\
+             %q{k} = slice(%d, start=[{first},0,0], end=[{end},256,128]) : f32[6,256,128]\n\
+             %g{k} = gather(%p{k}, %{pick}, axis=0) : f32[4,128,256]\n\
+             %h{k} = gather(%q{k}, %{pick}, axis=0) : f32[4,256,128]\n\
+             %y{k} = matmul(%x{k}, %g{k}, tb) : f32[4,1,128]\n%t{k} = tanh(%y{k}) : f32[4,1,128]\n\
+             %z{k} = matmul(%t{k}, %h{k}, tb) : f32[4,1,256]\n\
+             %x{next} = add(%x{k}, %z{k}) : f32[4,1,256]\n"
         );
     }
-    src + "%s = add(%bias, %bias) : f32[64]\noutput o = %x3\nupdate bias = %s\n"
+    src + "%s = add(%bias, %bias) : f32[256]\noutput o = %x3\nupdate bias = %s\n"
 }
 
 /// Experts wait in host memory and the GPU holds those used last: as few as
@@ -2960,7 +2987,12 @@ fn experts(up: &str, down: &str) -> String {
 /// tables, step after step.
 #[test]
 fn experts_in_host_memory_come_when_they_are_picked() {
-    for (up, down) in [("q4", "q4"), ("q8", "bf16"), ("f16", "q4")] {
+    for (up, down) in [
+        ("q4", "q4"),
+        ("q8", "bf16"),
+        ("f16", "q4"),
+        ("ternary", "ternary"),
+    ] {
         let src: &'static str = Box::leak(experts(up, down).into_boxed_str());
         let g = text::parse(src).unwrap();
         let (whole, ..) = prepare(&g, Target::Cuda).unwrap();
@@ -3052,12 +3084,12 @@ int main(void)
     void *arena = malloc({n}_arena_bytes());
     {n}_model *m = {n}_create(arena, 3);
     int32_t a[4] = {{0, 1, 2, 3}}, b[4] = {{5, 5, 0, 1}};
-    float x[256], before[64], first[256], bias[64];
+    float x[1024], before[256], first[1024], bias[256];
     const void *in[3] = {{a, b, x}};
     const int32_t bad[2] = {{6, -1}};
     uint16_t *d;
     int i;
-    for (i = 0; i < 256; i++)
+    for (i = 0; i < 1024; i++)
         x[i] = (float)(i % 7) - 3.0f;
     {n}_step_v(m, in, NULL);
     if ({n}_error(m) != FRUGL_OK)
@@ -3080,7 +3112,7 @@ int main(void)
     if (!memcmp(before, bias, sizeof bias))
         return 6;
     d = (uint16_t *){n}_persistent_data(m, 1);
-    for (i = 0; i < 12 * 64 * 32; i++)
+    for (i = 0; i < 12 * 256 * 128; i++)
         d[i] = 0;
     {n}_step_v(m, in, NULL);
     if ({n}_error(m) != FRUGL_OK || memcmp(x, {n}_output(m, 0), sizeof x))

@@ -406,16 +406,17 @@ matmul-loops bits proved
   test: crates/frugl-codegen-c/tests/c_vs_interp.rs large_gemm_and_parallel_loops
 
 q8-and-q4-weights bits inputs
-  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_q8_at frugl_q4_at
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_q8_at frugl_q4_at frugl_ternary_at
   test: crates/frugl-codegen-c/tests/every_input.rs every_code_and_scale_has_the_interpreters_bits
 
 store-in-q8-and-q4 bits open
   code: crates/frugl-codegen-c/src/frugl_rt.h frugl_q_store
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_ternary_store
   test: crates/frugl-codegen-c/tests/c_vs_interp.rs quantized_weights
 
 loops-side-by-side bits open
   if: on threads, or several rows, loops or products with the same matrix in one
-  code: crates/frugl-codegen-c/src/emit.rs abreast adds_rows few_rows joinable joined joined_outer parallel_conv parallel_rows parallel_tiles split_loop conv
+  code: crates/frugl-codegen-c/src/emit.rs abreast adds_rows few_rows joinable joined joined_outer kind_of parallel_conv parallel_rows parallel_tiles split_loop conv
   code: crates/frugl-codegen-c/src/frugl_rt.h frugl_picked frugl_picked_each frugl_picked_joined
   code: crates/frugl-codegen-c/src/frugl_rt.h frugl_picked_run frugl_picks frugl_sgemm_picked
   test: crates/frugl-codegen-c/tests/c_vs_interp.rs large_gemm_and_parallel_loops
@@ -463,6 +464,8 @@ fast-matmuls close open
   code: crates/frugl-codegen-c/src/frugl_rt.h frugl_pack_a frugl_pack_b frugl_prompt_blocks
   code: crates/frugl-codegen-c/src/frugl_rt.h frugl_prompt_run frugl_prompt_widen frugl_q4_load
   code: crates/frugl-codegen-c/src/frugl_rt.h frugl_q8_load frugl_q_dot frugl_q_dot4
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_gemm_scale frugl_i8_codes frugl_i8_ternary
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_ternary_load
   test: crates/frugl-codegen-c/tests/c_vs_interp.rs a_bf16_product_runs_in_the_tiles_of_amx
 
 one-file-for-a-chip bits open

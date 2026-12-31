@@ -131,6 +131,11 @@ pub fn emit_with(
     opts: &Options,
     gemm: GemmKernel,
 ) -> Result<CSource, CgError> {
+    if p.buffers.iter().any(|b| b.dtype == DType::Ternary) {
+        return Err(CgError(
+            "Metal has no kernels for ternary weights. Use `--weights q4`".into(),
+        ));
+    }
     let addr = addresses(p, layout);
     let (p, launches) = arrange(p, &addr, gemm);
     let gpu: Vec<bool> = launches.iter().map(Option::is_some).collect();

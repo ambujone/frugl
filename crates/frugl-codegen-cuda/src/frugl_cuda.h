@@ -555,7 +555,7 @@ typedef struct {
      * step stored a param that is too large for its copy, which the second
      * int of the arena says. */
     int changed;
-    /* Memory outside the arena that GEMMs widen a bf16, f16, q8 or q4 B
+    /* Memory outside the arena that GEMMs widen a bf16, f16 or quantized B
      * into and store A in f16 in, of wide_floats f32 values. */
     float *wide;
     size_t wide_floats;
@@ -1559,11 +1559,13 @@ static inline void frugl_cuda_gemm_f16(frugl_cuda_model *m, int ta, int tb, long
 
 #endif
 
-/* Element i of a B in bf16 (q = 0), q8 (q = 1), q4 (q = 2), f32 (q = 3) or
- * f16 (q = 4) whose codes, or values, start at b and whose scales start at
+/* Element i of a B in bf16 (q = 0), q8 (q = 1), q4 (q = 2), f32 (q = 3),
+ * f16 (q = 4) or ternary (q = 5) whose codes, or values, start at b and whose scales start at
  * s. */
 FRUGL_FN float frugl_cuda_narrow_at(int q, const uint8_t *b, const uint16_t *s, long i)
 {
+    if (q == 5)
+        return frugl_ternary_at(b, s, i);
     if (q == 4)
         return frugl_cuda_f16(((const uint16_t *)b)[i]);
     if (q == 3)
@@ -1656,6 +1658,35 @@ FRUGL_CUDA_KERNEL void frugl_cuda_widen_q4_k(const uint8_t *b, const uint16_t *s
             }
             c.x = v[0], c.y = v[1], c.z = v[2], c.w = v[3];
             w[(long)t * 4 + i] = c;
+        }
+    }
+}
+
+/* The same for a ternary B, whose values are 0 and the scale with either
+ * sign, so their f16 bits are those of the scale. */
+FRUGL_CUDA_KERNEL void frugl_cuda_widen_ternary_k(const uint8_t *b, const uint16_t *s, long first,
+                                                  long ld, frugl_u4 *w, int rows, int cols)
+{
+    unsigned t = blockIdx.x * blockDim.x + threadIdx.x, each = (unsigned)cols / FRUGL_QBLOCK;
+    if (t < (unsigned)rows * each) {
+        long at = first / FRUGL_QBLOCK + frugl_cuda_at(t, each, ld / FRUGL_QBLOCK);
+        const uint32_t *codes = (const uint32_t *)(b + at * (FRUGL_QBLOCK / 4));
+        uint32_t scale = s[at / (FRUGL_TERNARY_BLOCK / FRUGL_QBLOCK)];
+        int i, j;
+        FRUGL_UNROLL_ALL
+        for (i = 0; i < 4; i++) {
+            uint32_t c = codes[i / 2] >> i % 2 * 16, v[4];
+            frugl_u4 out;
+            FRUGL_UNROLL_ALL
+            for (j = 0; j < 4; j++) {
+                /* The low bit of a code says 0 and the high one plus. */
+                uint32_t two = c >> j * 4;
+                uint32_t lo = two & 1 ? 0 : two & 2 ? scale : scale ^ 0x8000u;
+                uint32_t hi = two & 4 ? 0 : two & 8 ? scale : scale ^ 0x8000u;
+                v[j] = lo | hi << 16;
+            }
+            out.x = v[0], out.y = v[1], out.z = v[2], out.w = v[3];
+            w[(long)t * 4 + i] = out;
         }
     }
 }
@@ -1926,6 +1957,9 @@ static inline void frugl_cuda_widen(frugl_cuda_model *m, int half, int q, const 
     if (half == 1 && q == 2 && cols % FRUGL_QBLOCK == 0)
         FRUGL_LAUNCH(m, frugl_cuda_widen_q4_k, (values / FRUGL_QBLOCK + 255) / 256, 256, 1,
                      (b, s, first, ld, (frugl_u4 *)w, rows, cols));
+    else if (half == 1 && q == 5 && cols % FRUGL_QBLOCK == 0)
+        FRUGL_LAUNCH(m, frugl_cuda_widen_ternary_k, (values / FRUGL_QBLOCK + 255) / 256, 256, 1,
+                     (b, s, first, ld, (frugl_u4 *)w, rows, cols));
     else
         FRUGL_LAUNCH(m, frugl_cuda_widen_k, (values + 255) / 256, 256, 1,
                      (half, q, b, s, first, ld, w, rows, cols, f, (int *)m->dev));
@@ -1979,9 +2013,9 @@ static inline void frugl_cuda_slices(frugl_cuda_model *m, int half, int q, int t
     }
 }
 
-/* frugl_cuda_gemm with B in bf16 (q = 0), q8 (q = 1), q4 (q = 2) or, to
- * round it to f16, f32 (q = 3), for a GEMM that no GEMV kernel takes: a C
- * of many rows, or a q8 or q4 B as stored. B's first element is at byte
+/* frugl_cuda_gemm with B in bf16 (q = 0), q8 (q = 1), q4 (q = 2), ternary
+ * (q = 5) or, to round it to f16, f32 (q = 3), for a GEMM that no GEMV
+ * kernel takes: a C of many rows, or a quantized B as stored. B's first element is at byte
  * offset b, as its value or its code, and the scale of its block at byte
  * offset s. cuBLAS has no GEMM of an f32 A and a narrow B, so B is
  * widened a slice of frugl_cuda_step rows at a time into memory outside the
@@ -1991,8 +2025,8 @@ static inline void frugl_cuda_slices(frugl_cuda_model *m, int half, int q, int t
  *
  * B is widened to f32, or with `half` to f16 and A rounded to f16. The sums
  * stay in f32, and the tensor cores of a GPU compute them several times as
- * fast as a GEMM in f32. The 11 bits of f16 hold a bf16 value and a q4 code
- * times its scale but not a value of A, so each product is off by up to
+ * fast as a GEMM in f32. The 11 bits of f16 hold a bf16 value and a q4 or
+ * ternary code times its scale but not a value of A, so each product is off by up to
  * 2^-12 of its size. A q8 code times its scale needs up to 15 bits and is
  * rounded too, which doubles that. With `half` 1 B keeps its scale: weights
  * of 65520 or more would overflow, which stops the step for an f32 B, and

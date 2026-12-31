@@ -27,9 +27,7 @@ use frugl_front::Step;
 use frugl_interp::{
     Env, Float, Rng, Tensor, eval_graph, eval_graph_while, eval_while, persistents, round_values,
 };
-use frugl_ir::{
-    BinaryOp, DType, Graph, Leaf, Op, ParamSource, Persistent, QBLOCK, TensorType, dropout,
-};
+use frugl_ir::{BinaryOp, DType, Graph, Leaf, Op, ParamSource, Persistent, TensorType, dropout};
 use frugl_plan::{Fit, FitError, fit_like};
 use frugl_sched::KernelBody;
 use std::fmt;
@@ -459,14 +457,15 @@ fn roots(g: &Graph) -> Vec<Option<Tensor<f64>>> {
 
 /// Fails unless `dtype`, which the frozen param `name` may be stored in, holds
 /// a nearest value to each of some random ones. The rows of a small copy may
-/// be too short for q8 and q4, which it then stores in bf16.
+/// be too short for quantized blocks, which it then stores in bf16.
 fn nearest(name: &str, dtype: DType) -> Check<()> {
     let mut rng = Rng::new(4);
-    let given: Vec<f64> = (0..8 * QBLOCK)
-        .map(|_| rng.normal() as f32 as f64)
-        .collect();
+    let given: Vec<f64> = (0..256).map(|_| rng.normal() as f32 as f64).collect();
     let stored = round_values(dtype, given.clone());
-    for (given, stored) in given.chunks(QBLOCK).zip(stored.chunks(QBLOCK)) {
+    for (given, stored) in given
+        .chunks(dtype.block())
+        .zip(stored.chunks(dtype.block()))
+    {
         // The value of the largest size sets the scale of a block.
         let top = (given.iter()).fold(0.0f64, |m, &x| if x.abs() > m.abs() { x } else { m });
         for (&x, &y) in given.iter().zip(stored) {
@@ -477,6 +476,7 @@ fn nearest(name: &str, dtype: DType) -> Check<()> {
                 // The codes go from -8 to 7, so one end is a whole code off.
                 DType::Q4 if x * top < 0.0 => top.abs() / 8.0,
                 DType::Q4 => top.abs() / 16.0,
+                DType::Ternary => top.abs() / 2.0,
                 _ => 0.0,
             };
             // The scale is rounded too.

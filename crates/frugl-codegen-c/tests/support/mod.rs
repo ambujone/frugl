@@ -514,7 +514,11 @@ pub fn products(d: DType, ms: &[usize], ks: &[usize], ns: &[usize]) -> String {
             writeln!(nodes, "%x{m}_{k} = input(x{m}_{k}) : f32[{m},{k}]").unwrap();
         }
         for &n in ns {
-            let n = if quant { n.next_multiple_of(32) } else { n };
+            let n = if quant {
+                n.next_multiple_of(d.block())
+            } else {
+                n
+            };
             for t in if quant { &["", "t"][..1] } else { &["", "t"] } {
                 let w = format!("w{t}{k}_{n}");
                 let (r, c) = stored(k, n, *t == "t");

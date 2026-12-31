@@ -1,7 +1,6 @@
 //! The elements that a kernel uses of each buffer.
 
 use crate::{Access, BufferId, Kernel, KernelBody, KernelProgram, Limit, Matrix};
-use frugl_ir::QBLOCK;
 use std::ops::Range;
 
 /// Every buffer a kernel reads or writes, with the element range touched.
@@ -119,8 +118,8 @@ pub fn parts_on_disk(p: &KernelProgram) -> Vec<DiskPart> {
             ) else {
                 continue;
             };
-            let end = end.next_multiple_of(QBLOCK).min(p.buffer(buf).elems);
-            let elems = first / QBLOCK * QBLOCK..end;
+            let (block, elems) = (p.buffer(buf).dtype.block(), p.buffer(buf).elems);
+            let elems = first / block * block..end.next_multiple_of(block).min(elems);
             match now.map(|i| &mut parts[i]) {
                 Some(x) if x.elems.start <= elems.start && elems.end <= x.elems.end => x.last = at,
                 _ => {

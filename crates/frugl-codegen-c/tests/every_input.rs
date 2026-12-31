@@ -9,7 +9,7 @@
 
 use frugl_codegen_c::{CC, LOOP_FLAGS, RUNTIME};
 use frugl_interp::{Float, dequantize, round_to, tanh_f32};
-use frugl_ir::{DType, QBLOCK};
+use frugl_ir::DType;
 use std::ffi::{CString, c_char, c_int, c_void};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -111,15 +111,22 @@ fn every_code_and_scale_has_the_interpreters_bits() {
     let src = "void q8(const uint8_t *p, float *y) {
 for (int i = 0; i < 256; i++) y[i] = frugl_q8_load(p, 256, i);\n}
 void q4(const uint8_t *p, float *y) {
-for (int i = 0; i < 512; i++) y[i] = frugl_q4_load(p, 256, i);\n}\n";
+for (int i = 0; i < 512; i++) y[i] = frugl_q4_load(p, 256, i);\n}
+void ternary(const uint8_t *p, float *y) {
+for (int i = 0; i < 1024; i++) y[i] = frugl_ternary_load(p, 256, i);\n}\n";
     let lib = library("code", src);
-    for (dtype, name, n) in [(DType::Q8, "q8", 256), (DType::Q4, "q4", 512)] {
+    let types = [
+        (DType::Q8, "q8", 256),
+        (DType::Q4, "q4", 512),
+        (DType::Ternary, "ternary", 1024),
+    ];
+    for (dtype, name, n) in types {
         // SAFETY: the function has this type.
         let c = unsafe { std::mem::transmute::<*mut c_void, Load>(function(lib, name)) };
         let mut y = vec![0f32; n];
         for scale in 0..=u16::MAX {
             let mut bytes: Vec<u8> = (0..=255).collect();
-            for _ in 0..n / QBLOCK {
+            for _ in 0..n / dtype.block() {
                 bytes.extend(scale.to_ne_bytes());
             }
             // SAFETY: `bytes` holds `n` weights and `y` has room for them.

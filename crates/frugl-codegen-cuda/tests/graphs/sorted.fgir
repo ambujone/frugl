@@ -6,6 +6,7 @@ param q4: q4[4,384,352] = normal(0.02)
 param q8: q8[4,384,352] = normal(0.02)
 param bf16: bf16[4,384,352] = normal(0.02)
 param f16: f16[4,384,352] = normal(0.02)
+param ternary: ternary[4,384,384] = normal(0.02)
 param two: q4[2,512,352] = normal(0.02)
 param s: f32[4,64,32] = normal(0.02)
 input idx: i32[40]
@@ -46,6 +47,11 @@ input z: f32[3,9,32]
 %f16g = gather(%f16w, %i, axis=0) : f32[40,384,352]
 %f16y = matmul(%x, %f16g, tb) : f32[40,1,384]
 %f16d = matmul(%y, %f16g) : f32[40,1,352]
+%ternary = param(ternary) : ternary[4,384,384]
+%ternaryw = cast(%ternary) : f32[4,384,384]
+%ternaryg = gather(%ternaryw, %i, axis=0) : f32[40,384,384]
+%ternaryy = matmul(%y, %ternaryg, tb) : f32[40,1,384]
+%ternaryd = matmul(%y, %ternaryg) : f32[40,1,384]
 // Two rows a batch.
 %two = param(two) : q4[2,512,352]
 %twow = cast(%two) : f32[2,512,352]
@@ -65,5 +71,7 @@ output bf16y = %bf16y
 output bf16d = %bf16d
 output f16y = %f16y
 output f16d = %f16d
+output ternaryy = %ternaryy
+output ternaryd = %ternaryd
 output twoy = %twoy
 output sy = %sy

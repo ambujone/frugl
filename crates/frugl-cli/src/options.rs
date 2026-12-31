@@ -688,7 +688,7 @@ pub fn parse_image_tokens(v: Option<&String>) -> Result<usize, String> {
 /// The weights that `--weights` names.
 pub fn parse_weights(v: Option<&String>) -> Result<frugl_train::Weights, String> {
     v.and_then(|v| frugl_train::Weights::parse(v))
-        .ok_or_else(|| "--weights needs bf16, f16, f32, q8 or q4".into())
+        .ok_or_else(|| "--weights needs bf16, f16, f32, q8, q4 or ternary".into())
 }
 
 /// The value `v` of option `name`, a whole number above 0.
