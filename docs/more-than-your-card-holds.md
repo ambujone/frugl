@@ -88,7 +88,10 @@ the optimizer state.
 ## Train on many texts in a step
 
 **Put 16 texts of 1,024 tokens in each step of a LoRA of Qwen3-8B, by the plan in 6.44 GiB of the GPU.** `--rows 4` runs
-each layer on 4 of the texts at a time:
+each layer on 4 of the texts at a time.
+
+This needs the newest code. `pip install --force-reinstall git+https://github.com/ambujone/frugl` [builds it with Rust](install.md#the-newest-code) in about two minutes.
+
 
 ```
 frugl new Qwen/Qwen3-8B --lora 16 --chat --weights q4 --batch 16 --rows 4 --context 1024 -o many.frugl
