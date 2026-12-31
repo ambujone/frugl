@@ -89,8 +89,7 @@ through it and has [every detail](train-on-two-computers.md#how-the-computers-sh
 <a id="vulkan"></a>
 ## Train through Vulkan
 
-With `--backend vulkan` you train on Linux and install nothing but a driver that knows Vulkan 1.2. It has run on an NVIDIA
-T4. AMD and Intel cards are untested:
+With `--backend vulkan` you train on Linux and install nothing but a driver that knows Vulkan 1.2:
 
 ```
 frugl train examples/tiny/tiny.frugl --backend vulkan
