@@ -4,7 +4,7 @@
 use crate::program::{Program, STEPS};
 use frugl_autodiff::MICRO;
 use frugl_interp::{Env, Float, Tensor, eval_graph, eval_nodes};
-use frugl_ir::{Graph, NodeId, Op};
+use frugl_ir::{Graph, NodeId, Op, dropout};
 
 /// What went wrong. `kind` says which comparison failed, so that cutting a
 /// program down keeps the failure it has.
@@ -25,12 +25,15 @@ pub fn fail<T>(kind: &'static str, detail: impl ToString) -> Result<T, Failure> 
 /// counts batches, every second step updates the params.
 pub fn scalar(p: &Program, g: &Graph, name: &str, step: usize) -> f64 {
     let batches = 1 + g.scalars.iter().any(|s| s.name == MICRO) as usize;
+    if let Some((_, v)) = p.scalars.iter().find(|(n, _)| n == name) {
+        return *v;
+    }
     match name {
         "lr" if p.exact => 1.0,
         "lr" => 0.05,
         "t" => (step / batches + 1) as f64,
         MICRO => (step % batches + 1) as f64,
-        "run" => (p.seed & 0xFFFFFF) as f64,
+        "run" | dropout::SEED => (p.seed & 0xFFFFFF) as f64,
         _ => panic!("no value for the scalar `{name}`"),
     }
 }

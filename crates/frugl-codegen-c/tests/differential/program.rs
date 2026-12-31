@@ -29,6 +29,9 @@ pub struct Program {
     /// Whether all values are small integers and small multiples of 1/8,
     /// which f32 adds without rounding in any order.
     pub exact: bool,
+    /// Values of runtime scalars that a program of `.frugl` source names,
+    /// such as its learning rate.
+    pub scalars: Vec<(String, f64)>,
 }
 
 /// Random choices on top of the generator the other tests use.
@@ -80,6 +83,7 @@ pub fn generate(seed: u64) -> Program {
         feeds: b.feeds,
         trains,
         exact,
+        scalars: Vec::new(),
     }
 }
 
