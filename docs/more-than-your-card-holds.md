@@ -84,6 +84,21 @@ from a step that computes less twice and lets more weights wait for it. It takes
 Tests check that the step gives the bits of the same step with all weights on the GPU, for the losses, the trained params and
 the optimizer state.
 
+<a id="many-texts-in-a-step"></a>
+## Train on many texts in a step
+
+**Put 16 texts of 1,024 tokens in each step of a LoRA of Qwen3-8B, by the plan in 6.44 GiB of the GPU.** `--rows 4` runs
+each layer on 4 of the texts at a time:
+
+```
+frugl new Qwen/Qwen3-8B --lora 16 --chat --weights q4 --batch 16 --rows 4 --context 1024 -o many.frugl
+frugl plan many.frugl --backend cuda --budget 6GiB
+```
+
+The backward pass needs what each layer read. If the budget has no room for that, it waits in the computer's memory and comes
+back just before its layer. The same options with `--budget 10GiB` plan a LoRA of Qwen3-32B in 10.47 GiB in all, with 23.75 GiB of the
+computer's memory. `--rows` works for Llama, the dense Qwen3 and the text models of Qwen 3.5 and Qwen4.
+
 <a id="frozen-weights-on-the-disk"></a>
 ## Offload the weights to disk when RAM is short
 
@@ -217,5 +232,5 @@ needed more than 70 GiB. This needs frugl 0.5.17 or newer. frugl does three thin
   skips the keys that a causal mask hides. The gradients of the keys and values go on with the sums of the piece before
   (`matmul_add`), in the order of one GEMM.
 - **Forward values wait.** Those that the backward pass reads much later wait in the computer's memory, up to 1.5 times the
-  budget. They come back just before they are read.
+  budget, or as much as `--host-memory` says if nothing fits with that. They come back just before they are read.
 - **More recomputation.** The planner recomputes a quarter more of the layers at a time until the step fits.
