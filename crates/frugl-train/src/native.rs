@@ -2181,21 +2181,7 @@ impl Trainer {
             engine.draw(o.seed)?;
         }
         if let Some(mut start) = start {
-            // Taking the room is the test. What a disk says is free can be more.
-            let room = start.params.room();
-            let mut piece = u64::MAX;
-            if room > 0 {
-                let what = "the model's files, which download one at a time beside those weights,";
-                let take =
-                    |room: u64| Arena::mapped(room as usize, true)?.lay_on_disk(0, what, None);
-                if let Err(e) = take(room) {
-                    if room <= PIECE {
-                        return Err(e);
-                    }
-                    take(PIECE)?;
-                    piece = PIECE;
-                }
-            }
+            let piece = piece(&start.params)?;
             let brought = start.params.bring(stored.as_mut(), piece, |name, range, last, read| {
                 // The rest of a download can take an hour.
                 if (o.stop).is_some_and(|s| s.load(std::sync::atomic::Ordering::Relaxed)) {
@@ -2313,6 +2299,95 @@ impl Trainer {
             wall: wall.elapsed(),
             engine,
         })
+    }
+
+    /// Writes the frozen params that the step `fit` for a page reads from the
+    /// disk to `file`, each where the step reads it, and gives the other
+    /// tensors that it keeps, in the order of the program. The params are
+    /// those of `params`, or drawn with `seed` if it has none of that name.
+    pub fn write_for_page(
+        &self,
+        fit: &frugl_plan::Fit,
+        params: Params,
+        seed: u64,
+        file: &std::fs::File,
+    ) -> Result<Vec<Vec<u8>>, String> {
+        let (p, layout) = (&fit.program, &fit.plan.layout);
+        let mut arena = Arena::mapped(layout.host_bytes as usize, true)?;
+        // SAFETY: the mapping is new, so nothing refers to its pages.
+        unsafe { sys::lay_on_disk(arena.ptr, arena.bytes, file) }
+            .map_err(|e| format!("cannot write the weights: {}", crate::io_message(&e)))?;
+        arena.disk_at = Some(0);
+        let arena = Rc::new(arena);
+        let mut start = Start::from(params, seed, self.stored.len());
+        let tensors: Vec<_> = persistents(&self.step).collect();
+        let waits = |i: usize| p.host.contains(&p.persistent[i]);
+        let mut own: Vec<Vec<u8>> = (0..tensors.len())
+            .map(|i| match waits(i) {
+                true => Vec::new(),
+                false => vec![0; p.buffer(p.persistent[i]).bytes() as usize],
+            })
+            .collect();
+        let fill = |i: usize, own: &mut [Vec<u8>]| {
+            let b = p.buffer(p.persistent[i]);
+            let at = layout.of(p.persistent[i]).1 as usize;
+            // SAFETY: the tensor lies in the mapping or in its own vector. One
+            // `Fill` at a time refers to its bytes.
+            let out = unsafe {
+                let start = match waits(i) {
+                    true => arena.ptr.add(at),
+                    false => own[i].as_mut_ptr(),
+                };
+                std::slice::from_raw_parts_mut(start, b.bytes() as usize)
+            };
+            Fill {
+                name: b.name.clone(),
+                dtype: b.dtype,
+                elems: b.elems,
+                out,
+                at: 0,
+                x: Vec::new(),
+                leaves: waits(i).then(|| Leaves {
+                    arena: arena.clone(),
+                    at,
+                    to_gpu: None,
+                }),
+                left: [0; 2],
+                failed: Ok(()),
+            }
+        };
+        let piece = piece(&start.params)?;
+        let brought = start.params.bring(None, piece, |name, range, last, read| {
+            let is =
+                |t| matches!(t, Persistent::Param(k) if self.step.params[k as usize].name == name);
+            let i = (tensors.iter().position(|t| is(t.0)))
+                .ok_or_else(|| format!("the program has no param `{name}`"))?;
+            let mut f = fill(i, &mut own);
+            f.put_part(range, read)?;
+            if last {
+                f.finish()?;
+            }
+            Ok(arena.wrote.take())
+        })?;
+        for (i, &(what, ty, init)) in tensors.iter().enumerate() {
+            if let Persistent::Param(k) = what
+                && brought.contains(&self.step.params[k as usize].name)
+            {
+                continue;
+            }
+            let mut f = fill(i, &mut own);
+            match what {
+                Persistent::Param(k) => self.start_param(&mut start, k, ty, init, &mut f)?,
+                _ => f.put(Piece::F32(
+                    &self.start_value::<f32>(&mut start, what, ty, init)?.data,
+                )),
+            }
+            f.finish()?;
+        }
+        self.finish_start(&start)?;
+        let mut i = 0..;
+        own.retain(|_| !waits(i.next().unwrap()));
+        Ok(own)
     }
 
     /// Generates text with the compiled forward model, like
@@ -6787,6 +6862,23 @@ fn quantize_exact(dtype: DType, x: &[f32], codes: &mut [u8], scales: &mut [u8]) 
     let scales = &mut scales[..dtype.scale_bytes(x.len()) as usize];
     quantize_into(dtype, x, codes, scales);
     dtype != DType::Ternary || values(&[&*codes, &*scales].concat(), dtype) == x
+}
+
+/// The bytes of a file of the model `params` that are on the disk at once while
+/// it downloads: all of them if they have room beside the weights there.
+fn piece(params: &Params) -> Result<u64, String> {
+    // Taking the room is the test. What a disk says is free can be more.
+    let room = params.room();
+    let what = "the model's files, which download one at a time beside those weights,";
+    let take = |room: u64| Arena::mapped(room as usize, true)?.lay_on_disk(0, what, None);
+    match room {
+        0 => Ok(u64::MAX),
+        _ => match take(room) {
+            Ok(()) => Ok(u64::MAX),
+            Err(e) if room <= PIECE => Err(e),
+            Err(_) => take(PIECE).map(|()| PIECE),
+        },
+    }
 }
 
 /// A tensor of `arena` that goes to the GPU or to the file of the arena a part

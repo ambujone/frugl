@@ -572,6 +572,51 @@ impl Trainer {
     }
 }
 
+impl Trainer {
+    /// The model that reads one token at a time in a page and gives the logits
+    /// after it, in at most `limit` bytes. It has the params of `step`, the
+    /// program that trains there, as that stores them. If they do not fit, the
+    /// page holds the experts that it used last.
+    pub fn plan_for_page(&self, step: &KernelProgram, limit: u64) -> Result<SamplePlan, String> {
+        let kv = self.kv.as_ref().map_err(Clone::clone)?;
+        let params: Vec<DType> = (step.persistent.iter().map(|&b| step.buffer(b)))
+            .filter(|b| b.kind == BufKind::Param)
+            .map(|b| b.dtype)
+            .collect();
+        let g = store_params(&kv.step, |p| params[p]);
+        let (p, _, plan) = prepare(&g, Target::Gpu).map_err(|e| e.to_string())?;
+        let whole = SamplePlan {
+            models: vec![("next token".into(), p, plan)],
+            no_kv: None,
+            context: context(&self.fwd)[1],
+            classes: 0,
+            chunk: None,
+            weights: Weights::default(),
+            target: Target::Gpu,
+        };
+        let plan = match whole.total_bytes() <= limit {
+            true => whole,
+            false => whole.with_tables(limit)?.unwrap_or(whole),
+        };
+        let p = &plan.models[0].1;
+        for t in frugl_plan::tables(p)
+            .iter()
+            .filter(|t| p.host.contains(&t.buf))
+        {
+            let b = p.buffer(t.buf);
+            let bytes = b.dtype.bytes(t.elems);
+            if bytes % 4 != 0 {
+                return Err(format!(
+                    "a matrix of `{}` has {bytes} bytes and a page copies 4 at a time: give it a \
+                     multiple of 64 values",
+                    b.name
+                ));
+            }
+        }
+        plan.text(Some(limit)).map(|_| plan)
+    }
+}
+
 /// The memory of sampling: the models that generate text, planned as a
 /// backend runs them, one at a time in one arena.
 #[derive(Clone)]
@@ -825,6 +870,14 @@ impl SamplePlan {
     /// `None` if the model has no experts that can wait or runs on another
     /// device.
     pub fn with_experts(&self, limit: u64) -> Result<Option<SamplePlan>, String> {
+        match self.target {
+            Target::Gpu => Ok(None),
+            _ => self.with_tables(limit),
+        }
+    }
+
+    /// [`SamplePlan::with_experts`] for a backend that can keep them.
+    fn with_tables(&self, limit: u64) -> Result<Option<SamplePlan>, String> {
         let (names, tables) = self.expert_tables();
         let Some(count) = tables.first().map(|t| t.1.count) else {
             return Ok(None);
@@ -870,9 +923,6 @@ impl SamplePlan {
     /// The params that every model reads as a [`Table`] of experts, and the
     /// dtype and the table of each in each model, one model after another.
     fn expert_tables(&self) -> (Vec<String>, Vec<(DType, Table)>) {
-        if !self.target.cuda() && self.target != Target::Cpu {
-            return (Vec::new(), Vec::new());
-        }
         let found: Vec<Vec<_>> = (self.models.iter())
             .map(|(_, p, _)| {
                 let of = |t: Table| (p.buffer(t.buf).name.clone(), p.buffer(t.buf).dtype, t);
