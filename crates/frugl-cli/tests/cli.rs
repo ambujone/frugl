@@ -13981,6 +13981,21 @@ fn new_with_a_job_says_what_is_wrong_with_the_data() {
         e.contains("a.csv has no column \"texts\". Its columns are text and label."),
         "{e}"
     );
+    // Two names that differ in capitals only are no choice.
+    let two = (0..20).map(|i| format!("{i},t{i},{}\n", i % 2));
+    let two = "Text,text,label\n".to_string() + &two.collect::<String>();
+    for (args, want) in [
+        (&["-o", "out"][..], "cannot tell which column"),
+        (
+            &["--text", "TEXT", "--label", "label", "-o", "out"],
+            "two columns \"TEXT\"",
+        ),
+    ] {
+        let args = [&["--job", "labels"], args].concat();
+        let out = new_job(&dir, "b.csv", two.as_bytes(), &args);
+        let e = String::from_utf8(out.stderr).unwrap();
+        assert!(e.contains(want), "{e}");
+    }
     // Also if no row can be read.
     let broken = "text,label\n".to_string() + &"a,b,c\n".repeat(20);
     let args = ["--job", "labels", "--text", "texts", "-o", "out"];

@@ -902,9 +902,19 @@ fn columns(
 ) -> Result<(usize, Vec<usize>), String> {
     let names = &table.names;
     let find = |name: &String| {
-        let at = (names.iter().position(|n| n == name))
-            .or_else(|| names.iter().position(|n| n.eq_ignore_ascii_case(name)));
-        at.ok_or_else(|| ask(o, table, &format!("{} has no column {name:?}", o.data)))
+        if let Some(exact) = names.iter().position(|n| n == name) {
+            return Ok(exact);
+        }
+        let mut near = (0..names.len()).filter(|&c| names[c].eq_ignore_ascii_case(name));
+        match (near.next(), near.next()) {
+            (Some(c), None) => Ok(c),
+            (None, _) => Err(format!("{} has no column {name:?}", o.data)),
+            _ => Err(format!(
+                "{} has two columns {name:?} with other capitals",
+                o.data
+            )),
+        }
+        .map_err(|e| ask(o, table, &e))
     };
     let mut text = o.text.as_ref().map(find).transpose()?;
     let mut labels = o.label.iter().map(find).collect::<Result<Vec<_>, _>>()?;
