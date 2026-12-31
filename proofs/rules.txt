@@ -253,6 +253,11 @@ attention-in-rows real shapes
   code: crates/frugl-plan/src/runs.rs all before both_ways copy push readers reshape slice whole
   test: crates/frugl-rewrites/tests/rewrites/graphs.rs attention_in_rows
 
+layers-in-rows bits shapes
+  if: every op of the cut treats each row of tokens alone, the sums are f32 and the GEMM adds in the order of k, as the portable one does
+  code: crates/frugl-plan/src/tokens.rs by_row free grow is_weight kind layer narrow of tokens tokens_of
+  test: crates/frugl-rewrites/tests/rewrites/graphs.rs layers_in_rows
+
 weights-in-bf16 close shapes
   if: each param is rounded to bf16 where it is stored, also after its update, only when asked for or to fit a budget
   code: crates/frugl-plan/src/lower.rs lower push replay store_params quantizable
@@ -824,3 +829,4 @@ no-rewrite
   code: crates/frugl-plan/src/fit/choices.rs smallest_bytes time worth
   code: crates/frugl-plan/src/host.rs values_at_peak weights
   code: crates/frugl-plan/src/rows.rs fmt
+  code: crates/frugl-plan/src/tokens.rs fmt
