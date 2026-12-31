@@ -77,6 +77,7 @@ the three lines with `cafe2`.
 Swap the job and keep the rest. This teaches it to sort reviews into `happy` and `unhappy`:
 
 ```
+curl -fLO https://ambujone.github.io/frugl/own-your-ai/reviews.csv
 frugl new reviews.csv --job labels --model ollama:qwen3:0.6b
 frugl train reviews
 ollama run reviews "The soup was cold and nobody came."
@@ -119,7 +120,9 @@ same way.
 
 **What your `qwen3:0.6b` learned fits in 20 MB next to a model of 523 MB.** `llama-server` of
 [llama.cpp](https://github.com/ggml-org/llama.cpp) puts it on top of the file that Ollama has already, so the
-next skill takes 20 MB more:
+next skill takes 20 MB more.
+
+This needs the newest code. `pip install --force-reinstall git+https://github.com/ambujone/frugl` [builds it with Rust](install.md#the-newest-code) in about two minutes.
 
 ```
 frugl export cafe --gguf -o cafe-lora.gguf

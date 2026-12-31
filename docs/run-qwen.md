@@ -208,6 +208,8 @@ requests to a home assistant the loss on 128 others went from 6.48 to 0.31. That
 [Qwen3.5-35B-A3B](https://huggingface.co/Qwen/Qwen3.5-35B-A3B), held to 6 GiB of memory on a server with 4
 cores. The weights stay on the disk. Three commands do it:
 
+This needs the newest code. `pip install --force-reinstall git+https://github.com/ambujone/frugl` [builds it with Rust](install.md#the-newest-code) in about two minutes.
+
 ```
 frugl download Qwen/Qwen3.5-35B-A3B --no-weights
 frugl new Qwen/Qwen3.5-35B-A3B --lora 16 --chat --weights q4 --batch 64 --context 64 -o my.frugl
@@ -220,7 +222,8 @@ says how much of the disk the run takes and how long a step takes on your comput
 a time. [How it works](more-than-your-card-holds.md#a-model-of-122-billion-parameters).
 
 On Linux and macOS one script does all of it on 1,920 requests to a home assistant. It checks the memory and
-the disk first and writes tokens an hour, memory and held-out loss into `result.json`:
+the disk first and writes tokens an hour, memory and held-out loss into `result.json`. Run it after
+`git clone --depth 1 https://github.com/ambujone/frugl && cd frugl`:
 
 ```
 python3 examples/small-computer/teach.py
