@@ -5,8 +5,8 @@ use frugl_autodiff::{Optimizer, StepOptions, Template, build_step, build_templat
 use frugl_interp::{Env, Tensor, eval_graph};
 use frugl_ir::{BinaryOp, DType, Graph, Op, Phase, text};
 use frugl_plan::{
-    Allow, Fit, FitError, Planner, Tier, choose, fit, fit_for, fit_like, fmt_bytes, inline,
-    liveness, prepare, rewrite, verify,
+    Allow, Fit, FitError, Planner, Tier, Waiting, choose, fit, fit_for, fit_like, fmt_bytes,
+    inline, liveness, prepare, prepare_waiting, rewrite, verify,
 };
 use frugl_sched::{BufKind, Kernel, KernelBody, KernelProgram, Target, schedule};
 use std::borrow::Cow;
@@ -982,6 +982,46 @@ fn short_stretches_give_the_same_results() {
         assert!(!best.recompute.apart.is_empty());
         assert!(run(&best.graph) == want, "{target:?}");
     }
+}
+
+/// examples/tiny with these layers on `rows` texts.
+fn tiny_with(layers: usize, rows: usize) -> String {
+    include_str!("../../../examples/tiny/tiny.frugl")
+        .replacen("const L = 2; ", &format!("const L = {layers}; "), 1)
+        .replacen("const B = 8; ", &format!("const B = {rows}; "), 1)
+}
+
+/// The gradients that wait in host memory while other rows of a layer run are
+/// done before those of the next layer, so all layers use the same memory. Only
+/// the gradients of the params themselves wait for the update.
+#[test]
+fn gradients_of_all_layers_wait_in_the_same_host_memory() {
+    let bytes = |layers: usize| {
+        let src = tiny_with(layers, 8).replacen("const B = 8; ", "const B = 1; ", 1);
+        let (head, rest) = src.split_once("fn forward(").unwrap();
+        let (forward, rest) = rest.split_once("  for l in").unwrap();
+        let (body, rest) = rest.split_once("  }\n").unwrap();
+        let body = body.split_once('\n').unwrap().1;
+        let parts = (0..8).map(|i| format!("layer(m, x[{i}:{}], l)", i + 1));
+        let parts = parts.collect::<Vec<_>>().join(", ");
+        let src = format!(
+            "{head}fn layer(m: GPT2, x: f32[B, T, C], l: int) -> f32[B, T, C] {{
+               var x = x;\n{body}  return x;\n}}
+             fn forward({}  for l in 0..L {{ x = concat({parts}, axis = 0); }}\n{}",
+            forward.replace("[B, T", "[8, T"),
+            rest.replace("\", B, T)", "\", 8, T)")
+        );
+        let g = example_step(&src);
+        let states = Waiting::in_memory(g.states.iter().map(|s| s.name.clone()).collect());
+        let (p, ..) = prepare_waiting(&g, Target::Cuda, &states, 0).unwrap();
+        let temps = p.host.iter().map(|&b| p.buffer(b));
+        let temps = temps.filter(|b| b.kind == BufKind::Temp);
+        temps.map(|b| b.bytes()).sum::<u64>()
+    };
+    let (few, many) = (bytes(4), bytes(8));
+    // The gradients of a layer that take 1 KiB: qkv_w, attn_w, fc_w and proj_w.
+    let layer = 12 * 32 * 32 * 4;
+    assert_eq!(many - few, 4 * layer, "{few} for 4 layers, {many} for 8");
 }
 
 const BF16: Allow = Allow {
