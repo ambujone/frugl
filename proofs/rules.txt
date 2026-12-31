@@ -211,7 +211,7 @@ rows-in-one-kernel bits proved
 attention-in-parts bits proved
   if: a part starts at 0, ends before the next part and all parts are equally far apart
   code: crates/frugl-sched/src/parts.rs digits gcd inner inside iterations runs_in ways
-  code: crates/frugl-sched/src/parts.rs split large of part extents loops shift matrices in_parts never_in_parts scores
+  code: crates/frugl-sched/src/parts.rs split runs large of part extents loops shift matrices in_parts never_in_parts scores
   test: crates/frugl-sched/tests/schedule.rs the_heads_of_one_sequence_are_split_on_cuda
   test: crates/frugl-sched/src/parts.rs parts_run_each_iteration_once
 
