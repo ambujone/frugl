@@ -651,6 +651,16 @@ impl frugl_train::Files for OneAtATime {
         File::open(own.join(name)).map_err(|e| crate::file_error(&own, &e))
     }
 
+    fn left(&self) -> u64 {
+        // The headers stay beside the files.
+        let files = std::fs::read_dir(self.own())
+            .into_iter()
+            .flatten()
+            .flatten();
+        let files = files.filter(|f| f.path().extension().is_none_or(|e| e != "head"));
+        files.filter_map(|f| Some(f.metadata().ok()?.len())).sum()
+    }
+
     fn end(&self) {
         let mut held = self.held.lock().unwrap();
         if held.is_some() {
@@ -1557,6 +1567,36 @@ mod tests {
         let r = parse_repo(br#"{"sha": "../x", "siblings": []}"#).unwrap();
         assert_eq!(r.sha, "main");
         assert!(parse_repo(br#"{"error": "x"}"#).is_err());
+    }
+
+    /// What a run left of a file counts, whole or not, and the headers of the
+    /// files do not.
+    #[test]
+    fn a_run_counts_what_the_one_before_left() {
+        use frugl_train::Files;
+        let dir = std::env::temp_dir().join(format!("frugl-left-{}", std::process::id()));
+        let files = OneAtATime {
+            hub: Hub {
+                endpoint: String::new(),
+                token: None,
+            },
+            id: "o/m".into(),
+            repo: answer(&[]),
+            dir: dir.clone(),
+            held: Mutex::new(None),
+        };
+        assert_eq!(files.left(), 0);
+        std::fs::create_dir_all(files.own()).unwrap();
+        for (name, bytes) in [
+            ("a.head", 100),
+            ("b.head", 100),
+            ("a.abc123de.part", 30),
+            ("b", 7),
+        ] {
+            std::fs::write(files.own().join(name), vec![0; bytes]).unwrap();
+        }
+        assert_eq!(files.left(), 37);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
