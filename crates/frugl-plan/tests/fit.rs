@@ -1009,6 +1009,11 @@ fn inputs_of_the_layers_wait_on_the_host_for_short_texts() {
     let inputs = 14 * 512 * 16 * 32 * 4;
     let values = fit.hosted.as_ref().map_or(0, |h| h.values);
     assert!(values >= inputs, "{values} of {inputs}");
+    // Not in more than the computer has to spare.
+    let spare = Some(inputs / 2);
+    let mut p = Planner::new(Cow::Borrowed(&g), Target::Cuda).spare(spare);
+    let fit = p.fit_as_allowed(Some(budget), Allow::default());
+    assert!(matches!(fit, Err(FitError::TooBig { .. })));
 }
 
 /// [`tiny_with`] these layers, each of which runs on `rows` texts at a time, all

@@ -1168,19 +1168,22 @@ impl<'a> Planner<'a> {
     /// of its GPU. If none fits with that, they take as much as
     /// [`Planner::host_memory`] says. Where the attention stays whole, this takes
     /// the time only if `best`, the smallest plan so far, fits or is a quarter
-    /// smaller without the values that would wait.
+    /// smaller without the values that would wait. All that waits then stays
+    /// within [`Planner::host_memory`] or else [`Planner::spare`].
     fn fit_long(
         &mut self,
         budget: u64,
         allow: Allow,
         best: &Fit,
     ) -> Result<Option<Result<Fit, Fit>>, FitError> {
-        let few = budget.saturating_mul(3) / 2;
-        let most_values = few.max(self.host_memory.unwrap_or(0));
         let mut long = match self.long.take() {
             Some(long) => long,
             None => self.for_long().map(Box::new),
         };
+        let whole = long.as_ref().is_some_and(|l| l.rows.is_none());
+        let room = self.host_memory.or(self.spare).filter(|_| whole);
+        let few = (budget.saturating_mul(3) / 2).min(room.unwrap_or(u64::MAX));
+        let most_values = few.max(self.host_memory.unwrap_or(0));
         let total = best.total_bytes();
         let less = total.saturating_sub(host::values_at_peak(&best.program, &best.plan));
         // No plan is smaller than what one of its kernels reads.
@@ -1207,7 +1210,8 @@ impl<'a> Planner<'a> {
         };
         let (Ok(f) | Err(f)) = &mut fit;
         let values = f.hosted.as_ref().map_or(0, |h| h.values);
-        if values > most_values {
+        let keeps = f.hosted.as_ref().map_or(0, Hosted::in_memory);
+        if values > most_values || room.is_some_and(|room| keeps > room) {
             return Ok(None);
         }
         // Compared with the whole step.
