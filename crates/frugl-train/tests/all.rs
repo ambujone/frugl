@@ -74,6 +74,7 @@ mod llmc;
 mod long;
 mod lower;
 mod metal;
+mod mistral5;
 mod moe_lora;
 mod muon;
 mod muse_glimmer;

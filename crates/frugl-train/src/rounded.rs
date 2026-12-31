@@ -58,6 +58,13 @@ impl Rounder {
                 );
             }
         }
+        if crate::hf::is_mistral5(&json) {
+            return Err(
+                "its experts are released in 4 bits, which are the smallest that frugl has for \
+                 them. Leave out --weights"
+                    .into(),
+            );
+        }
         let new = NewOptions {
             batch: 1,
             context: 1,
@@ -326,5 +333,8 @@ mod tests {
         let config = config(r#", "quantization_config": {"quant_method": "fp8"}"#);
         let e = Rounder::new(config.as_bytes(), false, Weights::Q4).err();
         assert!(e.unwrap().contains("rounded already"));
+        let config = include_bytes!("../tests/mistral5_params.json");
+        let e = Rounder::new(config, true, Weights::Q4).err().unwrap();
+        assert!(e.contains("Leave out --weights"), "{e}");
     }
 }

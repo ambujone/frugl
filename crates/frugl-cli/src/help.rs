@@ -838,7 +838,7 @@ options for new:
                                step then takes little more memory than one
                                of N rows and reads each weight as often. For
                                Llama, the dense Qwen3 and the text models of
-                               Qwen 3.5 and Qwen 4
+                               Qwen 3.5, Qwen 4 and Mistral 5
   --context T                  tokens in a row, the program's T
                                (default: 128)
   --lora RANK                  add LoRA of rank RANK and train only its

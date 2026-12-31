@@ -52,6 +52,7 @@ mod granite;
 mod inkling2;
 mod kinds;
 mod lfm3;
+mod mistral5;
 mod mixture;
 mod multimodal;
 mod muse_glimmer;
@@ -71,9 +72,9 @@ pub(crate) use gguf::{
 };
 pub use gguf::{Kept, gguf_files, gguf_in, import_gguf, keep_norms, kept, store_as_gguf};
 pub(crate) use gpt2::full_names;
+pub(crate) use mistral5::is_mistral5;
 pub(crate) use multimodal::{keep_text, other_part, text_name, whole_name};
 pub use qwen3_5_vision::Vision;
-pub(crate) use zaya::draft_head;
 
 /// The choices of `frugl new` that the config does not make.
 #[derive(Clone, Debug)]
@@ -673,7 +674,7 @@ type Family = (
     fn(&Json) -> bool,
 );
 
-const FAMILIES: [Family; 10] = [
+const FAMILIES: [Family; 11] = [
     (
         gemma4::is_gemma4,
         gemma4::program,
@@ -714,6 +715,12 @@ const FAMILIES: [Family; 10] = [
         nemotron_h::has_experts,
     ),
     (zaya::is_zaya, zaya::program, zaya::POSITIONS, |_| true),
+    (
+        mistral5::is_mistral5,
+        mistral5::program,
+        mistral5::POSITIONS,
+        |_| true,
+    ),
 ];
 
 /// The family of `config`, or `None` for a model like Llama.
@@ -769,6 +776,7 @@ pub fn hf_longest(config: &[u8]) -> Result<Option<usize>, String> {
     let j = text_config(config)?;
     let (window, default) = match family(&j) {
         _ if muse_glimmer::is_muse_glimmer(&j) => (Some(muse_glimmer::LONGEST), None),
+        Some(_) if mistral5::is_mistral5(&j) => (mistral5::longest(&j), None),
         Some((_, _, positions, _)) => (None, Some(*positions)),
         None => (read(&j)?.window, None),
     };
@@ -918,6 +926,7 @@ pub fn hf_knows(config: &[u8]) -> bool {
         || dory2::is_dory2(&j)
         || nemotron_h::is_nemotron_h(&j)
         || zaya::is_zaya(&j)
+        || mistral5::is_mistral5(&j)
     {
         return true;
     }
@@ -1948,6 +1957,9 @@ struct WeightFiles {
     download: &'static str,
     /// What frugl reads.
     reads: &'static str,
+    /// The tokenizer and where its chat template is, if that is another file.
+    tokenizer: &'static str,
+    template: &'static str,
     /// What a `{}` in a tensor's name stands for.
     names: &'static str,
 }
@@ -1955,6 +1967,8 @@ struct WeightFiles {
 impl WeightFiles {
     fn new(sharded: bool) -> WeightFiles {
         let names = "A name with `{}` stands for one tensor per layer.";
+        let tokenizer = "tokenizer.json";
+        let template = " and `tokenizer_config.json`, which holds the chat template,";
         match sharded {
             true => WeightFiles {
                 weights: "model.safetensors.index.json",
@@ -1962,6 +1976,8 @@ impl WeightFiles {
                 download: "`model.safetensors.index.json`, the safetensors files it names",
                 reads: "the safetensors files of an index",
                 names,
+                tokenizer,
+                template,
             },
             false => WeightFiles {
                 weights: "model.safetensors",
@@ -1969,7 +1985,33 @@ impl WeightFiles {
                 download: "`model.safetensors`",
                 reads: "one safetensors file",
                 names,
+                tokenizer,
+                template,
             },
+        }
+    }
+
+    /// The files of a model that Mistral publishes under its own names.
+    fn mistral(sharded: bool) -> WeightFiles {
+        let (weights, tensors, download) = match sharded {
+            true => (
+                "consolidated.safetensors.index.json",
+                "safetensors files",
+                "`consolidated.safetensors.index.json`, the safetensors files it names",
+            ),
+            false => (
+                "consolidated.safetensors",
+                "`consolidated.safetensors`",
+                "`consolidated.safetensors`",
+            ),
+        };
+        WeightFiles {
+            weights,
+            tensors,
+            download,
+            tokenizer: "tekken.json",
+            template: "",
+            ..WeightFiles::new(sharded)
         }
     }
 }
@@ -1993,10 +2035,10 @@ fn usage(file: &str, w: &WeightFiles, lora: bool, tune: Tune, note: &str) -> Str
     s += &format!("//\n//   frugl plan {file} --budget 12GiB\n//\n");
     s += &comment("And whether generating text, with a KV cache of T tokens, fits in 8 GiB:");
     s += &format!("//\n//   frugl plan {file} --sample --budget 8GiB\n//\n");
+    let (tokenizer, template) = (w.tokenizer, w.template);
     let how = match tune {
         Tune::Grpo => format!(
-            "To train with GRPO, download {}, `tokenizer.json` and \
-             `tokenizer_config.json`, which holds the chat template, from the \
+            "To train with GRPO, download {}, `{tokenizer}`{template} from the \
              model's page to this directory. Write prompts to train.jsonl and \
              val.jsonl, one a line in the format of `frugl sample --prompts`, \
              with what reward.py needs to score a reply, such as the answer. \
@@ -2009,8 +2051,7 @@ fn usage(file: &str, w: &WeightFiles, lora: bool, tune: Tune, note: &str) -> Str
             w.download
         ),
         Tune::Chat => format!(
-            "To fine-tune, download {}, `tokenizer.json` and \
-             `tokenizer_config.json`, which holds the chat template, from the \
+            "To fine-tune, download {}, `{tokenizer}`{template} from the \
              model's page to this directory. Write conversations to \
              train.jsonl and val.jsonl, one a line in the format of OpenAI's \
              chat API. A batch holds one conversation a row, cut at T + 1 \
@@ -2019,7 +2060,7 @@ fn usage(file: &str, w: &WeightFiles, lora: bool, tune: Tune, note: &str) -> Str
             w.download
         ),
         Tune::Text => format!(
-            "To fine-tune, download {} and `tokenizer.json` from the model's page \
+            "To fine-tune, download {} and `{tokenizer}` from the model's page \
          to this directory and write tokens of your own text to train.bin and \
          val.bin. {note}",
             w.download
@@ -2028,9 +2069,9 @@ fn usage(file: &str, w: &WeightFiles, lora: bool, tune: Tune, note: &str) -> Str
     s += &comment(&how);
     s += "//\n";
     if tune == Tune::Text {
-        s += "//   frugl encode my_text.txt --tokenizer tokenizer.json -o train.bin\n";
+        s += &format!("//   frugl encode my_text.txt --tokenizer {tokenizer} -o train.bin\n");
     }
-    s += &format!("//   frugl train {file} --tokenizer tokenizer.json --save tuned.ck\n");
+    s += &format!("//   frugl train {file} --tokenizer {tokenizer} --save tuned.ck\n");
     s
 }
 
@@ -2106,6 +2147,13 @@ fn store_except(block: &str, lora: Option<&Lora>, exact: &str) -> String {
         frugl_front::EXCEPT_NOTE
     );
     block.replacen("  steps ", &(store + "  steps "), 1)
+}
+
+/// Whether the tensor `name` is in a part of a model that no program has. `names` are
+/// those that the program reads.
+pub(crate) fn left_out(name: &str, names: &std::collections::HashSet<String>) -> bool {
+    let mistral = names.contains("tok_embeddings.weight");
+    zaya::draft_head(name) || mistral && mistral5::left_out(name)
 }
 
 /// The optimizer and the train block of a program whose model `m` reads
