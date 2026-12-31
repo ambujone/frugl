@@ -432,12 +432,10 @@ fn sample_prompts(
     };
     let rows = rows.unwrap_or_else(|| {
         let most = all.len().min(SAMPLE_ROWS);
-        // Whole prompts, so that all replies to each run together.
-        most - if file.samples <= most {
-            most % file.samples
-        } else {
-            0
-        }
+        // Whole prompts, so that all replies to each run together, if that
+        // leaves out a quarter of the rows at most.
+        let over = most % file.samples;
+        if over * 4 <= most { most - over } else { most }
     });
     // As many replies in a row of rows go to one prompt, which is then read once.
     let same = common_divisor(rows, file.samples);
