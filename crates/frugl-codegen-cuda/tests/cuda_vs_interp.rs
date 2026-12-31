@@ -368,7 +368,7 @@ fn decay_scans() {
         int_bounds: &[],
         scalars: &[],
     });
-    assert_eq!((n.scans, n.serial), (7, 0));
+    assert_eq!((n.scans, n.serial), (8, 0));
 }
 
 #[test]

@@ -22,7 +22,9 @@ pub use graph::{
     Persistent, ReduceOp, ScalarInfo, StateInfo, UnaryOp, Update, grad_sum,
 };
 pub use round::{bf16_bits, f16_round};
-pub use types::{DType, Origin, Phase, QBLOCK, Span, TensorType, contiguous_strides, sum_bytes};
+pub use types::{
+    DType, Origin, Phase, QBLOCK, Span, TINY, TensorType, contiguous_strides, sum_bytes,
+};
 pub use validate::{IrError, infer_type, take_shape};
 
 /// How the names start of the outputs that one card of a split graph gives to

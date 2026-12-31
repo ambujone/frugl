@@ -67,7 +67,7 @@ PAGES = {
     "train-in-a-web-page": "Put a model into your web page that learns from its user in the browser. Nothing leaves the computer. Start from an example of less than 100 lines.",
     "your-ai-on-a-chip": "Train a tiny model on your laptop and get one C file for a Raspberry Pi Pico 2, an ESP32-S3 or another microcontroller. The smallest needs 324 bytes of RAM.",
     "add-a-model": "Did a new LLM come out today? Write its design as one text file of about 100 lines, compare it with the PyTorch code and train it on your computer.",
-    "add-a-backend": "Give your coding agent the manual of a chip. 40 kernel tests show what its backend gets wrong and then a tiny GPT trains on the chip in its simulator.",
+    "add-a-backend": "Give your coding agent the manual of a chip. 39 kernel tests show what its backend gets wrong and then a tiny GPT trains on the chip in its simulator.",
     "commands": "Find the frugl command for your job and copy its line, from fit, new and train to score, chat, serve and export. See what each one prints.",
 }
 

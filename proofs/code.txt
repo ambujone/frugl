@@ -29,7 +29,7 @@ crates/frugl-autodiff/src/rules.rs unary 7d59b06079f01033
 crates/frugl-autodiff/src/rules.rs unbroadcast 2117b558057931b4
 crates/frugl-autodiff/src/rules.rs vjp 23a94c818a324c4f
 crates/frugl-autodiff/src/rules.rs xent_bwd 93ce1012d9134f71
-crates/frugl-autodiff/src/split.rs split_params 8175385e3d0ad1b1
+crates/frugl-autodiff/src/split.rs split_params 6ce5d52c1c705b0b
 crates/frugl-autodiff/src/split.rs splittable b44d4dc7f9956b16
 crates/frugl-codegen-c/src/emit.rs chunked 5cb7dd89eb81e4ac
 crates/frugl-codegen-c/src/emit.rs lanes e1514a3dbfd24293
@@ -39,7 +39,7 @@ crates/frugl-codegen-c/src/expr.rs f16_bits 8ee21d9b2f969b4c
 crates/frugl-codegen-c/src/expr.rs inst dd2f315b29943364
 crates/frugl-codegen-c/src/expr.rs literal 1fa4b601a3ae747a
 crates/frugl-codegen-c/src/frugl_rt.h frugl_bf16_load 7a237e176a84bedf
-crates/frugl-codegen-c/src/frugl_rt.h frugl_bf16_store 357a42f898aca78d
+crates/frugl-codegen-c/src/frugl_rt.h frugl_bf16_store 039c0cb353ae4232
 crates/frugl-codegen-c/src/frugl_rt.h frugl_cosf 5b75a7bf320938e5
 crates/frugl-codegen-c/src/frugl_rt.h frugl_expf 58edf9b1b144830d
 crates/frugl-codegen-c/src/frugl_rt.h frugl_f16_load 3249bbab97490653
@@ -159,7 +159,7 @@ crates/frugl-codegen-c/src/emit.rs new is there 2 times
 crates/frugl-codegen-c/src/frugl_rt.h frugl_amx is there 2 times
 crates/frugl-codegen-c/src/frugl_rt.h frugl_conv is there 8 times
 crates/frugl-codegen-c/src/frugl_rt.h frugl_f8 is there 3 times
-crates/frugl-codegen-c/src/frugl_rt.h frugl_gemm is there 21 times
+crates/frugl-codegen-c/src/frugl_rt.h frugl_gemm is there 22 times
 crates/frugl-codegen-c/src/frugl_rt.h frugl_gemm_vec is there 2 times
 crates/frugl-codegen-c/src/frugl_rt.h frugl_minf is there 2 times
 crates/frugl-codegen-c/src/frugl_rt.h frugl_parallel_in is there 2 times

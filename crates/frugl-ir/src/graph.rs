@@ -272,6 +272,8 @@ pub enum Op {
     /// no effect. It is computed as a scan over `t` with a `[K, V]` state
     /// `s`, which starts from 0:
     /// `s = exp(g[t]) * s + b[t] x[t]^T` and then `out[t] = a[t] s`.
+    /// Here `exp(g[t])` and an element of its product with `s` are 0 if they
+    /// are closer to 0 than [`TINY`].
     /// Linear attention and state space layers are such products.
     ///
     /// With `reverse` the scan runs from the last `t` to the first, so it is

@@ -12,7 +12,7 @@ use crate::masked::fuse_masked;
 use crate::shared::{by_frozen, losses, may_be_f16, numbers, read_halves, share, store_halves};
 use frugl_ir::{
     BinaryOp, DType, Graph, Node, NodeId, Op, Origin, ParamSource, Persistent, Phase, QBLOCK,
-    ReduceOp, TensorType, UnaryOp, Update, contiguous_strides, dropout,
+    ReduceOp, TINY, TensorType, UnaryOp, Update, contiguous_strides, dropout,
 };
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -386,8 +386,8 @@ impl Lb {
         self.def(out, Inst::Select(keep, v, f))
     }
 
-    /// The element `s` of the state of a scan times the decay `d`, or 0 at
-    /// the first iteration of the loop `time`.
+    /// The element `s` of the state of a scan times the decay `d`, or 0 if
+    /// that is below [`TINY`] or at the first iteration of the loop `time`.
     fn decayed(&mut self, s: Access, d: Reg, time: usize) -> Reg {
         let s = self.def(DType::F32, Inst::Load(s));
         let s = self.bin(BinaryOp::Mul, s, d);
@@ -395,7 +395,17 @@ impl Lb {
         let first = self.def(DType::I32, Inst::Const(0.0));
         let first = self.bin(BinaryOp::Eq, t, first);
         let zero = self.def(DType::F32, Inst::Const(0.0));
+        let s = self.no_tiny(s);
         self.def(DType::F32, Inst::Select(first, zero, s))
+    }
+
+    /// `x`, or 0 where it is closer to 0 than [`TINY`].
+    fn no_tiny(&mut self, x: Reg) -> Reg {
+        let zero = self.def(DType::F32, Inst::Const(0.0));
+        let size = self.un(UnaryOp::Abs, x);
+        let least = self.def(DType::F32, Inst::Const(TINY as f64));
+        let tiny = self.bin(BinaryOp::Lt, size, least);
+        self.def(DType::F32, Inst::Select(tiny, zero, x))
     }
 
     /// Calls `f` on the access of every load and store.
@@ -455,6 +465,7 @@ fn scan_rows(
     lb.pass(vec![]);
     let g = lb.load(g, dt, |w| strides(&w.strides, &[]));
     let d = lb.un(UnaryOp::Exp, g);
+    let d = lb.no_tiny(d);
     let d = lb.reduce(ReduceOp::Sum, d);
 
     lb.pass(vec![v]);
@@ -526,6 +537,7 @@ fn scan_column(
         outer.iter().map(stride).collect()
     });
     let d = lb.un(UnaryOp::Exp, g);
+    let d = lb.no_tiny(d);
     let d = lb.reduce(ReduceOp::Sum, d);
     let kept = (!solve).then(|| {
         let x = lb.load(x, dt, of_step);

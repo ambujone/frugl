@@ -446,8 +446,8 @@ fn decay<F: Float>(args: &[&Tensor<F>], solve: bool, reverse: bool) -> Tensor<F>
         if i % t == 0 {
             s.fill(F::ZERO);
         } else {
-            let d = g.data[row].exp();
-            s.iter_mut().for_each(|s| *s = *s * d);
+            let d = g.data[row].exp().no_tiny();
+            s.iter_mut().for_each(|s| *s = (*s * d).no_tiny());
         }
         let add = |s: &mut [F], x: &[F]| {
             for (s, &b) in s.chunks_mut(v).zip(br) {

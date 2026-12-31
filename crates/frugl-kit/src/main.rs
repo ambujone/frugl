@@ -26,7 +26,7 @@ COMPILER STEP.fgir KERNEL CODE  has to write the code of one kernel of the step
 CHIP CODE MEMORY RESULT         has to run CODE on the bytes of the file MEMORY
                                 and write them to the file RESULT afterwards
 
-Runs 40 kernels that need every part of a backend and then three training steps
+Runs 39 kernels that need every part of a backend and then three training steps
 of a tiny GPT. --all runs every kernel of all seven programs and prints the
 wrong ones. With numbers of tests it runs only these. With --steps it only
 trains, for N steps. --seed gives other weights and batches. The files of
