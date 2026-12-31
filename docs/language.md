@@ -242,7 +242,7 @@ model GPT2 {
 
 A model is a named list of params. Each param has an `f32` tensor type
 and the values that it starts from: `zeros`, `ones`, a number such as `-3.0` or
-`log(10.0)` for every value or `normal(std)`, a normal distribution with mean 0. `frugl train --seed N` seeds the draws. Params
+`log(10.0)` for every value or `normal(std)`, a normal distribution with mean 0. A number other than 0 and 1 needs [the newest code](install.md#the-newest-code). `frugl train --seed N` seeds the draws. Params
 that train are stored in f32, or in bf16 with
 [`store bf16 for params;`](#the-train-block). `allow store bf16 for params` is
 accepted but ignored. The planner says so when it fits a budget. Params that a
@@ -1124,7 +1124,7 @@ returns one number. Two names are in scope in it, here for data of tokens:
   the others, averaged over the tokens that count:
   `sum(cross_entropy(forward(model, batch.idx), batch.tgt) * batch.adv) / sum(batch.mask)`.
 - `batch.reward` is `f32[B, T]`, the reward that the `reward` command gave the
-  reply of each target and 0 outside the replies. With it your loss sets the
+  reply of each target and 0 outside the replies. It needs [the newest code](install.md#the-newest-code). With it your loss sets the
   scale and the baseline itself. Multiply the baseline by `batch.mask`, so that
   the prompts and the padding stay at 0:
   `sum(cross_entropy(forward(model, batch.idx), batch.tgt) * (batch.reward - 0.5 * batch.mask)) / sum(batch.mask)`.
