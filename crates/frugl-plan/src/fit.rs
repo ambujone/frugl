@@ -693,9 +693,9 @@ impl std::error::Error for FitError {}
 /// recompute the layers a stretch at a time, such as one sublayer, are tried
 /// too. They keep the values between the stretches.
 ///
-/// If none of these fits either, the scores of attention are computed for some
+/// If none of these fits either, large scores of attention are computed for some
 /// rows at a time (see [`rows`]). On CUDA the values that the backward pass
-/// needs then wait in host memory. This is for long texts.
+/// needs then wait in host memory. This is for long texts and for many of them.
 ///
 /// If the logits are large, each of these plans can also compute the head
 /// and the loss in pieces (see [`pieces`]). That takes no more FLOPs, but
@@ -1150,7 +1150,7 @@ impl<'a> Planner<'a> {
             Ok(fit) => return Ok(fit),
             Err(best) => best,
         };
-        let best = match self.fit_long(budget, allow)? {
+        let best = match self.fit_long(budget, allow, &best)? {
             Some(Ok(fit)) => return Ok(fit),
             Some(Err(long)) if long.total_bytes() < best.total_bytes() => long,
             _ => best,
@@ -1165,23 +1165,38 @@ impl<'a> Planner<'a> {
     /// Fits the step with its attention in pieces and its values in host memory,
     /// or gives the smallest such plan. `None` if the step has none. The values
     /// take up to 1.5 times the budget, as a computer has about twice the memory
-    /// of its GPU.
+    /// of its GPU. If none fits with that, they take as much as
+    /// [`Planner::host_memory`] says. Where the attention stays whole, this takes
+    /// the time only if `best`, the smallest plan so far, fits or is a quarter
+    /// smaller without the values that would wait.
     fn fit_long(
         &mut self,
         budget: u64,
         allow: Allow,
+        best: &Fit,
     ) -> Result<Option<Result<Fit, Fit>>, FitError> {
-        let most_values = budget.saturating_mul(3) / 2;
+        let few = budget.saturating_mul(3) / 2;
+        let most_values = few.max(self.host_memory.unwrap_or(0));
         let mut long = match self.long.take() {
             Some(long) => long,
             None => self.for_long().map(Box::new),
         };
-        let fit = long.as_mut().map(|l| {
+        let total = best.total_bytes();
+        let less = total.saturating_sub(host::values_at_peak(&best.program, &best.plan));
+        // No plan is smaller than what one of its kernels reads.
+        let pays = less <= budget || less <= total / 4 * 3 && widest(&best.program) <= budget;
+        let tries = long.as_mut().filter(|l| l.rows.is_some() || pays);
+        let fit = tries.map(|l| {
             (l.room, l.others, l.others_waiting) = (self.room, self.others, self.others_waiting);
-            l.made = None;
-            l.most_values = most_values;
             (l.host_memory, l.spare) = (self.host_memory, self.spare);
-            l.fit_as_allowed(Some(budget), allow)
+            let mut within = |most| {
+                (l.made, l.most_values) = (None, most);
+                l.fit_as_allowed(Some(budget), allow)
+            };
+            match within(few) {
+                Err(FitError::TooBig { .. }) if few < most_values => within(most_values),
+                fit => fit,
+            }
         });
         self.long = Some(long);
         let mut fit = match fit {
@@ -1201,19 +1216,23 @@ impl<'a> Planner<'a> {
         Ok(Some(fit))
     }
 
-    /// A planner of the step on a long text: with its attention in pieces and,
-    /// on CUDA, with the values for the backward pass in host memory. What it
+    /// A planner of the step on a long text or on many: with large attention in
+    /// pieces and, on CUDA, with the values for the backward pass in host memory. What it
     /// plans takes long to schedule, so it recomputes a quarter of the layers
     /// more at a time, all with their scores computed twice.
     fn for_long(&self) -> Option<Planner<'a>> {
-        if self.rows.is_some() {
+        if self.is_long() {
             return None;
         }
-        let (g, rows) = rows(&self.g)?;
         let values = self.target.cuda() && !self.on_gpu;
-        let mut long = Planner::new(Cow::Owned(g), self.target);
+        let (g, rows) = match rows(&self.g) {
+            Some((g, rows)) => (Cow::Owned(g), Some(rows)),
+            None if values => (self.g.clone(), None),
+            None => return None,
+        };
+        let mut long = Planner::new(g, self.target);
         (long.outside, long.on_gpu) = (self.outside.clone(), self.on_gpu);
-        (long.rows, long.values) = (Some(rows), values);
+        (long.rows, long.values) = (rows, values);
         let groups = long.layers();
         let mut cands = Vec::new();
         for k in 1..=4 {
@@ -1236,6 +1255,11 @@ impl<'a> Planner<'a> {
         }
         .into_iter();
         Some(long)
+    }
+
+    /// Whether this is a planner that [`Planner::for_long`] gave.
+    fn is_long(&self) -> bool {
+        self.rows.is_some() || self.values
     }
 
     /// The groups of the forward pass, the nodes outside the layers last.
@@ -1284,7 +1308,7 @@ impl<'a> Planner<'a> {
         let groups = self.layers();
         for (pieces, ways) in ways.iter().enumerate() {
             // A long text needs its logits in pieces and has no memory for scores.
-            let long = self.rows.is_some();
+            let long = self.is_long();
             if long && self.cut.is_some() && pieces == 0 {
                 continue;
             }
@@ -2346,6 +2370,19 @@ fn persistent_bytes(g: &Graph) -> u64 {
         .map(|p| &p.ty)
         .chain(g.states.iter().map(|s| &s.ty))
         .fold(0, |sum: u64, ty| sum.saturating_add(aligned(ty.bytes())))
+}
+
+/// The most bytes of temps that a kernel of `p` reads.
+fn widest(p: &KernelProgram) -> u64 {
+    let read = |k: &frugl_sched::Kernel| {
+        let mut read = k.reads();
+        read.sort_unstable();
+        read.dedup();
+        let temps = read.iter().map(|&b| p.buffer(b));
+        let temps = temps.filter(|b| b.kind == BufKind::Temp);
+        temps.map(|b| b.bytes()).sum()
+    };
+    p.kernels.iter().map(|k| read(k)).max().unwrap_or(0)
 }
 
 /// The planned step that recomputes what `known` says and stores what `s`

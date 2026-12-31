@@ -816,6 +816,6 @@ no-rewrite
   code: crates/frugl-sched/src/shared.rs stores_once
   code: crates/frugl-sched/src/spans.rs most_in_memory moves parts_on_disk
   code: crates/frugl-train/src/short.rs unit
-  code: crates/frugl-plan/src/fit.rs copies_early fit_long for_long last_resort layers places
-  code: crates/frugl-plan/src/host.rs weights
+  code: crates/frugl-plan/src/fit.rs copies_early fit_long for_long last_resort is_long layers places widest
+  code: crates/frugl-plan/src/host.rs values_at_peak weights
   code: crates/frugl-plan/src/rows.rs fmt
