@@ -179,32 +179,39 @@ impl OnDisk {
         })
     }
 
-    /// Passes the open file for the weights to `lay`. If the disk has no room
-    /// for it, those of other models go.
+    /// Passes the open file for the weights to `lay`, which gives it `bytes`
+    /// bytes. If the disk has no room for them and would without the weights of
+    /// other models, those go.
     pub(crate) fn lay(
         &self,
+        bytes: u64,
         mut lay: impl FnMut(std::io::Result<File>) -> std::io::Result<()>,
     ) -> std::io::Result<()> {
         let mut to = OpenOptions::new();
         to.read(true).write(true).create(true).truncate(false);
-        let mut done = lay(to.open(&self.weights));
-        if done.is_err() && self.files.is_empty() {
+        let done = lay(to.open(&self.weights));
+        let Some(e) = done.as_ref().err().filter(|_| self.files.is_empty()) else {
+            return done;
+        };
+        self.delete();
+        if e.kind() != ErrorKind::StorageFull {
+            return done;
+        }
+        let dir = self.weights.parent().unwrap_or(Path::new("."));
+        let others: Vec<_> = (std::fs::read_dir(dir)?.flatten())
+            .filter(|f| f.file_name().to_string_lossy().starts_with(STORED))
+            .collect();
+        let held = others.iter().filter_map(|f| Some(f.metadata().ok()?.len()));
+        let held: u64 = held.sum();
+        if held == 0 || sys::free_bytes(dir).is_none_or(|free| free + held < bytes) {
+            return done;
+        }
+        for f in others {
+            std::fs::remove_file(f.path())?;
+        }
+        let done = lay(to.open(&self.weights));
+        if done.is_err() {
             self.delete();
-            let dir = std::fs::read_dir(self.weights.parent().unwrap_or(Path::new(".")))?;
-            let others = dir.filter_map(|e| Some(e.ok()?.path())).filter(|p| {
-                (p.file_name().and_then(|n| n.to_str())).is_some_and(|n| n.starts_with(STORED))
-            });
-            if others
-                .map(std::fs::remove_file)
-                .filter(|r| r.is_ok())
-                .count()
-                > 0
-            {
-                done = lay(to.open(&self.weights));
-            }
-            if done.is_err() {
-                self.delete();
-            }
         }
         done
     }
@@ -309,6 +316,44 @@ fn parse(line: &str) -> Option<(String, Seen)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The weights of other models go only for room, and only if that is enough.
+    #[test]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn stored_weights_go_only_if_that_makes_room() {
+        let dir = std::env::temp_dir().join(format!("frugl-others-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = |name: &str| dir.join(format!("{STORED}{name}"));
+        let mine = OnDisk {
+            weights: path("1.weights"),
+            list: path("1.list"),
+            params: HashMap::new(),
+            files: HashMap::new(),
+        };
+        let others = [path("2.weights"), path("2.list")];
+        others.iter().for_each(|p| std::fs::write(p, [1]).unwrap());
+        // Fails with `kind` while the others are there.
+        let lay = |bytes, kind: ErrorKind| {
+            mine.lay(bytes, |file| {
+                file?;
+                match others[0].exists() {
+                    true => Err(kind.into()),
+                    false => Ok(()),
+                }
+            })
+            .map_err(|e| e.kind())
+        };
+        for (bytes, kind) in [
+            (1, ErrorKind::PermissionDenied),
+            (u64::MAX, ErrorKind::StorageFull),
+        ] {
+            assert_eq!(lay(bytes, kind), Err(kind));
+            assert!(others.iter().all(|p| p.exists()) && !mine.weights.exists());
+        }
+        assert_eq!(lay(1, ErrorKind::StorageFull), Ok(()));
+        assert!(!others.iter().any(|p| p.exists()) && mine.weights.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// A list whose last line is cut goes on after the line before, and one
     /// without its weights goes.
