@@ -17,7 +17,16 @@
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="theme-color" content="#0f0f11">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0f0f11" media="(prefers-color-scheme: dark)">
+<script>function look(is) {
+  if (is !== "light" && is !== "dark") return;
+  const page = document.documentElement;
+  page.dataset.look = page.style.colorScheme = is;
+  for (const bar of document.querySelectorAll("[name=theme-color]")) bar.content = is === "light" ? "#ffffff" : "#0f0f11";
+}
+try { look(localStorage.getItem("guides-look")); } catch {}</script>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="guides.css">
 <script src="guides.js" defer></script>
@@ -31,6 +40,7 @@
 <button type="button" popovertarget="guides">Guides</button>
 <button type="button" popovertarget="contents">On this page</button>
 <button type="button" id="find" aria-label="Search the guides"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4.5 4.5"/></svg><span>Search the guides</span><kbd>/</kbd></button>
+<button type="button" id="look" aria-label="Light look"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M10 2.5a7.5 7.5 0 0 1 0 15z" fill="currentColor"/></svg></button>
 <nav aria-label="Site"><a href="guide.html">Guides</a><a href="install.html">Install</a><a href="https://github.com/ambujone/frugl">GitHub</a></nav>
 </div>
 </header>
@@ -69,10 +79,7 @@ the plan that you see before it starts. Print a plan yourself in the folder that
 <p>This page has the runs, the commands to repeat them and what each step down in memory costs. <a href="memory-planning.html">Plan the memory before you
 train</a> explains budgets.</p>
 <h2 id="measured-against-pytorch">Measured against PyTorch <a class="at" href="#measured-against-pytorch" aria-label="Link to this part"></a></h2>
-<picture>
-  <source media="all" srcset="https://raw.githubusercontent.com/ambujone/frugl/main/assets/pytorch-memory-dark.svg" width="830" height="178">
-  <img src="https://raw.githubusercontent.com/ambujone/frugl/main/assets/pytorch-memory-light.svg" alt="Peak memory to train GPT-2 124M: frugl 3.13 GiB, PyTorch tuned by hand 3.82 GiB." width="830" height="178">
-</picture>
+<p><img src="https://raw.githubusercontent.com/ambujone/frugl/main/assets/pytorch-memory-dark.svg" alt="Peak memory to train GPT-2 124M: frugl 3.13 GiB, PyTorch tuned by hand 3.82 GiB." width="830" height="178" class="for-dark"><img src="https://raw.githubusercontent.com/ambujone/frugl/main/assets/pytorch-memory-light.svg" alt="Peak memory to train GPT-2 124M: frugl 3.13 GiB, PyTorch tuned by hand 3.82 GiB." width="830" height="178" class="for-light"></p>
 <div class="table" tabindex="0" role="region" aria-label="Table"><table>
 <thead><tr><th>GPT-2 124M, batch 16x256</th><th>planned</th><th>max RSS</th><th>peak footprint</th></tr></thead>
 <tbody>
