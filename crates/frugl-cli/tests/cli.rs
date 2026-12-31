@@ -16553,7 +16553,12 @@ fn each_choice_trains_in_the_memory_it_shows() {
             String::from_utf8(out.stdout).unwrap()
         };
         let table = on(&["--choices"]);
-        let command = format!("  frugl train {program} --backend {backend}\n");
+        // A path with a backslash stands in quotes.
+        let named = match program.contains('\\') {
+            true => format!("'{program}'"),
+            false => program.to_string(),
+        };
+        let command = format!("  frugl train {named} --backend {backend}\n");
         assert!(table.contains(&command), "{table}");
         let rows = choices(&table);
         assert!((3..=6).contains(&rows.len()), "{table}");
