@@ -30,7 +30,7 @@ try { look(localStorage.getItem("guides-look")); } catch {}</script>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="guides.css">
 <script src="guides.js" defer></script>
-<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Export a fine-tuned LLM to GGUF, Ollama or PyTorch", "description": "Turn your fine-tuned model into a GGUF file for Ollama and llama.cpp or take it to PyTorch. See which models work and how to train a GGUF file further.", "url": "https://ambujone.github.io/frugl/export.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/export.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T15:45:37+07:00", "dateModified": "2026-12-31T13:27:34Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Export a fine-tuned LLM to GGUF, Ollama or PyTorch", "item": "https://ambujone.github.io/frugl/export.html"}]}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Export a fine-tuned LLM to GGUF, Ollama or PyTorch", "description": "Turn your fine-tuned model into a GGUF file for Ollama and llama.cpp or take it to PyTorch. See which models work and how to train a GGUF file further.", "url": "https://ambujone.github.io/frugl/export.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/export.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T15:45:37+07:00", "dateModified": "2026-12-31T11:14:26Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Export a fine-tuned LLM to GGUF, Ollama or PyTorch", "item": "https://ambujone.github.io/frugl/export.html"}]}]}</script>
 </head>
 <body>
 <a class="skip" href="#text">Go to the text</a>
@@ -195,15 +195,17 @@ Glimmer. Compare the first loss with llama.cpp before a long run.</li>
 <li><strong>Back to Ollama:</strong> Qwen2.5, Qwen3, Qwen 3.5 without experts, Llama and Gemma 3 with the last
 command above. Talk to the others with <code>frugl chat</code> or
 <a href="use-your-llm-in-your-app.html"><code>frugl serve</code></a>.</li>
-<li><strong>Files:</strong> f32, bf16, f16, Q8_0, Q4_0 and the blocks of names from IQ1_S and Q2_K to Q6_K. A model
-in several files works too. Name the first one.</li>
+<li><strong>Files:</strong> f32, bf16, f16, Q8_0, Q4_0, the blocks of names from IQ1_S and Q2_K to Q6_K and the
+<a href="lora.html#teach-a-ternary-model-your-job">ternary ones</a>. A model in several files works too. Name the
+first one.</li>
 <li><strong>No second download:</strong> frugl reads the weights out of the GGUF file. The folder gets the
 tokenizer, the chat template and a link to the file.</li>
 <li><strong>The same model:</strong> LoRA trains on the weights that you run. The program keeps blocks of 4 bits in
 <a href="https://github.com/ambujone/frugl/blob/main/docs/language.md">k4</a>, which has the same 16 steps for each 32 values, and others in q8. Before the
 first step, the loss of Qwen3-0.6B in Q4_K_M is 3.0779 on a text for which llama.cpp gives 3.0860.</li>
 </ul>
-<p>To use less memory, give <code>--weights q4</code>. For your own mix, change the line <code>store</code> of the program.</p>
+<p>To use less memory, give <code>--weights q4</code>. A ternary file takes the least of all as it is.
+For your own mix, change the line <code>store</code> of the program.</p>
 <h3 id="compare-a-gguf-file-with-your-adapter">Compare a GGUF file with your adapter <a class="at" href="#compare-a-gguf-file-with-your-adapter" aria-label="Link to this part"></a></h3>
 <p>Merged your adapter with another tool? See how much of it is in the GGUF file, tensor by tensor:</p>
 <div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy command</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> check my-model.gguf <i class="o">--like</i> my-adapter
@@ -360,7 +362,7 @@ loss are the same as frugl's up to the rounding of f32.</p>
 <a href="connect-your-tools.html"><span>Guide before</span><strong>Open WebUI and LangChain</strong></a>
 </nav>
 <footer>
-<p>Last change on <time datetime="2026-12-31T13:27:34Z">31 December 2026</time>. <a href="export.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/export.md">correct it on GitHub</a>.</p>
+<p>Last change on <time datetime="2026-12-31T11:14:26Z">31 December 2026</time>. <a href="export.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/export.md">correct it on GitHub</a>.</p>
 <p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
 </main>
