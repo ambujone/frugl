@@ -445,7 +445,10 @@ browser may be many units off in the last place. The checks for NaN and
 infinity there read the bits, but WGSL lets a browser assume that neither
 occurs, so they are best effort. A scan runs on one invocation and softmax
 adds in plain f32.
-`crates/frugl-cli/src/web/open_gpu.js` runs the kernels.
+`crates/frugl-cli/src/web/open_gpu.js` runs the kernels. In a step that reads
+frozen weights from the visitor's disk a copy of the plan becomes a read, which
+`web/disk_gpu.js` runs in a worker while the chip computes. The plan is that of
+CUDA with the weights in one file instead of host memory.
 
 To generate text, `crates/frugl-train/src/kv.rs` derives graphs with a KV
 cache from the forward graph, which go through the same scheduler, planner

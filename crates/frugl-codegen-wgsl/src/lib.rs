@@ -25,9 +25,12 @@ mod gemm;
 pub mod spirv;
 mod text;
 
-use frugl_codegen_c::addresses;
+use frugl_codegen_c::{addresses, arena_bytes};
 use frugl_ir::{DType, QBLOCK};
-use frugl_sched::{Inst, Kernel, KernelBody, KernelProgram, Layout, LoopNest, Pass, RowLaunch};
+use frugl_sched::{
+    BufferId, Cache, Inst, Keep, Kernel, KernelBody, KernelProgram, Layout, LoopNest, Pass,
+    RowLaunch, Rows, Way,
+};
 use std::collections::HashMap;
 
 /// Invocations per workgroup. Every device with WebGPU has at least 128.
@@ -38,10 +41,30 @@ pub struct Wgsl {
     /// The WGSL of each pipeline. The entry point is `main`.
     pub pipelines: Vec<String>,
     pub kernels: Vec<Dispatch>,
+    /// What comes from the disk before which kernel, in order.
+    pub reads: Vec<Read>,
+    /// The experts of which the arena holds those used last, if any wait.
+    pub cache: Cache,
+    /// What brings experts there, with the kernel before which it runs.
+    pub keeps: Vec<(usize, Keep)>,
     /// Bytes of the arena.
     pub bytes: u64,
     /// The byte address of each buffer of the program in the arena.
     pub addr: Vec<u64>,
+}
+
+/// Bytes of a frozen weight on the disk that go into the arena.
+pub struct Read {
+    /// The kernel before which they are there.
+    pub before: usize,
+    /// The place of the first one in the arena and in the weights, which start
+    /// at 0 on the disk.
+    pub to: u64,
+    pub from: u64,
+    /// How many, or those of a row if there are `rows`.
+    pub bytes: u64,
+    /// What picks the rows that come, one after another.
+    pub rows: Option<Rows>,
 }
 
 /// One kernel of a step.
@@ -200,12 +223,19 @@ fn joined(p: &KernelProgram, addr: &[u64]) -> KernelProgram {
 
 /// Emits the WGSL of `p`, with buffers placed by `layout`.
 pub fn emit(p: &KernelProgram, layout: &Layout) -> Wgsl {
-    let addr = addresses(p, layout);
-    let p = joined(p, &addr);
+    let mut addr = addresses(p, layout);
+    let host = arena_bytes(p, layout) - layout.host_bytes;
+    let mut p = joined(p, &addr);
+    let cache = frugl_sched::through_cache(&mut p, &mut addr);
+    let mut reads = Vec::new();
+    let mut keeps = Vec::new();
     let mut pipelines: Vec<String> = Vec::new();
     let mut seen: HashMap<String, usize> = HashMap::new();
     let mut kernels = Vec::new();
-    for k in &p.kernels {
+    for (i, k) in p.kernels.iter().enumerate() {
+        if let Some(keep) = cache.keep(i) {
+            keeps.push((kernels.len(), keep.clone()));
+        }
         let ((text, at, workgroups), work, turns) = match &k.body {
             KernelBody::Loop(l) => {
                 let launch = launch(&p, &addr, l);
@@ -215,7 +245,33 @@ pub fn emit(p: &KernelProgram, layout: &Layout) -> Wgsl {
             }
             KernelBody::Gemm(g) => (gemm::kernel(&p, &addr, g), g.work(), g.k.div_ceil(4)),
             KernelBody::Conv(_) => unreachable!("only the CPU target has them"),
-            KernelBody::Fetch(_) | KernelBody::Attention(_) | KernelBody::Masked(_) => {
+            KernelBody::Fetch(f) => {
+                assert!(f.way == Way::ToGpu, "a page copies nothing back");
+                let at = |b: BufferId| addr[b.index()];
+                let (from, to) = (p.buffer(f.from), p.buffer(f.to));
+                // The elements that lie one after another.
+                let n = f.rows.map_or(to.elems, |r| from.elems / r.bound);
+                let mut read = |bytes: u64, from_at: u64, to_at: u64| {
+                    reads.push(Read {
+                        before: kernels.len(),
+                        to: at(f.to) + to_at,
+                        from: at(f.from) - host + from_at,
+                        bytes,
+                        rows: f.rows,
+                    })
+                };
+                let d = from.dtype;
+                if d.is_quantized() {
+                    // The codes and then the scales.
+                    read(d.code_bytes(n), d.code_bytes(f.first), 0);
+                    let start = d.code_bytes(from.elems) + d.scale_bytes(f.first);
+                    read(d.scale_bytes(n), start, d.code_bytes(to.elems));
+                } else {
+                    read(d.bytes(n), d.bytes(f.first), 0);
+                }
+                continue;
+            }
+            KernelBody::Attention(_) | KernelBody::Masked(_) => {
                 unreachable!("only a step for CUDA has these")
             }
         };
@@ -234,7 +290,11 @@ pub fn emit(p: &KernelProgram, layout: &Layout) -> Wgsl {
     Wgsl {
         pipelines,
         kernels,
-        bytes: frugl_codegen_c::arena_bytes(&p, layout),
+        reads,
+        // The weights on the disk come last. The cache is in their place.
+        bytes: host + cache.bytes,
+        cache,
+        keeps,
         addr,
     }
 }
