@@ -744,10 +744,16 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         let params = from.as_ref().or(resume.as_ref().map(|r| &r.params));
         let (all, most) = params.map_or((0, 0), |p| p.downloads());
         if let Some(dir) = &cache {
-            from_disk::check_room(dir, disk + params.map_or(0, |p| p.room()))?;
+            // Without room for a whole file of the model it comes in pieces.
+            let room = params.map_or(0, |p| p.room());
+            let mut beside = most;
+            if from_disk::check_room(dir, disk + room).is_err() {
+                beside = room.min(frugl_train::PIECE);
+                from_disk::check_room(dir, disk + beside)?;
+            }
             println!(
                 "the run takes {} of the disk",
-                crate::hub::megabytes(disk + most)
+                crate::hub::megabytes(disk + beside)
             );
             if let Some(time) = step_time.flatten() {
                 println!(

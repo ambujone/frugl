@@ -334,6 +334,14 @@ pub trait Files: Send + Sync {
     /// The whole file `name`. The one brought before is deleted first.
     fn bring(&self, name: &str) -> Result<std::fs::File, String>;
 
+    /// The bytes `range` of `name`, at their place in a file that has nothing
+    /// before them. The piece brought before is deleted first. The pieces of a
+    /// file come in order and hold all of it.
+    fn piece(&self, name: &str, range: std::ops::Range<u64>) -> Result<std::fs::File, String>;
+
+    /// Checks the file whose last piece was brought.
+    fn check(&self) -> Result<(), String>;
+
     /// The bytes on the disk that a run before left of files. [`Files::bring`]
     /// goes on with them or deletes them first.
     fn left(&self) -> u64;

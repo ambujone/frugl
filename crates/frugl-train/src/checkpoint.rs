@@ -586,14 +586,15 @@ impl Params {
     }
 
     /// Passes the params of a model whose files are not all here to `store`, a
-    /// tensor at a time in the order of the files, so that one download at a
-    /// time is on the disk. `store` gets the name, the values that the tensor
-    /// holds of the param, whether they are the last of it and what reads
-    /// them, and gives what it wrote to the disk. The params go from `self`. Gives
-    /// their names. A file that `stored` has is not needed again.
+    /// tensor at a time in the order of the files, so that one download at a time
+    /// is on the disk, or at most `piece` bytes of one. `store` gets the name, the
+    /// values that the tensor holds of the param, whether they are the last of it
+    /// and what reads them, and gives what it wrote to the disk. The params go from
+    /// `self`. Gives their names. A file that `stored` has is not needed again.
     pub(crate) fn bring(
         &mut self,
         mut stored: Option<&mut OnDisk>,
+        piece: u64,
         mut store: impl FnMut(&str, Range<usize>, bool, &ReadRange) -> Result<Vec<Written>, String>,
     ) -> Result<HashSet<String>, String> {
         let mut done = HashSet::new();
@@ -650,29 +651,63 @@ impl Params {
                     continue;
                 }
                 let (mut gave, mut wrote) = (Seen::new(), Vec::new());
-                let head = match bytes {
-                    0 => None,
-                    _ => Some(files.bring(file)?).map(|f| st.replace(k, f)),
-                };
-                for (_, p, t, range) in of_file {
-                    let name = &p.name[..];
-                    let rounded = rounded(name);
-                    let to_go = left.get_mut(name).expect("it has this tensor");
-                    *to_go -= 1;
-                    wrote.extend(store(name, range.clone(), *to_go == 0, &|r| {
-                        let r = r.start - range.start..r.end - range.start;
-                        let mut x = st.read_across(std::slice::from_ref(t), r)?;
-                        rounded.iter().for_each(|&d| round_parts(d, &mut x));
-                        Ok(x)
-                    })?);
-                    let mut some = Vec::new();
-                    for r in places(range.len()) {
-                        some.extend(st.read_range(t, r)?);
+                // Where each tensor starts in the file and the bytes of a value.
+                let lie: Vec<(u64, u64)> = (of_file.iter())
+                    .map(|(_, _, t, range)| {
+                        (st.place(t).1, t.file_bytes() / range.len().max(1) as u64)
+                    })
+                    .collect();
+                let mut some = vec![Vec::new(); of_file.len()];
+                for part in pieces(
+                    bytes,
+                    piece,
+                    of_file.iter().zip(&lie).map(|(x, l)| (x.3.len(), *l)),
+                ) {
+                    let head = match (bytes, piece) {
+                        (0, _) => None,
+                        (_, u64::MAX) => Some(files.bring(file)?),
+                        _ => Some(files.piece(file, part.clone())?),
+                    };
+                    let head = head.map(|f| st.replace(k, f));
+                    for (((_, p, t, range), &(at, size)), some) in
+                        of_file.iter().zip(&lie).zip(&mut some)
+                    {
+                        let value = |b: u64| (b.saturating_sub(at) / size.max(1)) as usize;
+                        let of = value(part.start)..value(part.end).min(range.len());
+                        // One without values is in the last piece.
+                        let ends = part.end >= at + range.len() as u64 * size;
+                        if of.is_empty() && !(range.is_empty() && part.end >= bytes) {
+                            continue;
+                        }
+                        let name = &p.name[..];
+                        let rounded = rounded(name);
+                        let to_go = left.get_mut(name).expect("it has this tensor");
+                        *to_go -= ends as usize;
+                        let all = range.start + of.start..range.start + of.end;
+                        wrote.extend(store(name, all, *to_go == 0, &|r| {
+                            let r = r.start - range.start..r.end - range.start;
+                            let mut x = st.read_across(std::slice::from_ref(t), r)?;
+                            rounded.iter().for_each(|&d| round_parts(d, &mut x));
+                            Ok(x)
+                        })?);
+                        for r in places(range.len()) {
+                            let r = r.start.max(of.start)..r.end.min(of.end);
+                            if !r.is_empty() {
+                                some.extend(st.read_range(t, r)?);
+                            }
+                        }
                     }
+                    // An open file would keep its room after it is deleted.
+                    head.map(|h| st.replace(k, h));
+                }
+                if bytes > 0 && piece < u64::MAX {
+                    files.check()?;
+                }
+                for ((_, p, _, range), some) in of_file.iter().zip(some) {
                     if lies {
-                        gave.insert((name.to_string(), range.start), some.clone());
+                        gave.insert((p.name.clone(), range.start), some.clone());
                     }
-                    seen.entry(name).or_default().insert(range.start, some);
+                    seen.entry(&p.name).or_default().insert(range.start, some);
                 }
                 if let Some(s) = stored.as_mut().filter(|_| lies && bytes > 0) {
                     s.add(file, &wrote, gave);
@@ -684,8 +719,6 @@ impl Params {
                         i + 1
                     ));
                 }
-                // An open file would keep its room after it is deleted.
-                head.map(|h| st.replace(k, h));
             }
             for (name, some) in seen {
                 let some = some.into_values().flatten().collect();
@@ -933,6 +966,36 @@ impl Params {
         (self.take("param", name, shape)?)
             .ok_or_else(|| format!("the model file has no param `{name}`"))
     }
+}
+
+/// The most of a file that a run has on the disk at a time if there is no room for
+/// all of it.
+pub const PIECE: u64 = 1 << 30;
+
+/// The parts of a file of `bytes` bytes that a run reads one after another, each
+/// at most `piece` bytes. `tensors` has the values of each tensor that it reads,
+/// where they start and the bytes of one. No part ends within a block of
+/// [`QBLOCK`] values, which are rounded together.
+fn pieces(
+    bytes: u64,
+    piece: u64,
+    tensors: impl Iterator<Item = (usize, (u64, u64))>,
+) -> Vec<Range<u64>> {
+    if piece == u64::MAX || bytes == 0 {
+        return vec![0..u64::MAX; 1];
+    }
+    let tensors: Vec<_> = tensors.collect();
+    let (mut parts, mut at) = (Vec::new(), 0);
+    while at < bytes {
+        let mut end = bytes.min(at + piece);
+        let cut = |t: &&(usize, (u64, u64))| t.1.0 < end && end < t.1.0 + t.0 as u64 * t.1.1;
+        if let Some((_, (start, size))) = tensors.iter().find(cut) {
+            end -= (end - start) % (QBLOCK as u64 * size);
+        }
+        parts.push(at..end);
+        at = end;
+    }
+    parts
 }
 
 /// What takes the values of a param to store them.
@@ -3034,4 +3097,122 @@ fn initial<F: Float>(name: &str, ty: &TensorType, init: &Init) -> Result<Tensor<
         ));
     }
     Ok(init_tensor(ty, init, 0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::safetensors::{Out, write_as};
+    use std::sync::Mutex;
+
+    /// Gives a file whole or a piece of it with zeros around, and writes down
+    /// what it gave.
+    struct Given(std::path::PathBuf, Mutex<Vec<Range<u64>>>);
+
+    impl Given {
+        fn some(&self, range: Range<u64>) -> Result<std::fs::File, String> {
+            let all = std::fs::read(self.0.join("whole")).unwrap();
+            let (from, end) = (range.start as usize, all.len().min(range.end as usize));
+            let some = [&vec![0; from][..], &all[from..end]].concat();
+            std::fs::write(self.0.join("some"), some).unwrap();
+            self.1.lock().unwrap().push(range);
+            std::fs::File::open(self.0.join("some")).map_err(|e| e.to_string())
+        }
+    }
+
+    impl Files for Given {
+        fn head(&self, _: &str) -> Result<(std::fs::File, u64), String> {
+            let file = std::fs::File::open(self.0.join("whole")).unwrap();
+            let bytes = file.metadata().unwrap().len();
+            Ok((file, bytes))
+        }
+        fn bring(&self, _: &str) -> Result<std::fs::File, String> {
+            self.some(0..u64::MAX)
+        }
+        fn piece(&self, _: &str, range: Range<u64>) -> Result<std::fs::File, String> {
+            self.some(range)
+        }
+        fn check(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn left(&self) -> u64 {
+            0
+        }
+        fn end(&self) {}
+        fn model(&self) -> String {
+            String::new()
+        }
+    }
+
+    /// The pieces of a file give each value once, whole blocks at a time, and the
+    /// same values for the hash as the whole file.
+    #[test]
+    fn a_file_in_pieces_gives_what_it_gives_whole() {
+        let dir = std::env::temp_dir().join(format!("frugl-bring-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shapes = [
+            ("a", vec![3]),
+            ("b", vec![40, 64]),
+            ("c", vec![1, 32]),
+            ("d", vec![9, 96]),
+        ];
+        let value = |i: usize, k: usize| (k * 1000 + i % 997) as f32;
+        let tensors: Vec<Out> = (shapes.iter().enumerate())
+            .map(|(k, (name, shape))| {
+                let n = shape.iter().product();
+                let data = move || Ok(Cow::Owned((0..n).map(|i| value(i, k)).collect()));
+                Out {
+                    name: name.to_string(),
+                    shape: shape.clone(),
+                    data: Box::new(data),
+                }
+            })
+            .collect();
+        let mut file = Vec::new();
+        write_as(&mut file, &[], DType::F32, &tensors).unwrap();
+        std::fs::write(dir.join("whole"), &file).unwrap();
+        // Of a tensor that the run does not read it brings the bytes all the same.
+        let map: Vec<String> = (shapes.iter())
+            .map(|(n, _)| format!(r#""{n}": "w.safetensors""#))
+            .collect();
+        let index = format!(r#"{{"weight_map": {{{}}}}}"#, map.join(", "));
+        std::fs::write(dir.join("index"), index).unwrap();
+        let bring = |piece: u64| {
+            let given = Arc::new(Given(dir.clone(), Mutex::default()));
+            let st = SafeTensors::open_later(&dir.join("index"), Some(&*given)).unwrap();
+            let read = (st.tensors.iter().filter(|t| t.name != "c"))
+                .map(|t| FileParam {
+                    name: t.name.clone(),
+                    shape: t.shape.clone(),
+                    tensors: vec![t.clone()],
+                })
+                .collect();
+            let mut params = Params::from(Vec::new());
+            params.held = vec![Held::File(st, read)];
+            params.files = Some(given.clone());
+            let mut got: BTreeMap<String, (Vec<f32>, usize)> = BTreeMap::new();
+            let done = params.bring(None, piece, |name, range, last, read| {
+                let (values, ends) = got.entry(name.into()).or_default();
+                assert_eq!((values.len(), range.start % QBLOCK), (range.start, 0));
+                values.extend(read(range)?);
+                *ends += last as usize;
+                Ok(Vec::new())
+            });
+            assert_eq!(done.unwrap().len(), 3);
+            let given = given.1.lock().unwrap().clone();
+            (got, params.seen, given)
+        };
+        let (want, seen, _) = bring(u64::MAX);
+        assert!((want["b"].0.iter().enumerate()).all(|(i, x)| *x == value(i, 1)));
+        for piece in [400, 1000, 4099, 1 << 20] {
+            let (got, hashed, given) = bring(piece);
+            assert!(got == want && hashed == seen, "{piece}");
+            assert!(got.values().all(|v| v.1 == 1), "{piece}");
+            assert!(given.iter().all(|r| r.end - r.start <= piece));
+            assert!(given.windows(2).all(|w| w[0].end == w[1].start));
+            let ends = (given[0].start, given.last().unwrap().end);
+            assert_eq!(ends, (0, file.len() as u64));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

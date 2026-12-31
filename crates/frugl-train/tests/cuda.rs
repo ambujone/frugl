@@ -1729,6 +1729,15 @@ impl frugl_train::Files for Elsewhere {
         std::fs::File::open(self.0.join(name)).map_err(|e| e.to_string())
     }
 
+    /// The whole file holds each piece at its place.
+    fn piece(&self, name: &str, _: std::ops::Range<u64>) -> Result<std::fs::File, String> {
+        self.bring(name)
+    }
+
+    fn check(&self) -> Result<(), String> {
+        Ok(())
+    }
+
     fn left(&self) -> u64 {
         0
     }
@@ -1904,6 +1913,14 @@ impl frugl_train::Files for Counted {
         }
         self.came.lock().unwrap().push(name.into());
         self.from.bring(name)
+    }
+
+    fn piece(&self, name: &str, range: std::ops::Range<u64>) -> Result<std::fs::File, String> {
+        self.from.piece(name, range)
+    }
+
+    fn check(&self) -> Result<(), String> {
+        self.from.check()
     }
 
     fn left(&self) -> u64 {
