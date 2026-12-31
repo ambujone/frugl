@@ -22,6 +22,7 @@ This page says which ones it knows and what each does with your system message, 
 | [Granite 4.2](#nemotron-3-and-granite-42) | its own | turned off | yes |
 | [Muse Glimmer 1.5](#muse-glimmer-15) | its own | skipped | |
 | Inkling 2 | its own | turned off | yes |
+| [Mistral 5 Nano](#mistral-5-nano) | its own | in the reply | yes |
 | Nanbeige 4.3, MiniCPM5, LFM3, ZAYA1.5, SmolLM3 | one for each | turned off | |
 | Granite 3.3, OLMo 2 Instruct | one for each | | |
 
@@ -39,6 +40,13 @@ to day:
 | Granite 3.3 without a system message | April 16, 2025, the day of its release |
 | SmolLM3 | 08 July 2025, the day of its release |
 | Muse Glimmer 1.5 | none |
+
+## Mistral 5 Nano
+
+**Thinking.** Write the thoughts of a reply at its start, between `[THINK]` and `[/THINK]`. frugl learns them with the reply.
+A reply without them is learned as it is. The setting for the effort is `high`, the default of the model.
+
+**Tools.** The tools go before the first question. Calls and results are written as Mistral's own library writes them.
 
 ## Qwen3
 

@@ -339,15 +339,15 @@ the names to it. A higher rate suits LoRA, such as `lr = 1e-3`. [LoRA](lora.md#l
   OLMo-2-0425-1B-Instruct. Pictures work with Qwen 3.5 and were checked only with the 0.8B.
   Gemma 3 4B and Gemma 4 read only text in frugl and so do Qwen2-VL,
   Qwen2.5-VL and Qwen3-VL. Qwen2-VL, Qwen2.5-VL, Gemma 4 12B and 26B-A4B,
-  Qwen4-35B-A3B, Inkling-2-Mini, ZAYA1.5, Muse Glimmer 1.5, Nemotron 3 and Cascade 3 have a program that was checked on
+  Qwen4-35B-A3B, Inkling-2-Mini, ZAYA1.5, Muse Glimmer 1.5, Nemotron 3, Cascade 3 and Mistral 5 Nano have a program that was checked on
   a small model with random weights. Of these the whole Qwen4-35B-A3B, Cascade 3 and ZAYA1.5 also answered and trained on a T4.
 - Training data is text, conversations or columns of numbers. Chat knows these
   formats (templates): ChatML (SmolLM2, Qwen2.5, Qwen2.5-VL), that of Qwen3-VL,
   those of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8, Qwen 4, Gemma 4, Nanbeige 4.3, MiniCPM5 and LFM3
   with thinking off, Granite 3.3, OLMo 2 Instruct, Llama 3, Gemma 3,
-  Mistral 7B Instruct v0.3, Muse Glimmer 1.5 without its messages to itself and
+  Mistral 7B Instruct v0.3, Mistral 5 Nano, Muse Glimmer 1.5 without its messages to itself and
   Nemotron 3, Granite 4.2, Inkling 2, ZAYA1.5 and SmolLM3 with thinking off. Only those of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8,
-  Qwen 4, Nemotron 3, Granite 4.2 and Inkling 2 write tool calls.
+  Qwen 4, Nemotron 3, Granite 4.2, Inkling 2 and Mistral 5 Nano write tool calls.
 - Weights split across several files (as Qwen2.5-3B and Llama 3.2 3B come) load
   through their `model.safetensors.index.json`. That was checked on SmolLM2-135M
   split into two files and on Qwen2.5-3B on a Kaggle CPU machine. Qwen3-1.7B has

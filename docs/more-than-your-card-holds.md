@@ -97,7 +97,7 @@ frugl plan many.frugl --backend cuda --budget 6GiB
 
 The backward pass needs what each layer read. If the budget has no room for that, it waits in the computer's memory and comes
 back just before its layer. The same options with `--budget 10GiB` plan a LoRA of Qwen3-32B in 10.47 GiB in all, with 23.75 GiB of the
-computer's memory. `--rows` works for Llama, the dense Qwen3 and the text models of Qwen 3.5 and Qwen4.
+computer's memory. `--rows` works for Llama, the dense Qwen3, the text models of Qwen 3.5 and Qwen4 and Mistral 5.
 
 <a id="frozen-weights-on-the-disk"></a>
 ## Offload the weights to disk when RAM is short
@@ -125,6 +125,36 @@ frozen weights in host memory: 16.76 GiB of wte, q_w, k_w, v_w, o_w, up_w, gate_
 - **The time.** frugl reads each layer ahead of the GPU. By the plan above the GPU waits for 2.0 of the 20.2 seconds of reading.
 
 Tests check that a step that reads from the disk gives the same bits.
+
+## Plan a fine-tune of Mistral 5 Nano, a 95B model, on one 16 GB card
+
+**By the plan a LoRA step of 16,384 tokens for Mistral 5 Nano takes 11.80 GiB of the GPU and 25.90 GiB of the computer's
+memory.** This needs [the newest code](install.md#the-newest-code). The program that `frugl new` writes keeps the experts in
+the 4 bits that Mistral released, value for value:
+
+```
+frugl new mistralai/NemoChonk-Nano-95B-A7B-Preview --lora 16 --chat --batch 64 --rows 16 --context 256 -o nano.frugl
+frugl plan nano.frugl --backend cuda --matmul f32 --budget 13.9GiB --host-memory 26GiB
+...
+values for the backward pass in host memory: 19.15 GiB
+  47.25 GiB of them on the disk: up_w, down_w
+  92.81 GiB read from it per step. At 1 GB/s that takes 99.7 s
+  25.90 GiB of the computer's memory in use, 6.75 GiB of it for what comes from the disk
+on a CUDA GPU 11.80 GiB in all, with 778.16 MiB for matmuls outside the arena and 512.00 MiB for CUDA itself
+```
+
+- **Less memory in the computer.** `--batch 40 --rows 8` with `--budget 13GiB --host-memory 20GiB` plans 13.45 GiB of the GPU
+  and 8.74 GiB of the computer's memory.
+- **The disk.** The files have 63 GB and come one at a time, so 71 GB of free disk are enough.
+- **Your data.** `--chat` learns from conversations in the format of OpenAI's chat API, with tool calls. Thoughts go into the
+  reply between `[THINK]` and `[/THINK]`.
+- **Use it in llama.cpp.** `frugl export nano.frugl --load nano.ck --gguf --base MODEL.gguf -o lora.gguf` writes the LoRA for
+  `llama-server --lora`.
+- **A whole job.** [examples/mistral5](../examples/mistral5/one_t4.py) is a script for one T4 of a free Kaggle machine. It
+  plans, downloads, scores the model, trains it and scores it again.
+
+To train, go on as with the [next model](#plan-a-fine-tune-of-a-122b-model-on-one-gpu). Tests check the logits, the greedy tokens and the
+gradients of a small model of this kind against the draft for transformers.
 
 <a id="a-model-of-122-billion-parameters"></a>
 ## Plan a fine-tune of a 122B model on one GPU
