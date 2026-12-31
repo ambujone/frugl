@@ -1,0 +1,1 @@
+- Read a table whose rows end with a separator in `frugl predict` too, as `frugl new` does.
