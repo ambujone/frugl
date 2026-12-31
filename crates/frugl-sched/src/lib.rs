@@ -18,6 +18,7 @@
 
 mod attention;
 mod copies;
+mod experts;
 mod half;
 mod heads;
 mod iota;
@@ -34,6 +35,7 @@ mod shared;
 mod spans;
 
 pub use attention::{Attention, fuse_attention};
+pub use experts::{Cache, Keep, Waits, through_cache};
 pub use half::{F16_PRODUCTS, unpack};
 pub use iota::Iota;
 pub use join::joined_gradients;
