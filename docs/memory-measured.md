@@ -2,7 +2,8 @@
 
 <a id="memory-planned-and-measured"></a>
 **frugl trains GPT-2 124M in 3.13 GiB, where PyTorch tuned by hand takes 3.82 GiB.** Each frugl run peaked at most 0.07 GiB above
-the plan that you see before it starts. Print a plan yourself:
+the plan that you see before it starts. Print a plan yourself in the folder that
+[holds `examples`](install.md#get-the-examples):
 
 ```
 frugl plan examples/gpt2-124m/gpt2.frugl --budget 1.75GiB
@@ -86,9 +87,11 @@ The PyTorch row reads the same `init.bin`:
 python bench/torch_budget.py --data TOKENS.bin --init init.bin --region parts --budget 0 --per-layer --opt-in-backward
 ```
 
-## What each step down costs
+<a id="what-each-step-down-costs"></a>
+## How little memory can GPT-2 124M train in?
 
-`examples/gpt2-124m/gpt2_16x256.frugl` is `gpt2.frugl` with `const B = 16;` and `const T = 256;`. There activations dominate and
+frugl plans GPT-2 124M at batch 16x256 in 1.99 GiB, or in 1.21 GiB with bf16 activations and int8 optimizer state.
+At batch 4x64 the smallest plan without an `allow` line is 1.57 GiB. `examples/gpt2-124m/gpt2_16x256.frugl` is `gpt2.frugl` with `const B = 16;` and `const T = 256;`. There activations dominate and
 recomputation matters more:
 
 | GPT-2 124M, batch 16x256 | planned | extra FLOPs | `--budget` |

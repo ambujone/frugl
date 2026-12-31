@@ -1,23 +1,34 @@
 # How much memory does it take to fine-tune an LLM?
 
 <a id="check-the-memory-before-you-train"></a>
-You know if a training fits before you download or start anything.
-
-## Will training fit?
-
-Training repeats one step many times: read some text and update the weights.
-Before it runs frugl estimates the memory a step takes. That is its plan. To
-save memory it can drop some values and compute them again when they are
-needed. That takes more computing but gives the same results.
-
-### `frugl fit`
-
-**See the biggest AI that your computer can teach.** `frugl fit` reads the free memory, the NVIDIA card
-and the free disk, plans a LoRA job for each model of a short list and downloads nothing:
+**frugl plans a LoRA fine-tune of Qwen3-14B with weights in 4 bits in 14.19 GiB of memory.** That is one text of 1,024
+tokens a step on a computer with 16 GiB and no NVIDIA card. See the numbers for yours before you download or start anything:
 
 ```
 frugl fit
 ```
+
+On that computer one of the lines says:
+
+```
+The biggest AI that it can teach is Qwen/Qwen3-14B with 14.8 billion parameters.
+```
+
+With an NVIDIA card it also says how much memory of the card (VRAM) the job needs.
+
+<a id="will-training-fit"></a>
+## How much memory does a training step take?
+
+frugl estimates the memory that a training step takes before it runs. That is its
+plan. Training repeats this step many times: read some text and update the weights. To
+save memory frugl can drop some values and compute them again when they are
+needed. That takes more computing but gives the same results.
+
+<a id="frugl-fit"></a>
+### What is the biggest LLM that your computer can fine-tune?
+
+`frugl fit` names the biggest AI that your computer can teach. It reads the free memory, the NVIDIA card
+and the free disk, plans a LoRA job for each model of a short list and downloads nothing. On a computer with 16.00 GiB of memory it prints this:
 
 ```
 This computer has 4 processor cores, 16.00 GiB of memory with 15.81 GiB free, no NVIDIA card that frugl can use and 429.50 GB of free disk.

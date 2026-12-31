@@ -18,13 +18,15 @@ pages](more-than-your-card-holds.md#texts-of-80-pages) says how it works.
 
 | You want to | Go to |
 |---|---|
-| know if a model fits, from its `config.json` with `frugl fit` | [Will training fit?](check-the-memory.md#will-training-fit) |
+| know if a model fits your card | [Will it fit?](will-it-fit.md) |
+| see how much memory a fine-tune takes, from the `config.json` of the model with `frugl fit` | [How much memory does it take?](check-the-memory.md#will-training-fit) |
 | train or run a model that is larger than your card | [More than your card holds](more-than-your-card-holds.md) |
 | see plans next to measured runs and PyTorch | [Memory, planned and measured](memory-measured.md) |
 | know how the planner works | [How the planner works](how-the-planner-works.md) |
 
 <a id="budgets"></a>
-## Give the step a budget
+<a id="give-the-step-a-budget"></a>
+## Set a memory budget for training
 
 frugl refuses a training step that needs too much memory and names the line that makes it fit:
 
@@ -41,9 +43,10 @@ Write the budget in the train block, as in `budget 64 MiB;`. Or give `--budget S
 Sizes here are planned memory: the params, the optimizer state and the temporary buffers of one training step. They do not
 count the rest of the process, such as the training data or the program itself.
 
-## Make it smaller
+<a id="make-it-smaller"></a>
+## Make a training step take less memory
 
-If the step does not fit, the compiler has four ways to make it smaller. It does the first two by itself:
+If a training step does not fit, frugl has four ways to make it smaller. It does the first two by itself:
 
 | What it does | Changes the result | GPT-2 124M at batch 4x64 | at batch 16x256 |
 |---|---|---|---|
@@ -57,7 +60,7 @@ slightly.
 
 You allow the last two with a line in the train block:
 
-```
+```frugl
 allow store bf16 for activations;
 allow store int8 for optimizer;
 ```
@@ -78,7 +81,8 @@ A smaller budget takes more computing:
 *GPT-2 124M at batch 16x256. The plans are from `frugl plan` at each budget. The measured peak is for the whole process on an Apple M4 CPU. In four runs with and without a budget frugl peaked at most 0.07 GiB above its plan. The chart is from before three changes: the gradient of the loss is now written over the logits, the steps of a gelu are no longer kept and a budget can cut the logits into pieces. The plan without a budget is now 6.28 GiB and the smallest one 1.99 GiB.*
 
 <a id="examples-with-frugl-plan"></a>
-## Read the report
+<a id="read-the-report"></a>
+## Read the memory report of frugl plan
 
 `frugl plan` builds the training step of a program with its optimizer and prints what it takes. If the step needs
 recomputation to fit, it says what it recomputes and what that costs:
@@ -109,9 +113,10 @@ Last come the first and the last kernel that use it.
 The first line of a plan that fits counts the updates of params and optimizer state. An update written in place goes straight
 into its persistent buffer. The others go through a temporary buffer, which the plan counts.
 
-## When it does not fit
+<a id="when-it-does-not-fit"></a>
+## When training does not fit in memory
 
-`plan` then fails with the smallest plan it found, what that plan recomputes and what is live at its peak:
+If a training step does not fit, `frugl plan` fails with the smallest plan it found, what that plan recomputes and what is live at its peak:
 
 ```
 frugl plan examples/gpt2-124m/gpt2.frugl --budget 1.5GiB
@@ -144,7 +149,8 @@ recomputation down to 1.11 GiB. [What each step down costs](memory-measured.md#w
 GPT-2.
 
 <a id="frozen-weights-in-host-memory"></a><a id="experts-in-host-memory"></a><a id="optimizer-states-in-host-memory"></a>
-## Train or run more than your card holds
+<a id="train-or-run-more-than-your-card-holds"></a>
+## Train or run a model larger than your GPU memory
 
 Weights, experts and optimizer states can wait in the computer's memory. frugl does it by itself when no other plan fits:
 
