@@ -55,7 +55,7 @@ def with_objects(messages):
     for call in (c for m in messages for c in m.get("tool_calls", [])):
         f = call.get("function", call)
         if isinstance(f["arguments"], str):
-            f["arguments"] = json.loads(f["arguments"])
+            f["arguments"] = json.loads(f["arguments"] or "{}")
 
 
 def main():
@@ -75,7 +75,7 @@ def main():
         for i, case in enumerate(cases[name]):
             messages, reply = case["messages"], case["reply"]
             # As in chat_reference.py.
-            if "<function=" in source and "BOSS" not in source:
+            if "<function=" in source and "BOSS" not in source or name == "tekken":
                 with_objects(messages)
             try:
                 text = template.render(

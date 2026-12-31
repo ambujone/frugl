@@ -1,0 +1,65 @@
+{#- How NemoChonk Nano writes a chat, whose tekken.json of version v15 comes without a
+    template. The thoughts of a reply are in its content, between [THINK] and
+    [/THINK]. Messages of one user or of the model in a row are one. -#}
+{%- set effort = reasoning_effort | default('high') %}
+{%- set ns = namespace(started=false, text='', calls=[], results=[], specs=[]) %}
+{%- for tool in tools or [] %}
+    {%- set f = tool.function if tool.function is defined else tool %}
+    {%- set spec = {'name': f.name, 'description': f.description or '', 'parameters': f.parameters or {}} %}
+    {%- set ns.specs = ns.specs + [{'type': 'function', 'function': spec}] %}
+{%- endfor %}
+{{- '<s>' }}
+{%- for m in messages %}
+    {%- set content = m.content or '' %}
+    {%- if loop.first or loop.previtem.role != m.role %}
+        {%- set ns.text = '' %}
+        {%- set ns.results = [] %}
+        {%- if m.role == 'assistant' %}
+            {%- set ns.calls = [] %}
+        {%- endif %}
+    {%- endif %}
+    {%- set ends = loop.last or loop.nextitem.role != m.role %}
+    {%- if m.role == 'system' %}
+        {{- '[SYSTEM_PROMPT]' + content + '[/SYSTEM_PROMPT]' }}
+    {%- elif m.role == 'tool' %}
+        {%- set ns.results = ns.results + [m] %}
+        {%- if ends %}
+            {#- In the order of the calls. #}
+            {%- for call in ns.calls %}
+                {%- for r in ns.results if call.id and r.tool_call_id == call.id %}
+                    {{- '[TOOL_RESULTS]' + r.content + '[/TOOL_RESULTS]' }}
+                {%- endfor %}
+            {%- endfor %}
+            {%- set ids = ns.calls | map(attribute='id') | list %}
+            {%- for r in ns.results if not r.tool_call_id or r.tool_call_id not in ids %}
+                {{- '[TOOL_RESULTS]' + r.content + '[/TOOL_RESULTS]' }}
+            {%- endfor %}
+        {%- endif %}
+    {%- else %}
+        {%- if ns.text and content and not ns.text.endswith('[/THINK]') and not content.startswith('[THINK]') %}
+            {%- set ns.text = ns.text + '\n\n' %}
+        {%- endif %}
+        {%- set ns.text = ns.text + content %}
+        {%- if m.role == 'assistant' %}
+            {%- set ns.calls = ns.calls + (m.tool_calls or []) %}
+        {%- endif %}
+        {%- if ends and m.role == 'user' %}
+            {%- if not ns.started %}
+                {%- set ns.started = true %}
+                {%- if ns.specs %}
+                    {{- '[AVAILABLE_TOOLS]' + ns.specs | tojson + '[/AVAILABLE_TOOLS]' }}
+                {%- endif %}
+                {{- '[MODEL_SETTINGS]' + {'reasoning_effort': effort} | tojson + '[/MODEL_SETTINGS]' }}
+            {%- endif %}
+            {{- '[INST]' + ns.text + '[/INST]' }}
+        {%- elif ends %}
+            {{- ns.text if '[THINK]' in ns.text else ns.text.rstrip(' ') }}
+            {%- for call in ns.calls %}
+                {%- set f = call.function if call.function is defined else call %}
+                {%- set arguments = f.arguments if f.arguments is string else f.arguments | tojson %}
+                {{- '[TOOL_CALLS]' + f.name + '[ARGS]' + arguments }}
+            {%- endfor %}
+            {{- '</s>' }}
+        {%- endif %}
+    {%- endif %}
+{%- endfor %}
