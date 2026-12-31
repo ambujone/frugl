@@ -8,11 +8,17 @@
 //! script and this test share. The test writes them under Mistral's own names.
 
 use crate::common::{numbers, tensors, value};
-use crate::small::{dir, logits_match, step_matches};
+use crate::small::{by_token, dir, logits_match, portable, step_matches, with_lora};
 use crate::table;
 use crate::table::{Raw, f32s};
+use crate::tools::have_cc;
+use frugl_ir::DType;
+use frugl_sched::Target;
 use frugl_train::json::Json;
-use frugl_train::{Batch, Lora, NewOptions, Saved, Trainer, Tune, hf_program};
+use frugl_train::{
+    Batch, Device, Lora, NewOptions, RunOptions, Saved, Trainer, Tune, Weights, hf_program,
+    plan_sampling,
+};
 use std::path::Path;
 
 const CONFIG: &str = include_str!("mistral5_params.json");
@@ -74,6 +80,10 @@ fn model(dir: &Path) -> (Trainer, Vec<Saved>) {
     }
     let path = dir.join("consolidated.safetensors");
     table::write(&path, &file);
+    let of = |t: &Raw| format!(r#""{}": "consolidated.safetensors""#, t.0);
+    let map: Vec<String> = file.iter().map(of).collect();
+    let index = format!(r#"{{"weight_map": {{{}}}}}"#, map.join(", "));
+    std::fs::write(dir.join("consolidated.safetensors.index.json"), index).unwrap();
     let t = Trainer::for_model(&m, dir, None).unwrap();
     let params = t.load_from(&path).unwrap();
     (t, params)
@@ -106,5 +116,87 @@ fn a_lora_step_matches_transformers() {
     let lora = Lora::new(2, Lora::targets("q,k,v,o").unwrap());
     let m = program(Some(lora));
     step_matches(&m, true, &dir, &params, &batch(&golden), &golden, None);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A run that opens one file of the model at a time learns the same. Each matrix of the
+/// experts comes with its powers of two.
+#[test]
+#[cfg(target_os = "linux")]
+fn files_that_come_one_at_a_time_give_the_same() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let golden = Json::parse(GOLDEN.as_bytes()).unwrap();
+    let dir = dir("mistral5-later");
+    model(&dir);
+    let tokens: Vec<u32> = batch(&golden).idx.iter().map(|&k| k as u32).collect();
+    for name in ["train.bin", "val.bin"] {
+        frugl_train::write_tokens(&dir.join(name), &tokens, 64).unwrap();
+    }
+    let m = program(Some(Lora::new(2, Lora::targets("q,k,v,o").unwrap())));
+    let mut t = Trainer::for_model(&m, &dir, None).unwrap();
+    t.fit(None).unwrap();
+    let c = t.build_native(&portable(), Device::Cpu, || {}).unwrap();
+    let index = dir.join("consolidated.safetensors.index.json");
+    let run = |t: &Trainer| {
+        let from = t.open_from(&index).unwrap();
+        let run = t.train_from(&c, from, RunOptions::new(2, 0), |_| {});
+        run.unwrap().into_run()
+    };
+    let want = run(&t);
+    let parts = dir.join("parts");
+    std::fs::create_dir(&parts).unwrap();
+    let file = "consolidated.safetensors";
+    std::fs::rename(dir.join(file), parts.join(file)).unwrap();
+    t.files = Some(std::sync::Arc::new(crate::cuda::Elsewhere(parts)));
+    let got = run(&t);
+    assert_eq!(got.losses, want.losses);
+    assert_eq!(got.env.params, want.env.params);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The experts are in fp4 next to other weights in q8, as `frugl new` writes it. With
+/// room for a few on the GPU and the others in the computer's memory every logit has the
+/// bits that it has with all of them there. On the CPU they do not wait on the disk.
+#[test]
+fn experts_in_fp4_come_to_the_gpu_and_change_no_logit() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let golden = Json::parse(GOLDEN.as_bytes()).unwrap();
+    let dir = dir("mistral5-experts");
+    let (_, params) = model(&dir);
+    let m = program(Some(Lora::new(2, Lora::targets("q,k,v,o").unwrap())));
+    let params = with_lora(&m, params);
+    let weights = Weights::of(&m);
+    let rows: Vec<Vec<u32>> = (batch(&golden).idx.chunks(11))
+        .map(|row| row.iter().map(|&k| k as u32).collect())
+        .collect();
+    let mut t = Trainer::for_model(&m, &dir, None).unwrap();
+    t.set_kv(&m, 11, DType::F32).unwrap();
+    let plan = t.sampling_plan(weights).unwrap();
+    // What a chat takes is what `frugl plan --sample` says.
+    let said = plan_sampling(&m, Target::Cpu, weights).unwrap();
+    assert_eq!(plan.total_bytes(), said.total_bytes());
+    let plan = plan.with_experts(0).unwrap().expect("experts can wait");
+    let mut logits = Vec::new();
+    for slots in [0, plan.slots(), plan.slots() + 1] {
+        t.experts = slots;
+        let s = t.build_sampler(&portable(), Device::CudaEmulated, weights, || {});
+        let got = t.with_sampler(&s.unwrap(), params.clone(), 0, |m, _| {
+            Ok([by_token(m, &rows)?, by_token(m, &rows)?])
+        });
+        logits.push(got.unwrap());
+    }
+    assert!(logits[0] == logits[1] && logits[0] == logits[2]);
+    t.experts = 0;
+    t.sampling_memory = Some(plan.chat_bytes());
+    let s = (t.build_sampler(&portable(), Device::Cpu, weights, || {})).unwrap();
+    let from = t.open_from(&dir.join("consolidated.safetensors")).unwrap();
+    let e = t.with_sampler(&s, from, 0, |_, _| Ok(())).unwrap_err();
+    assert!(e.contains("in fp4 from the disk only in training"), "{e}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
