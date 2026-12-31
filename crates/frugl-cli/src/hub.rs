@@ -641,14 +641,11 @@ impl frugl_train::Files for OneAtATime {
             }
         }
         // Nobody may be there to start a run of hours again.
-        let mut tries = 0;
+        let (mut tries, mut damaged) = (0, 0);
         while let Err(e) = (self.hub).download(&self.id, &self.repo, name, &own, held) {
-            let seconds = match e {
-                Miss::Damaged(_) if tries == 0 => 0,
-                Miss::Other(_) if tries < RETRIES => WAITS[tries as usize],
-                e => return Err(e.into()),
+            let Some(seconds) = again(&e, &mut tries, &mut damaged) else {
+                return Err(e.into());
             };
-            tries += 1;
             eprintln!("  {}", String::from(e));
             eprintln!("  frugl does so in {seconds} seconds");
             std::thread::sleep(Duration::from_secs(seconds));
@@ -1480,6 +1477,20 @@ fn waits(http: &str, tries: &mut u32) -> bool {
     true
 }
 
+/// The seconds after which a run downloads a file again that failed with `e`,
+/// or `None` if it gives up. A file that came damaged comes once more, however
+/// many `tries` failed in another way.
+fn again(e: &Miss, tries: &mut u32, damaged: &mut u32) -> Option<u64> {
+    let (count, seconds) = match e {
+        Miss::Damaged(_) => (damaged, &[0][..]),
+        Miss::Other(_) => (tries, &WAITS[..]),
+        _ => return None,
+    };
+    let seconds = seconds.get(*count as usize)?;
+    *count += 1;
+    Some(*seconds)
+}
+
 /// The HTTP status that curl writes to `stdout` after the body.
 fn http_status(stdout: &[u8]) -> String {
     String::from_utf8_lossy(stdout).trim().to_string()
@@ -1572,6 +1583,18 @@ mod tests {
         let r = parse_repo(br#"{"sha": "../x", "siblings": []}"#).unwrap();
         assert_eq!(r.sha, "main");
         assert!(parse_repo(br#"{"error": "x"}"#).is_err());
+    }
+
+    /// A damaged file comes once more also after other tries that failed.
+    #[test]
+    fn a_damaged_file_has_a_try_of_its_own() {
+        let (mut tries, mut damaged) = (0, 0);
+        let mut next = |e: &Miss| again(e, &mut tries, &mut damaged);
+        let (other, bad) = (Miss::Other(String::new()), Miss::Damaged(String::new()));
+        let all = [&other, &bad, &other, &bad, &other, &other];
+        let want = [Some(5), Some(0), Some(60), None, Some(300), None];
+        assert_eq!(all.map(&mut next), want);
+        assert_eq!(next(&Miss::Full(String::new())), None);
     }
 
     /// What a run left of a file counts, whole or not, and the headers of the
