@@ -138,15 +138,18 @@ pub unsafe fn lay_on_disk(ptr: *mut u8, bytes: usize, file: &File) -> std::io::R
         unsafe extern "C" {
             fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
         }
-        let mut all = Store {
+        // The call adds to what the file has, also if that is all of it.
+        let has = std::os::unix::fs::MetadataExt::blocks(&file.metadata()?) * 512;
+        let mut more = Store {
             flags: F_ALLOCATEALL,
             from: F_PEOFPOSMODE,
             offset: 0,
-            length: bytes as i64,
+            length: (bytes as u64).saturating_sub(has) as i64,
             allocated: 0,
         };
-        // SAFETY: the file is open and `all` lives through the call.
-        if unsafe { fcntl(file.as_raw_fd(), F_PREALLOCATE, &raw mut all) } == -1 {
+        // SAFETY: the file is open and `more` lives through the call.
+        if more.length > 0 && unsafe { fcntl(file.as_raw_fd(), F_PREALLOCATE, &raw mut more) } == -1
+        {
             return Err(Error::last_os_error());
         }
     }
@@ -455,4 +458,33 @@ pub fn write_all_at(file: &std::fs::File, buf: &[u8], offset: u64) -> std::io::R
 #[cfg(not(unix))]
 pub fn write_all_at(_: &std::fs::File, _: &[u8], _: u64) -> std::io::Result<()> {
     Err(std::io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod tests {
+    use super::*;
+
+    /// A file that has its room gets no more of it from the next run.
+    #[test]
+    fn a_file_takes_its_room_once() {
+        use std::os::unix::fs::MetadataExt;
+        let path = std::env::temp_dir().join(format!("frugl-room-{}", std::process::id()));
+        let bytes = 4 << 20;
+        let took = [(); 2].map(|()| {
+            let mut to = std::fs::OpenOptions::new();
+            let to = to.read(true).write(true).create(true).truncate(false);
+            let file = to.open(&path).unwrap();
+            let ptr = map(bytes, true);
+            // SAFETY: these are all pages of a new mapping, which nothing uses.
+            unsafe {
+                lay_on_disk(ptr, bytes, &file).unwrap();
+                unmap(ptr, bytes);
+            }
+            let about = file.metadata().unwrap();
+            assert_eq!(about.len(), bytes as u64);
+            about.blocks() * 512
+        });
+        assert!(took[0] >= bytes as u64 && took[0] == took[1], "{took:?}");
+        std::fs::remove_file(&path).unwrap();
+    }
 }
