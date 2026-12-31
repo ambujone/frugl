@@ -2,7 +2,7 @@
 
 use frugl_front::edit_distance;
 
-/// What `frugl help` and `frugl --help` print.
+/// What `frugl help` prints.
 ///
 /// The commands to try start with `$`, so that [`usage_lines`] does not
 /// take them for the lines about a command.
@@ -19,7 +19,8 @@ Try one of these:
       see the biggest AI that this computer can teach and how to start it
 
 usage:
-  frugl help, frugl --help     print this help
+  frugl help                   print this help
+  frugl --help                 print a list of the commands
   frugl version, frugl --version
                                print the version
   frugl skill                  print the page for coding agents: from a
@@ -968,7 +969,8 @@ options for export:
   --data FILE                  as for train
 ";
 
-/// What plain `frugl` prints.
+/// What plain `frugl` and `frugl --help` print. All the options are 64 KB, which
+/// a coding agent would read whole.
 pub const SHORT_USAGE: &str = "\
 Train your own AI model on your computer. Your data stays here.
 Run `frugl app` to teach a small model from your spreadsheet.
@@ -984,10 +986,10 @@ commands:
   chat     talk to an instruct model or a fine-tuned checkpoint
   serve    answer OpenAI's and Anthropic's clients with a model
   plan     plan the memory of a training step or of sampling
-  new      write a program for a Hugging Face model from its config.json
-  fit      say whether a Hugging Face model fits in memory
+  new      write a program and its data from your file, or for a model
+  fit      say which models this computer can teach, or whether one fits
   build, lower, print, grad, run, export, encode, download
-Run `frugl help` for all options, or `frugl help COMMAND` for one command
+Run `frugl help COMMAND` for the options of one command
 ";
 
 /// The commands, for the hint after an unknown one.
@@ -1049,7 +1051,11 @@ pub fn unknown_option(cmd: &str, a: &str) -> String {
         return format!("train takes no `{a}`. The program sets {line}");
     }
     let name = |o: &str| o.trim_start_matches('-').to_string();
-    let a_name = name(a);
+    // `frugl train --sample 300` and other tools name the length of a text so.
+    let a_name = match name(a).as_str() {
+        "sample" | "max-tokens" | "max-new-tokens" | "length" if cmd != "train" => "tokens".into(),
+        n => n.to_string(),
+    };
     let near = usage_lines(cmd)
         .into_iter()
         .flat_map(str::split_whitespace)

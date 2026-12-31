@@ -537,6 +537,11 @@ fn help_prints_usage_and_succeeds() {
             // What the reader gets and a command to try come first.
             let top: Vec<&str> = stdout.lines().take(5).collect();
             assert!(top[0].starts_with("Train your own AI model"), "{stdout}");
+            if args[0] != "help" {
+                assert!(stdout.contains("\n  train    "), "{stdout}");
+                assert!(stdout.len() < 2000, "a coding agent reads all of it");
+                continue;
+            }
             assert_eq!(top[4], "  $ frugl app", "{stdout}");
             assert!(stdout.contains("\nusage:\n  frugl help"), "{stdout}");
         }
@@ -673,9 +678,7 @@ fn no_command_lists_the_commands() {
     );
     assert!(stderr.contains("\n  train    "), "{stderr}");
     assert!(
-        stderr.ends_with(
-            "\nRun `frugl help` for all options, or `frugl help COMMAND` for one command\n"
-        ),
+        stderr.ends_with("\nRun `frugl help COMMAND` for the options of one command\n"),
         "{stderr}"
     );
     assert!(stderr.lines().count() < 20, "{stderr}");

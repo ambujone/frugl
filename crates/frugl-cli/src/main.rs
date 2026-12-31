@@ -154,8 +154,12 @@ fn run(args: &[String]) -> Result<(), String> {
             print!("{}", command_usage(c));
             return Ok(());
         }
-        ["help" | "--help" | "-h", ..] => {
+        ["help", ..] => {
             print!("{USAGE}");
+            return Ok(());
+        }
+        ["--help" | "-h", ..] => {
+            print!("{SHORT_USAGE}");
             return Ok(());
         }
         [c, ..] if COMMANDS.contains(&c) && args[1..].iter().any(help) => {
