@@ -1,7 +1,16 @@
 # Use any model from Hugging Face or PyTorch
 
-You turn a model into a program that you can read, run and change.
-Run the commands in the folder that [holds `examples`](install.md#get-the-examples).
+**You turn a model from Hugging Face into a program that you can read, run and change.** See what a LoRA step of
+SmolLM2-1.7B takes:
+
+```
+frugl new HuggingFaceTB/SmolLM2-1.7B --lora 16 -o smollm2-1.7b.frugl
+frugl plan smollm2-1.7b.frugl --budget 12GiB
+```
+
+This step of 4 rows of 128 tokens plans 5.93 GiB. The two lines need no weights, just the `config.json` of the model.
+
+Run the commands below that name `examples/` in the folder that [holds it](install.md#get-the-examples).
 
 ## SmolLM2-135M from Hugging Face
 
@@ -56,9 +65,10 @@ cannot follow a part of the file, the error names it. A prompt starts with the t
 such as `<|begin_of_text|>` for Llama 3. If frugl does not know that part of the file it says so. The text of a special token in a prompt, such as
 `<|endoftext|>`, becomes that token.
 
-### Fine-tuning
+<a id="fine-tuning"></a>
+### Fine-tune SmolLM2-135M on your own text
 
-Train every weight on your own text, here on tiny Shakespeare in the folder that [holds
+You train every weight of SmolLM2-135M with a budget of 2.25 GiB, here on tiny Shakespeare in the folder that [holds
 `examples`](install.md#get-the-examples):
 
 ```
@@ -238,7 +248,7 @@ writes the params back under the names that they have in PyTorch, after `model.`
 
 ### A model of your own from PyTorch
 
-Export it with a batch and a context that are no size of the model, such as 97 and
+`frugl new model.pt2` writes a frugl program for your own PyTorch model. Export the model with a batch and a context that are no size of the model, such as 97 and
 127. This needs PyTorch 2.9 or newer:
 
 ```python

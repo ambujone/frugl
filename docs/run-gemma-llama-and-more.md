@@ -1,11 +1,18 @@
 # Run and fine-tune Gemma, Llama, Nemotron and more
 
-You get the command and the memory for each model.
+**You fine-tune Gemma 3 4B with 4-bit weights and rows of 256 tokens in 5.15 GiB of memory, by the plan, and Nemotron Cascade 3 with 31.6 billion params on one
+16 GB GPU.** Start with a chat with Gemma 3 270M, a download of 536 MB. The Gemma Terms of Use apply to it:
+
+```
+frugl chat unsloth/gemma-3-270m-it
+```
+
+You type a question and the reply comes in your terminal. Below you get the command and the memory for each model.
 
 ## Llama 3.2 1B from Hugging Face
 
-**You train all 1.2 billion weights in 8.25 GiB on a laptop.** Meta's repository asks you to accept its
-license first. The copy at `unsloth/Llama-3.2-1B` needs no sign-in. The weights are 2.47 GB:
+**You train all 1.2 billion weights of Llama 3.2 1B in 8.25 GiB on a laptop.** Meta's repository asks you to accept its
+license before the download. The copy at `unsloth/Llama-3.2-1B` needs no sign-in. The weights are 2.47 GB:
 
 ```
 cp -RL "$(frugl download unsloth/Llama-3.2-1B)" llama
@@ -28,7 +35,7 @@ frugl train llama/write.frugl --budget 8.25GiB --tokenizer llama/tokenizer.json 
 ```
 
 The step of 1 x 128 tokens plans 15.24 GiB in 32 bits. With bf16 activations and int8 optimizer state it
-fits in 8.25 GiB. The run in the README is from before frugl 0.5.10, when the step planned 15.40 GiB in
+fits in 8.25 GiB. The measured run is from before frugl 0.5.10, when the step planned 15.40 GiB in
 float32. Its 50 steps on tiny Shakespeare took the loss on held-out text from 3.777 to 3.678. They took
 2.9 seconds each on an M4 with 2 threads and the process peaked at 9.0 GB. A longer run and a context
 longer than 128 tokens were not tried.
@@ -43,7 +50,8 @@ The same way plans larger models. These are plans for 1 x 256 tokens and not run
 
 ## TinyLlama 1.1B from Hugging Face
 
-[TinyLlama-1.1B-Chat-v1.0](https://huggingface.co/TinyLlama/TinyLlama-1.1B-Chat-v1.0) is a Llama 2 model
+You fine-tune all weights of [TinyLlama 1.1B](https://huggingface.co/TinyLlama/TinyLlama-1.1B-Chat-v1.0) with frugl in a plan of 7 GiB.
+It is a Llama 2 model
 with 1,100,048,384 params. [Write with it or teach it
 your text](use-a-model-from-hugging-face.md#write-with-a-base-model-and-teach-it-your-text) with its id. The weights are 2.2 GB. See what a full
 fine-tune takes:
@@ -62,7 +70,8 @@ that starts with a space or comes after `</s>`.
 
 ## Gemma 3 270M from Hugging Face
 
-[Gemma 3 270M](https://huggingface.co/google/gemma-3-270m) has 268,098,176 params. Google's repository asks you
+You chat with [Gemma 3 270M](https://huggingface.co/google/gemma-3-270m) or fine-tune all its weights in a plan of 4.5 GiB.
+It has 268,098,176 params. Google's repository asks you
 to accept the Gemma Terms of Use first. The copies at `unsloth/gemma-3-270m` and `unsloth/gemma-3-270m-it`, the
 one that chats, need no sign-in. The same terms apply to them. Talk to it, a download of 536 MB:
 
@@ -87,7 +96,7 @@ not trained.
 
 ## Gemma 3 4B from Hugging Face
 
-**You fine-tune the 4B in 5.15 GiB** with 4-bit weights and rows of 256 tokens, by the plan. The copy at
+**You fine-tune Gemma 3 4B in 5.15 GiB** with 4-bit weights and rows of 256 tokens, by the plan. The copy at
 `unsloth/gemma-3-4b-it` needs no sign-in and the Gemma Terms of Use apply to it too. The download is 8.6 GB:
 
 ```
@@ -111,7 +120,8 @@ get programs too. Their weights were not run. The longest context tried is 2048 
 
 ## Gemma 4 E2B from Hugging Face
 
-[Gemma 4 E2B](https://huggingface.co/google/gemma-4-E2B-it) reads text, images and sound. frugl runs its text
+You chat with [Gemma 4 E2B](https://huggingface.co/google/gemma-4-E2B-it) in a plan of 2.49 GiB for a context of 2048 tokens and fine-tune it on a Tesla T4 in 11,856 MiB with 4 rows of 128 tokens, both with q4 weights.
+It reads text, images and sound. frugl runs its text
 model. The download is 10.2 GB and needs no sign-in:
 
 ```
@@ -141,7 +151,8 @@ LoRA](lora.md#save-only-what-trained) has 97 MB and PEFT loads it. `frugl export
 
 ### Gemma 4 E4B
 
-The [E4B](https://huggingface.co/google/gemma-4-E4B-it) is a download of 16.0 GB with no sign-in:
+You chat with [Gemma 4 E4B](https://huggingface.co/google/gemma-4-E4B-it) in a plan of 4.06 GiB with q4 weights and a context of 2048 tokens.
+It is a download of 16.0 GB with no sign-in:
 
 ```
 frugl chat google/gemma-4-E4B-it --weights q4
@@ -153,7 +164,7 @@ That step and `frugl export` of E4B were not run.
 
 ### Gemma 4 12B
 
-The [12B](https://huggingface.co/google/gemma-4-12B-it) writes text with q4 weights in 6.78 GiB, by the plan for 512
+[Gemma 4 12B](https://huggingface.co/google/gemma-4-12B-it) writes text with q4 weights in 6.78 GiB, by the plan for 512
 tokens, and learns in 10.89 GiB:
 
 ```
@@ -168,7 +179,8 @@ from 7.345 to 0.026 at 1e-4 and to 3.081 at 1e-3, where the model wrote nonsense
 
 ### Gemma 4 26B-A4B
 
-[Gemma 4 26B-A4B](https://huggingface.co/google/gemma-4-26B-A4B-it) has a mixture of 128 experts in each layer
+[Gemma 4 26B-A4B](https://huggingface.co/google/gemma-4-26B-A4B-it) writes text in 13.55 GiB and learns in a budget of 16 GiB, by the plans for 512 tokens.
+It has a mixture of 128 experts in each layer
 and a token goes through 8 of them:
 
 ```
@@ -177,7 +189,7 @@ frugl new google/gemma-4-26B-A4B-it --chat --lora 16 --weights q4 --batch 1 --co
 frugl plan g26.frugl --budget 16GiB
 ```
 
-The LoRA step fits that budget. Writing text at a context of 512 tokens plans 13.55 GiB. LoRA adapts the
+LoRA adapts the
 attention and the MLP. The experts stay frozen. The design was checked on a small random model.
 
 ## GPT-2 from Hugging Face
@@ -203,7 +215,8 @@ GPT-2 continues a text and does not chat. `--weights f32` keeps the values of th
 
 ## Nanbeige 4.3
 
-[Nanbeige4.3-3B](https://huggingface.co/Nanbeige/Nanbeige4.3-3B) is a Llama whose tokens go through its 22
+You chat with [Nanbeige4.3-3B](https://huggingface.co/Nanbeige/Nanbeige4.3-3B) or teach it your work in a budget of 11 GiB.
+It is a Llama whose tokens go through its 22
 layers twice with the same weights:
 
 ```
@@ -217,7 +230,8 @@ model.
 
 ## LFM3
 
-[LFM3-1.7B](https://huggingface.co/LiquidAI/LFM3-1.7B) has 24 layers. A convolution over 7 tokens takes the
+You chat with [LFM3-1.7B](https://huggingface.co/LiquidAI/LFM3-1.7B) or teach it your work in a budget of 8 GiB.
+It has 24 layers. A convolution over 7 tokens takes the
 place of attention in 13 of them:
 
 ```
@@ -284,7 +298,7 @@ that it stays text.
 
 ## OLMo 3, Aion and MiniCPM5-MoE
 
-**A LoRA step of a model with 15,002,556,640 params takes 6.97 GiB of GPU memory**, by its plan for 1,024
+**A LoRA step of MiniCPM5-15B-A2.5B-Midtrain with its 15,002,556,640 params takes 6.97 GiB of GPU memory**, by its plan for 1,024
 tokens. That fits a card with 8 GB. Each token goes through 16 of the 160 experts of
 [MiniCPM5-15B-A2.5B-Midtrain](https://huggingface.co/ml-resources/MiniCPM5-15B-A2.5B-Midtrain)
 (2026-12-01):
@@ -308,7 +322,8 @@ frugl plan olmo3.frugl --sample --weights q4
 
 ## Muse Glimmer 1.5
 
-[Muse Glimmer 1.5 30B](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B) reads text, images and video.
+frugl plans a LoRA step of [Muse Glimmer 1.5 30B](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B) on 1,024 tokens in 6.90 GiB of a GPU with `--budget 6.5GiB`. 11.57 GiB of the weights then wait in the memory of the computer. A larger budget keeps more of them on the GPU.
+The model reads text, images and video.
 frugl writes a program for its text model with 27,854,780,928 params:
 
 ```
@@ -330,8 +345,8 @@ and the one of the attention, as the model's files call both `gate_proj`.
 
 ## Dory 2.0
 
-[Dory 2.0-4B](https://huggingface.co/nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16)
-is a looped model: of its 52 layers the middle 24 run several times for each
+You chat with [Dory 2.0-4B](https://huggingface.co/nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16) in 2.61 GiB of memory, by the plan for 1,024 tokens with q4 weights and 4 loops.
+It is a looped model: of its 52 layers the middle 24 run several times for each
 token, with the same weights. More loops compute more for a token and take no
 more weights. Talk to it by its id, or serve it to your agents, with tools:
 
@@ -395,9 +410,10 @@ frugl new dory/config.json --lora 16 --chat --weights q4 --batch 1 --context 819
 frugl train dory/long.frugl --backend cuda --budget 14GiB --tokenizer dory/tokenizer.json --save dory/long.ck
 ```
 
-### Train every weight of it
+<a id="train-every-weight-of-it"></a>
+### Train every weight of Dory 2.0
 
-Train all 4.1 billion weights of Dory 2.0-4B with AdamW, not only a small
+Train all 4.1 billion weights of Dory 2.0-4B with AdamW, and not just a small
 add-on, in a step that frugl plans in 14.49 GiB. AdamW keeps its sums in 8 bits
 for that. Leave out `--lora` and write
 `--weights bf16`:
@@ -413,6 +429,7 @@ the computer's memory, where the sums of AdamW wait. frugl says before the first
 
 ## Nemotron 3 and Cascade 3
 
+You fine-tune Nemotron Cascade 3 with its 31.6 billion params on one 16 GB GPU.
 [Teach Cascade 3 on one free GPU](more-than-your-card-holds.md#teach-a-30b-model-on-one-free-gpu) with two lines to copy.
 That run took 300 steps with `lr = 2e-4` and the files of `frugl download --weights q4`, which need 18 GB of disk.
 

@@ -68,7 +68,7 @@ module. A program has four parts:
 2. **Weights.** The arrow next to a safetensors file on the model's page shows all names and shapes. So does
    `small/model.safetensors` at the small sizes. Each gets a `param` with its name in the file:
 
-   ```
+   ```frugl
    param up_w: f32[L, H, C] = normal(0.02) from "model.layers.{}.mlp.up_proj.weight";
    ```
 

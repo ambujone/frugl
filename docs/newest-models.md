@@ -10,7 +10,11 @@ frugl chat Nanbeige/Nanbeige4.3-3B --weights q4
 The copy is yours, it runs on your computer and no bill comes for a call. frugl is free and open source. You
 need [frugl](install.md#install) and nothing else.
 
-## Pick one
+<a id="pick-one"></a>
+## Which new LLM fits your GPU?
+
+By the plan of frugl a LoRA step on one conversation of 1,024 tokens fits a GPU with 16 GB or less for each model in this
+table. For Qwen4, Muse Glimmer and Cascade 3 a part of the weights waits in the memory of the computer:
 
 | Model | Released | Download | Memory to chat | GPU memory for LoRA | Your GPU | `--budget` |
 |---|---|---|---|---|---|---|
@@ -24,7 +28,10 @@ need [frugl](install.md#install) and nothing else.
 
 LoRA teaches a model your work with a small add-on and leaves the model as it is.
 
-## Talk to it
+<a id="talk-to-it"></a>
+## Chat with a new LLM
+
+`frugl chat` with the id of a model starts a chat:
 
 | Model | Command |
 |---|---|
@@ -37,7 +44,8 @@ LoRA teaches a model your work with a small add-on and leaves the model as it is
 
 Put `serve` in place of `chat` and [your app can call it](use-your-llm-in-your-app.md). Nemotron
 Cascade 3 comes as [a program of 133 lines](../examples/nemotron/cascade-3.frugl) that you can read and
-change. The first line plans a chat of 32,768 tokens in 18.49 GiB and the others a LoRA step for a card with 16 GB:
+change. The first line plans a chat of 32,768 tokens in 18.49 GiB and the others a LoRA step for a card with 16 GB.
+Run them in the folder that [holds `examples`](install.md#get-the-examples):
 
 ```
 frugl plan examples/nemotron/cascade-3.frugl --sample --weights q4
@@ -45,7 +53,8 @@ sed "s/T = 32768/T = 1024/" examples/nemotron/cascade-3.frugl > cascade-lora.fru
 frugl plan cascade-lora.frugl --weights q4 --backend cuda --budget 14GiB
 ```
 
-## Talk to 35 billion parameters on one 16 GB GPU
+<a id="talk-to-35-billion-parameters-on-one-16-gb-gpu"></a>
+## Run Qwen4 35B on one 16 GB GPU
 
 **Qwen4-35B-A3B writes 36 tokens a second on a Tesla T4 and 3.2 on the processor next to it.** Start it and
 [call it from your app](use-your-llm-in-your-app.md):
@@ -59,8 +68,10 @@ needs about 20 GB free.
 Your NVIDIA GPU needs [three lines once](use-your-graphics-card.md#cuda).
 ([The test](https://github.com/ambujone/frugl/blob/main/bench/expert-cache/MARKS.md#result-of-part-3-pass))
 
-## Teach it your work
+<a id="teach-it-your-work"></a>
+## Fine-tune a new LLM on your chats
 
+You fine-tune Nanbeige 4.3 3B on your chats with two commands and a GPU with 12 GB, by the plan.
 Put your chats in `chats.jsonl` as in [Fine-tune an LLM on your chats](fine-tune-on-your-chats.md).
 Take the id of your model from its `frugl chat` line and the budget from the table:
 
@@ -72,7 +83,7 @@ frugl chat my-new-ai --weights q4
 
 ## See the memory before the download
 
-This reads the config of the model, a few kB, and plans the step for your graphics card:
+`frugl plan` shows the memory of a step before you download the model. It needs the config, a few kB:
 
 ```
 frugl new Qwen/Qwen4-35B-A3B --lora 16 --chat --weights q4 --batch 1 --context 1024 -o qwen4.frugl
@@ -86,7 +97,7 @@ prints with the weights in 4 bits: for a chat of 2,048 tokens and for a rank-16 
 conversation of 1,024 tokens, with what CUDA takes. Weights that the budget has no room for wait in
 the memory of the computer: 16.88 GiB for Qwen4, 11.57 GiB for Muse Glimmer and 7.69 GiB for
 Cascade 3. frugl 0.5.14 plans the LoRA step of Cascade 3 in 10.70 GiB. Dory 2.0, Nanbeige 4.3, Sico-GUI and ZAYA1.5 answered a question in this way on a Linux computer with
-4 processor cores. Qwen4 and ZAYA1.5 answered and trained on a Tesla T4. The two 30B models have not run whole in frugl. The programs of all three were
+4 processor cores. Qwen4, ZAYA1.5 and Cascade 3 answered and trained on a Tesla T4. Muse Glimmer has not run whole in frugl. The programs of Qwen4, Muse Glimmer and Cascade 3 were
 compared with transformers:
 [Qwen4](run-qwen.md#qwen4-35b-a3b) and [Muse Glimmer](run-gemma-llama-and-more.md#muse-glimmer-15) on small copies with
 random weights and [Cascade 3](three-ways.md#nemotron-a-state-in-place-of-keys-and-values) on its
