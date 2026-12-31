@@ -92,7 +92,7 @@ use crate::safetensors::{
     self, Out, SafeTensors, TensorInfo, Values, bf16_to_f32, is_index, is_safetensors,
 };
 use crate::sample::stored_dtypes;
-use crate::weights::{OnDisk, Seen};
+use crate::weights::{OnDisk, Seen, Written};
 use crate::{FIRST_SCALE, Files, Trainer, Vocab, Weights, io_message, tell, write_file};
 use frugl_autodiff::is_sum;
 use frugl_front::LOW;
@@ -584,12 +584,12 @@ impl Params {
     /// tensor at a time in the order of the files, so that one download at a
     /// time is on the disk. `store` gets the name, the values that the tensor
     /// holds of the param, whether they are the last of it and what reads
-    /// them. The params go from `self`. Gives their names. A file that `stored`
-    /// has is not needed again.
+    /// them, and gives what it wrote to the disk. The params go from `self`. Gives
+    /// their names. A file that `stored` has is not needed again.
     pub(crate) fn bring(
         &mut self,
         mut stored: Option<&mut OnDisk>,
-        mut store: impl FnMut(&str, Range<usize>, bool, &ReadRange) -> Result<(), String>,
+        mut store: impl FnMut(&str, Range<usize>, bool, &ReadRange) -> Result<Vec<Written>, String>,
     ) -> Result<HashSet<String>, String> {
         let mut done = HashSet::new();
         let Some(files) = self.files.take() else {
@@ -644,7 +644,7 @@ impl Params {
                     }
                     continue;
                 }
-                let mut gave = Seen::new();
+                let (mut gave, mut wrote) = (Seen::new(), Vec::new());
                 let head = match bytes {
                     0 => None,
                     _ => Some(files.bring(file)?).map(|f| st.replace(k, f)),
@@ -654,12 +654,12 @@ impl Params {
                     let rounded = rounded(name);
                     let to_go = left.get_mut(name).expect("it has this tensor");
                     *to_go -= 1;
-                    store(name, range.clone(), *to_go == 0, &|r| {
+                    wrote.extend(store(name, range.clone(), *to_go == 0, &|r| {
                         let r = r.start - range.start..r.end - range.start;
                         let mut x = st.read_across(std::slice::from_ref(t), r)?;
                         rounded.iter().for_each(|&d| round_parts(d, &mut x));
                         Ok(x)
-                    })?;
+                    })?);
                     let mut some = Vec::new();
                     for r in places(range.len()) {
                         some.extend(st.read_range(t, r)?);
@@ -670,7 +670,7 @@ impl Params {
                     seen.entry(name).or_default().insert(range.start, some);
                 }
                 if let Some(s) = stored.as_mut().filter(|_| lies && bytes > 0) {
-                    s.add(file, gave);
+                    s.add(file, &wrote, gave);
                 }
                 if bytes > 0 {
                     let minutes = began.elapsed().as_secs_f64() / 60.0;

@@ -15,6 +15,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::{Error, ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The least bytes of weights that are kept. A smaller model starts in a few
 /// seconds without.
@@ -79,10 +80,10 @@ impl Kept {
             at += out.len() as u64;
             (at - out.len() as u64, out)
         });
-        let failed = std::sync::atomic::AtomicBool::new(false);
+        let failed = AtomicBool::new(false);
         in_parallel(tasks, |(at, out)| {
             if sys::read_exact_at(&file, out, at).is_err() {
-                failed.store(true, std::sync::atomic::Ordering::Relaxed);
+                failed.store(true, Ordering::Relaxed);
             }
         });
         !failed.into_inner()
@@ -143,11 +144,48 @@ impl Kept {
 /// where it starts there.
 pub(crate) type Seen = HashMap<(String, usize), Vec<f32>>;
 
+/// Bytes that a run wrote to the file of [`OnDisk`]: where they start, how many
+/// they are and their hash.
+pub(crate) struct Written {
+    at: u64,
+    bytes: usize,
+    hash: u64,
+}
+
+impl Written {
+    pub(crate) fn new(at: u64, bytes: &[u8]) -> Written {
+        let (at, hash) = (at, hash(bytes));
+        Written {
+            at,
+            bytes: bytes.len(),
+            hash,
+        }
+    }
+
+    /// Whether `file` still has them.
+    fn is_in(&self, file: &File) -> bool {
+        let mut bytes = vec![0; self.bytes];
+        sys::read_exact_at(file, &mut bytes, self.at).is_ok() && hash(&bytes) == self.hash
+    }
+}
+
+/// A hash of `bytes`, eight at a time. A change of one word always changes it.
+fn hash(bytes: &[u8]) -> u64 {
+    let (words, rest) = bytes.as_chunks();
+    let mut last = [0; 8];
+    last[..rest.len()].copy_from_slice(rest);
+    (words.iter().chain([&last])).fold(bytes.len() as u64, |h, w| {
+        let h = (h ^ u64::from_le_bytes(*w)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        h ^ h >> 32
+    })
+}
+
 /// The weights on the disk of a run whose model downloads one file at a time.
 /// They stay until a run has done all its steps, so that one that stopped does
 /// not download them again. A list next to them has a line for each file of the
-/// model that is stored: its name and, for each of its tensors, the param,
-/// where it starts there and its [`Seen`] values.
+/// model that is stored: a hash of the rest of the line, the name of the file,
+/// the [`Written`]s that it filled and, for each of its tensors, the param, where
+/// it starts there and its [`Seen`] values.
 pub(crate) struct OnDisk {
     weights: PathBuf,
     list: PathBuf,
@@ -158,14 +196,13 @@ pub(crate) struct OnDisk {
 
 impl OnDisk {
     /// Those of the step `p`, which has weights of the files of `from` on the disk,
-    /// `bytes` bytes in the places that `layout` is a hash of. Another budget or
+    /// in the places that `layout` is a hash of. Another budget or
     /// `--matmul` often gives the same. `None` if the files are all here, if some
     /// of these weights come from elsewhere, such as an adapter, or if [`key`]
     /// gives none.
     pub(crate) fn of(
         from: &Params,
         layout: u64,
-        bytes: u64,
         p: &KernelProgram,
     ) -> Result<Option<OnDisk>, String> {
         let (Some(model), Some(mut key)) = (from.model(), key()) else {
@@ -181,7 +218,7 @@ impl OnDisk {
         }
         let path = |ext| dir.join(format!("{STORED}{:016x}.{ext}", key.0));
         let (weights, list) = (path("weights"), path("list"));
-        let files = stored(&weights, &list, bytes)
+        let files = stored(&weights, &list)
             .map_err(|e| format!("{}: {}", list.display(), io_message(&e)))?;
         Ok(Some(OnDisk {
             weights,
@@ -243,14 +280,17 @@ impl OnDisk {
         &self.weights
     }
 
-    /// Adds `file`, whose tensors all lie there now, with what it gave.
-    pub(crate) fn add(&mut self, file: &str, seen: Seen) {
-        let mut line = file.to_string();
+    /// Adds `file`, whose tensors all lie there now in `parts`, with what it gave.
+    pub(crate) fn add(&mut self, file: &str, parts: &[Written], seen: Seen) {
+        let parts: Vec<_> = (parts.iter())
+            .map(|p| format!("{} {} {:x}", p.at, p.bytes, p.hash))
+            .collect();
+        let mut line = format!("{file}\t{}", parts.join(","));
         for ((name, start), values) in &seen {
             let values: String = (values.iter().map(|v| format!("{:08x}", v.to_bits()))).collect();
             line += &format!("\t{name}\t{start}\t{values}");
         }
-        line.push('\n');
+        line = format!("{:x}\t{line}\n", hash(line.as_bytes()));
         let write = || {
             let mut list = OpenOptions::new();
             // The first line of a new list replaces an old one.
@@ -302,16 +342,17 @@ pub fn kept_bytes(dir: &Path) -> u64 {
     sizes.sum()
 }
 
-/// The files that `list` names, whose weights lie in the file `weights` of `bytes`
-/// bytes. What it says without a whole last line or without all of the weights is
-/// not true and goes.
-fn stored(weights: &Path, list: &Path, bytes: u64) -> std::io::Result<HashMap<String, Seen>> {
-    if !(weights.metadata()).is_ok_and(|about| about.is_file() && about.len() == bytes) {
+/// The files that `list` names, whose weights lie in the file `weights`. What it
+/// says without a whole last line or without the weights is not true and goes.
+/// A file whose weights are not those that the run wrote is not named: something
+/// changed them, cut them short or ended the computer before the disk had them.
+fn stored(weights: &Path, list: &Path) -> std::io::Result<HashMap<String, Seen>> {
+    let Ok(file) = File::open(weights) else {
         if list.is_file() {
             std::fs::remove_file(list)?;
         }
         return Ok(HashMap::new());
-    }
+    };
     let text = std::fs::read_to_string(list).unwrap_or_default();
     // Something may have ended a run while it wrote the last line.
     let whole = text.rfind('\n').map_or(0, |end| end + 1);
@@ -319,13 +360,47 @@ fn stored(weights: &Path, list: &Path, bytes: u64) -> std::io::Result<HashMap<St
         let list = OpenOptions::new().write(true).open(list)?;
         list.set_len(whole as u64)?;
     }
-    Ok(text[..whole].lines().filter_map(parse).collect())
+    let mut files = HashMap::new();
+    for line in text[..whole].lines() {
+        let found = parse(line).filter(|(_, parts, _)| {
+            let same = AtomicBool::new(true);
+            in_parallel(parts.iter(), |p| {
+                if !p.is_in(&file) {
+                    same.store(false, Ordering::Relaxed);
+                }
+            });
+            same.into_inner()
+        });
+        match found {
+            Some((name, _, seen)) => _ = files.insert(name, seen),
+            None => {
+                let _ = crate::tell(&format!(
+                    "note: a part of {} is not what frugl wrote. Its file downloads again",
+                    weights.display()
+                ));
+            }
+        }
+    }
+    Ok(files)
 }
 
 /// A line of the list of [`OnDisk`].
-fn parse(line: &str) -> Option<(String, Seen)> {
+fn parse(line: &str) -> Option<(String, Vec<Written>, Seen)> {
+    let (sum, line) = line.split_once('\t')?;
+    if u64::from_str_radix(sum, 16) != Ok(hash(line.as_bytes())) {
+        return None;
+    }
     let mut words = line.split('\t');
     let file = words.next()?.to_string();
+    let part = |p: &str| {
+        let mut p = p.split(' ');
+        Some(Written {
+            at: p.next()?.parse().ok()?,
+            bytes: p.next()?.parse().ok()?,
+            hash: u64::from_str_radix(p.next()?, 16).ok()?,
+        })
+    };
+    let parts = words.next()?.split(',').map(part).collect::<Option<_>>()?;
     let mut seen = Seen::new();
     while let Some(name) = words.next() {
         let start = words.next()?.parse().ok()?;
@@ -334,7 +409,7 @@ fn parse(line: &str) -> Option<(String, Seen)> {
         let values = bits.map(|b| b.map(f32::from_bits)).collect::<Option<_>>()?;
         seen.insert((name.to_string(), start), values);
     }
-    Some((file, seen))
+    Some((file, parts, seen))
 }
 
 #[cfg(test)]
@@ -417,28 +492,53 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// A list whose last line is cut goes on after the line before, and one
-    /// without its weights goes.
+    /// A file counts as stored only while its weights and its line of the list are
+    /// those that the run wrote. The others stay.
     #[test]
     fn a_list_of_stored_files_says_only_what_is_true() {
         let dir = std::env::temp_dir().join(format!("frugl-list-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (weights, list) = (dir.join("a.weights"), dir.join("a.list"));
-        let names = || {
-            let mut files: Vec<_> = stored(&weights, &list, 1).unwrap().into_keys().collect();
-            files.sort();
-            files
+        let bytes: Vec<u8> = (0..40).collect();
+        std::fs::write(&weights, &bytes).unwrap();
+        let mut mine = OnDisk {
+            weights: weights.clone(),
+            list: list.clone(),
+            params: HashSet::new(),
+            files: HashMap::new(),
         };
-        std::fs::write(&weights, [1]).unwrap();
-        std::fs::write(&list, "one\tw\t0\t3f800000\ntwo\tw\t1\t3f8").unwrap();
+        for (file, at) in [("one", 0..17), ("two", 17..40)] {
+            let parts = [
+                Written::new(at.start as u64, &bytes[at.start..at.start + 9]),
+                Written::new(at.start as u64 + 9, &bytes[at.start + 9..at.end]),
+            ];
+            let seen = Seen::from([(("w".to_string(), at.start), vec![1.5, -0.0])]);
+            mine.add(file, &parts, seen);
+        }
+        let names = || {
+            let files = stored(&weights, &list).unwrap();
+            assert!(files.iter().all(|(k, v)| mine.files[k] == *v));
+            let mut names: Vec<_> = files.into_keys().collect();
+            names.sort();
+            names
+        };
+        assert_eq!(names(), ["one", "two"]);
+        for (at, want) in [(0, "two"), (16, "two"), (17, "one"), (39, "one")] {
+            let mut other = bytes.clone();
+            other[at] ^= 1;
+            std::fs::write(&weights, other).unwrap();
+            assert_eq!(names(), [want]);
+        }
+        std::fs::write(&weights, &bytes[..39]).unwrap();
         assert_eq!(names(), ["one"]);
-        let mut more = OpenOptions::new().append(true).open(&list).unwrap();
-        std::io::Write::write_all(&mut more, b"three\n").unwrap();
-        assert_eq!(names(), ["one", "three"]);
-        // Weights that were cut short, or are gone, end the list.
-        std::fs::write(&weights, []).unwrap();
-        assert!(names().is_empty() && !list.exists());
-        std::fs::write(&list, "one\n").unwrap();
+        std::fs::write(&weights, &bytes).unwrap();
+        // Another value of a tensor, then a last line that is cut.
+        let text = std::fs::read_to_string(&list).unwrap();
+        std::fs::write(&list, text.replacen("3fc00000", "3fc00001", 1)).unwrap();
+        assert_eq!(names(), ["two"]);
+        std::fs::write(&list, &text[..text.len() - 3]).unwrap();
+        assert_eq!(names(), ["one"]);
+        assert!(std::fs::read_to_string(&list).unwrap().ends_with('\n'));
         std::fs::remove_file(&weights).unwrap();
         assert!(names().is_empty() && !list.exists());
         std::fs::remove_dir_all(&dir).unwrap();
