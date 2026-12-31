@@ -6,9 +6,10 @@ use crate::datafile::{
 };
 use crate::decided::{self, Decided, decisions};
 use crate::folder::Columns;
-use crate::job::{lines, rows_on};
-use crate::right::are_labels;
+use crate::job::{lines, of_fields, rows_on};
+use crate::right::{are_labels, fields};
 use crate::table::{self, Stop, Table};
+use frugl_train::json::Json;
 use frugl_train::{Conversation, Message, Role, last_learned};
 use std::collections::HashSet;
 
@@ -396,20 +397,31 @@ fn decided_by(table: &Table, question: &[usize], answer: usize) -> Decided {
 /// system message `system`, and whether the first line names the columns.
 /// Otherwise it is a row as well. With `accepted` it leaves out the answers that a
 /// column of the file refuses, and the last text says which. The columns are those
-/// that the model `learned` of another table or the ones whose names say it.
+/// that the model `learned` of another table or the ones whose names say it. A model
+/// that gives the fields `known` has a column for each, or their JSON in one.
 pub fn asked(
     text: &str,
     system: Option<&str>,
     accepted: bool,
     learned: Option<&Columns>,
+    known: &[(String, Json)],
 ) -> Result<(Vec<Conversation>, bool, Option<String>), Vec<String>> {
     let same = |t: &Table, name: Option<&String>| table::called(&t.names, name?);
     let same_text = |t: &Table| same(t, learned.map(|l| &l.text));
     let same_label = |t: &Table| same(t, learned.and_then(|l| l.labels.first()));
     // `frugl new` and `frugl predict` choose the same columns. In a table of two
     // one name says enough.
+    let objects = |t: &Table| -> Option<Vec<usize>> {
+        let all = known.iter().map(|f| table::called(&t.names, &f.0));
+        all.collect::<Option<Vec<_>>>()
+            .filter(|all| !all.is_empty())
+    };
     let pick = |t: &Table| {
         let text = same_text(t);
+        if let Some(all) = objects(t) {
+            let text = text.or_else(|| table::known(&t.names, &TEXTS, &all));
+            return text.map(|text| (text, all[0]));
+        }
         let answer = same_label(t).or_else(|| table::known(&t.names, &LABELS, text.as_slice()));
         let question = text.or_else(|| table::known(&t.names, &TEXTS, answer.as_slice()));
         match (question, answer) {
@@ -425,7 +437,7 @@ pub fn asked(
             (t.names.iter()).any(|n| list.iter().any(|k| n.eq_ignore_ascii_case(k)))
         };
         let text = has(&TEXTS) || same_text(t).is_some();
-        let label = has(&LABELS) || same_label(t).is_some();
+        let label = has(&LABELS) || same_label(t).is_some() || objects(t).is_some();
         let two = t.names.len() == 2 && table::like_names(&t.names);
         text && label || two && (text || label)
     };
@@ -444,6 +456,23 @@ pub fn asked(
             )]);
         }
     };
+    let objects = objects(&table);
+    let object = |r: &(usize, Vec<String>)| fields(&r.1[answer]).is_some();
+    if objects.is_none() && !known.is_empty() && !table.rows.iter().any(object) {
+        let gone = known
+            .iter()
+            .find(|f| table::called(&table.names, &f.0).is_none());
+        return Err(vec![format!(
+            "the model gives fields and there is no column {:?}. Give the file a column for each \
+             field with the right values: {}",
+            gone.map_or("", |f| &f.0),
+            known
+                .iter()
+                .map(|f| &f.0[..])
+                .collect::<Vec<_>>()
+                .join(", ")
+        )]);
+    }
     let system = system.map(|s| Message::new(Role::System, s));
     let mut bad = problems(&table);
     if !named {
@@ -451,7 +480,11 @@ pub fn asked(
         bad.extend(table.above.iter().map(half));
     }
     let found = match accepted {
-        true => decided_by(&table, &[question], answer),
+        true => {
+            let others = objects.iter().flat_map(|all| &all[1..]);
+            let read: Vec<usize> = others.copied().chain([question]).collect();
+            decided_by(&table, &read, answer)
+        }
         false => Decided::No,
     };
     let (mut rows, mut refused) = (Vec::new(), Vec::new());
@@ -460,7 +493,18 @@ pub fn asked(
             refused.push(*line);
             continue;
         }
-        match (&cells[question][..], &cells[answer][..]) {
+        let object = objects.as_ref().map(|all| {
+            let names: Vec<&str> = known.iter().map(|f| &f.0[..]).collect();
+            let value = |(f, &c): (&(String, Json), &usize)| match f.1 {
+                Json::Str(_) => Json::Str(cells[c].clone()),
+                // A number of a JSONL file.
+                _ => Json::parse(cells[c].as_bytes()).unwrap_or(Json::Str(cells[c].clone())),
+            };
+            let values: Vec<Json> = known.iter().zip(all).map(value).collect();
+            of_fields(&names, values.iter())
+        });
+        let right = object.as_ref().unwrap_or(&cells[answer]);
+        match (&cells[question][..], &right[..]) {
             ("", _) => bad.push(format!("Line {line}: the question is empty.")),
             (_, "") => bad.push(format!("Line {line}: the answer is empty.")),
             (q, a) => rows.push(Conversation {
@@ -1101,7 +1145,7 @@ mod tests {
                 text: text.into(),
                 labels: vec![label.into()],
             });
-            let (rows, named, _) = asked(text, None, true, learned.as_ref())?;
+            let (rows, named, _) = asked(text, None, true, learned.as_ref(), &[])?;
             assert!(named && rows.len() == 1, "{text}");
             let [q, a] = [0, 1].map(|i| rows[0].messages[i].content.clone());
             Ok::<_, Vec<String>>((q, a))
@@ -1138,17 +1182,40 @@ mod tests {
         }
     }
 
+    /// A model that gives fields is asked for all of them and never compared with one.
+    #[test]
+    fn a_score_of_fields_reads_a_column_for_each() {
+        let known = fields(r#"{"item":"","n":1}"#).unwrap();
+        let first = |text: &str| {
+            let (rows, named, _) = asked(text, None, true, None, &known)?;
+            assert!(named);
+            let [q, a] = [0, 1].map(|i| rows[0].messages[i].content.clone());
+            Ok::<_, Vec<String>>((q, a))
+        };
+        let want = (String::from("q"), String::from(r#"{"item":"a, b","n":2}"#));
+        for text in [
+            "n,text,Item,category\n2,q,\"a, b\",x\n",
+            "text,label\nq,\"{\"\"item\"\":\"\"a, b\"\",\"\"n\"\":2}\"\n",
+        ] {
+            assert_eq!(first(text), Ok(want.clone()), "{text}");
+        }
+        for text in ["text,item\nq,a\n", "text,item,category\nq,a,x\n"] {
+            let e = first(text).unwrap_err().concat();
+            assert!(e.contains("there is no column \"n\""), "{e}");
+        }
+    }
+
     /// `frugl score --test` counts no answer as right that somebody refused, and
     /// takes each answer of another tool.
     #[test]
     fn a_refused_answer_is_not_the_right_one() {
         let text = "question,answer,accepted\nq1,a1,yes\nq1,b1,no\nq2,b2,no\n";
-        let (rows, _, left) = asked(text, None, true, None).unwrap();
+        let (rows, _, left) = asked(text, None, true, None, &[]).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].messages[1].content, "a1");
         let said = "2 rows (lines 3 and 4) that \"accepted\" does not accept, ";
         assert!(left.unwrap().starts_with(said));
-        let doubt = asked(&text.replace("yes", "maybe"), None, true, None).unwrap();
+        let doubt = asked(&text.replace("yes", "maybe"), None, true, None, &[]).unwrap();
         assert_eq!(doubt.0.len(), 3);
         assert!(
             doubt
@@ -1156,8 +1223,8 @@ mod tests {
                 .unwrap()
                 .starts_with("a column \"accepted\" that may say")
         );
-        assert_eq!(asked(text, None, false, None).unwrap().0.len(), 3);
-        let none = asked(&text.replace("yes", "no"), None, true, None).unwrap_err();
+        assert_eq!(asked(text, None, false, None, &[]).unwrap().0.len(), 3);
+        let none = asked(&text.replace("yes", "no"), None, true, None, &[]).unwrap_err();
         assert!(
             none[0].contains("only answers that were refused"),
             "{none:?}"

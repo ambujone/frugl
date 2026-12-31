@@ -769,7 +769,10 @@ fn pairs(o: &Options, mut table: Table, mut bad: Vec<Bad>) -> Result<Found, Stri
             None => Err(not_text(&table.names[c], &cells[c])),
         };
         let read = full(text, asked).and_then(|question| match o.job {
-            Job::Fields => Ok((question, fields(&names, labels.iter().map(|&c| &cells[c])))),
+            Job::Fields => Ok((
+                question,
+                of_fields(&names, labels.iter().map(|&c| &cells[c])),
+            )),
             _ => Ok((question, full(labels[0], given)?)),
         });
         let (question, answer) = match read {
@@ -839,7 +842,7 @@ fn has_pictures(table: &Table, c: usize) -> bool {
 }
 
 /// The JSON object of a row's fields. An empty one is "".
-fn fields<'a>(names: &[&str], values: impl Iterator<Item = &'a Json>) -> String {
+pub fn of_fields<'a>(names: &[&str], values: impl Iterator<Item = &'a Json>) -> String {
     let members: Vec<String> = (names.iter().zip(values))
         .map(|(name, value)| {
             let value = match value {

@@ -17,8 +17,8 @@ use crate::web::TempDir;
 use crate::{hub, pictures, sha256, shell_arg, tune};
 use frugl_train::json::Json;
 use frugl_train::{Conversation, Rng, Role, Weights};
-pub use rows::is_text_file;
 use rows::{Found, Row, Source};
+pub use rows::{is_text_file, of_fields};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
