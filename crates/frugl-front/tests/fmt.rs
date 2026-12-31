@@ -258,7 +258,7 @@ fn item(rng: &mut Rng) -> String {
                 rng.pick(&["budget none ;", "budget 64MiB ;", "budget 1.5 GiB ;"])
                     .into(),
                 "allow store bf16 for activations , store int8 for optimizer ;".into(),
-                "store q4 for frozen ;".into(),
+                "store q4 for frozen except a , q8 for b , fp4 for c , d ;".into(),
                 "reward \"python3 r.py\" ;".into(),
                 format!("sample group 8 , tokens ({}) ;", e(rng)),
             ];

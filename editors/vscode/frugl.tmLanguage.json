@@ -36,7 +36,7 @@
       "name": "keyword.other.frugl",
       "match": "\\b(as|with|from|step(?=\\s*[\\[(])|every(?=\\s+\\w)|on(?=\\s+\\w+\\s+batches)|batches(?=\\s+\\w)|store(?=\\s+\\w+\\s+for))\\b"
     },
-    { "name": "storage.type.frugl", "match": "\\b(f32|bf16|f16|i32|i8|int8|bool|q8|q4|int)\\b" },
+    { "name": "storage.type.frugl", "match": "\\b(f32|bf16|f16|i32|i8|int8|bool|q8|q4|fp4|int)\\b" },
     { "name": "constant.numeric.frugl", "match": "\\b\\d+(\\.\\d+)?([eE][+-]?\\d+)?\\b" },
     { "name": "entity.name.function.call.frugl", "match": "\\b[A-Za-z_]\\w*(?=\\()" },
     { "name": "keyword.operator.frugl", "match": "\\*\\*|->|\\.\\.|[=!<>]=|[-+*/%@=<>]" }

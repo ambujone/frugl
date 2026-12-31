@@ -616,10 +616,29 @@ fn store_except_marks_the_params_that_are_not_quantized() {
         exact(&format!(", f32 for {first}")),
         [format!("{first} f32")]
     );
+    // `fp4 for` goes with every dtype of the others, also after `except`.
+    for d in ["bf16", "f16", "f32", "q8", "q4", "ternary"] {
+        let clause = format!("  store {d} for frozen, fp4 for {first};\n  steps");
+        let m = compile(&TINY.replacen("  steps", &clause, 1)).unwrap();
+        assert_eq!(m.graph.params[0].stored, Some(DType::Fp4), "{d}");
+        assert_eq!(m.train.unwrap().frozen_dtype.unwrap().name(), d);
+    }
+    let second = with("").unwrap().graph.params[1].name.clone();
+    assert_eq!(
+        exact(&format!(" except {second}, fp4 for {first}")),
+        [format!("{first} fp4"), format!("{second} bf16")]
+    );
+    assert_eq!(
+        exact(&format!(", q8 for {second}, fp4 for {first}")),
+        [format!("{first} fp4"), format!("{second} q8")]
+    );
     for (names, want) in [
         (" except nothing_*", "nothing_*"),
         (", q8 for nothing_*", "nothing_*"),
-        (&format!(", {first}"), "expected `q8 for` or `f32 for`"),
+        (
+            &format!(", {first}"),
+            "expected `q8 for`, `fp4 for` or `f32 for`",
+        ),
     ] {
         let e = with(names).unwrap_err();
         assert!(e[0].message.contains(want), "{}", e[0].message);

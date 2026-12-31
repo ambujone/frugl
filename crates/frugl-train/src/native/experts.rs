@@ -57,6 +57,12 @@ impl Table {
         let (room, elems) = p.held(b);
         let blocks = start.params.blocks_of(name, dtype, elems)?;
         let (files, of) = blocks.ok_or_else(|| {
+            if dtype == DType::Fp4 {
+                return format!(
+                    "the weights do not fit in the memory, and frugl reads `{name}` in fp4 from \
+                     the disk only in training. Use a computer with more memory or --backend cuda"
+                );
+            }
             let of = if dtype.is_quantized() {
                 dtype
             } else {

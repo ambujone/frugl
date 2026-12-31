@@ -96,6 +96,8 @@ impl Weights {
     /// models that sample with these weights. q8, q4 and ternary quantize the
     /// params that every graph can read quantized (see
     /// [`frugl_plan::quantizable`]) and store the others as [`Self::others`].
+    /// The params of `fp4 for` are in fp4 with all weights, if every graph can
+    /// read them so.
     pub(crate) fn dtypes(self, graphs: &[&Graph]) -> Vec<DType> {
         let d = self.dtype();
         let n = graphs[0].params.len();
@@ -108,6 +110,7 @@ impl Weights {
         (ok.into_iter().zip(&graphs[0].params))
             .map(|(q, p)| match p.stored {
                 Some(DType::F32) => DType::F32,
+                Some(DType::Fp4) if q => DType::Fp4,
                 _ if !d.is_quantized() => d,
                 own if q => own.unwrap_or(d),
                 _ => self.others(),
@@ -847,7 +850,8 @@ impl SamplePlan {
         let plan = few.unwrap_or_else(|| self.clone());
         match plan.total_bytes() + copies {
             n if n > limit => {
-                let q4 = plan.expert_tables().1.iter().all(|t| t.0 == DType::Q4);
+                let small = |t: &(DType, _)| matches!(t.0, DType::Q4 | DType::Fp4);
+                let q4 = plan.expert_tables().1.iter().all(small);
                 Err(format!(
                     "the model needs {} of memory with its experts on the disk and has {}{}",
                     fmt_bytes(n),

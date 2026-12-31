@@ -1369,7 +1369,7 @@ impl<'a> Parser<'a> {
                 }
                 while self.eat(",") {
                     let name = self.pattern()?;
-                    if matches!(&*name.name, "q8" | "f32") && self.eat_kw("for") {
+                    if matches!(&*name.name, "q8" | "fp4" | "f32") && self.eat_kw("for") {
                         more = false;
                         own.push((name, vec![self.pattern()?]));
                     } else if more {
@@ -1379,8 +1379,8 @@ impl<'a> Parser<'a> {
                     } else {
                         return Err(Diagnostic::new(
                             name.span,
-                            "expected `q8 for` or `f32 for` and params, as in `store k4 for frozen, \
-                             q8 for wte`",
+                            "expected `q8 for`, `fp4 for` or `f32 for` and params, as in `store k4 \
+                             for frozen, q8 for wte`",
                         ));
                     }
                 }

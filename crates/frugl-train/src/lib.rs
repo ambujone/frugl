@@ -163,7 +163,7 @@ pub use parts::{Part, graph, graphs};
 use pictures::Shown;
 use std::borrow::Cow;
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -1188,7 +1188,8 @@ pub fn build_step(
 /// params, if it is not f32: that of `weights` for those that `o` freezes. q8
 /// and q4 quantize the frozen params that every graph can read quantized,
 /// forward and backward (see [`frugl_plan::quantizable`]), and store the
-/// others in bf16, and ternary does so with the others in f32.
+/// others in bf16, and ternary does so with the others in f32. Those of
+/// `fp4 for` are in fp4 with all weights.
 fn dtypes(graphs: &[&Graph], o: &StepOptions, weights: Weights) -> HashMap<String, DType> {
     let d = weights.dtype();
     let mut dtypes: HashMap<String, DType> = match o.rest {
@@ -1201,14 +1202,20 @@ fn dtypes(graphs: &[&Graph], o: &StepOptions, weights: Weights) -> HashMap<Strin
     for p in (graphs[0].params.iter()).filter(|p| p.stored == Some(DType::F32)) {
         dtypes.remove(&p.name);
     }
-    if d.is_quantized() {
-        for g in graphs {
-            for (p, q) in g.params.iter().zip(quantizable(g, d, true)) {
-                let mine = if q { p.stored } else { Some(weights.others()) };
-                if let (Some(mine), Some(d)) = (mine, dtypes.get_mut(&p.name)) {
-                    *d = mine;
-                }
-            }
+    let mut whole: HashSet<&str> = HashSet::new();
+    for g in graphs {
+        let read = g.params.iter().zip(quantizable(g, d, true));
+        whole.extend(read.filter(|(_, q)| !q).map(|(p, _)| &*p.name));
+    }
+    for p in &graphs[0].params {
+        let Some(stored) = dtypes.get_mut(&p.name) else {
+            continue;
+        };
+        match p.stored {
+            Some(DType::Fp4) if !whole.contains(&*p.name) => *stored = DType::Fp4,
+            _ if !d.is_quantized() => {}
+            _ if whole.contains(&*p.name) => *stored = weights.others(),
+            own => *stored = own.unwrap_or(*stored),
         }
     }
     dtypes
