@@ -400,21 +400,38 @@ pub fn asked(
     system: Option<&str>,
     accepted: bool,
 ) -> Result<(Vec<Conversation>, bool, Option<String>), Vec<String>> {
-    let known = |t: &Table, list: &[&str]| {
-        let is = |n: &String| list.iter().any(|k| n.eq_ignore_ascii_case(k));
-        t.names.iter().position(is)
+    // `frugl new` and `frugl predict` choose the same columns. In a table of two
+    // one name says enough.
+    let pick = |t: &Table| {
+        let answer = table::known(&t.names, &LABELS, &[]);
+        let question = table::known(&t.names, &TEXTS, answer.as_slice());
+        match (question, answer) {
+            (Some(q), Some(a)) => Some((q, a)),
+            (Some(q), None) if t.names.len() == 2 => Some((q, 1 - q)),
+            (None, Some(a)) if t.names.len() == 2 => Some((1 - a, a)),
+            _ => None,
+        }
     };
     // A question that is taken for a name would be missing in the score.
-    let names = |t: &Table| known(t, &TEXTS).is_some() && known(t, &LABELS).is_some();
+    let names = |t: &Table| {
+        let has = |list: &[&str]| {
+            (t.names.iter()).any(|n| list.iter().any(|k| n.eq_ignore_ascii_case(k)))
+        };
+        let two = t.names.len() == 2 && table::like_names(&t.names);
+        has(&TEXTS) && has(&LABELS) || two && (has(&TEXTS) || has(&LABELS))
+    };
     let (table, named) = ready(Table::of_text(text), names)?;
-    let (question, answer) = match (known(&table, &TEXTS), known(&table, &LABELS)) {
-        (Some(q), Some(a)) => (q, a),
-        _ if table.names.len() == 2 => (0, 1),
-        _ => {
-            let n = table.names.len();
+    let (question, answer) = match pick(&table) {
+        Some(columns) => columns,
+        None if table.names.len() == 2 => (0, 1),
+        None => {
+            let them = match named {
+                true => format!("it has the columns {}", table.names.join(", ")),
+                false => format!("there are {} columns", table.names.len()),
+            };
             return Err(vec![format!(
-                "there are {n} columns. Name the one with the questions \"question\" and the one \
-                 with the right answers \"answer\""
+                "{them}. Name the one with the questions \"question\" and the one with the right \
+                 answers \"answer\", and give no other column these names"
             )]);
         }
     };
@@ -1064,6 +1081,37 @@ mod tests {
             p[0].starts_with("\"accepted\" accepts no row of f.csv"),
             "{p:?}"
         );
+    }
+
+    /// `frugl score --test` asks the column that `frugl new` learned and never one
+    /// of two that could be it.
+    #[test]
+    fn a_score_reads_the_columns_that_were_learned() {
+        let first = |text: &str| {
+            let (rows, named, _) = asked(text, None, true)?;
+            assert!(named && rows.len() == 1, "{text}");
+            let [q, a] = [0, 1].map(|i| rows[0].messages[i].content.clone());
+            Ok::<_, Vec<String>>((q, a))
+        };
+        for text in [
+            "comment,text,label\nc,q,a\n",
+            "comment,text,category,label\nc,q,x,a\n",
+            "category,comment,Text,Label\nx,c,q,a\n",
+            "id,review,sentiment\n1,q,a\n",
+            "said,label\nq,a\n",
+            "sentiment,said\na,q\n",
+        ] {
+            assert_eq!(first(text), Ok(("q".into(), "a".into())), "{text}");
+        }
+        for text in [
+            "text,label,label\nq,x,a\n",
+            "Text,text,label\nx,q,a\n",
+            "comment,review,label\nx,q,a\n",
+            "text,topic,category\nq,x,a\n",
+        ] {
+            let e = first(text).unwrap_err().concat();
+            assert!(e.contains("Name the one with the questions"), "{text} {e}");
+        }
     }
 
     /// `frugl score --test` counts no answer as right that somebody refused, and
