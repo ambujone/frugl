@@ -30,11 +30,13 @@ pub fn step_time(fit: &Fit, dir: &Path) -> Option<Duration> {
 /// little less, as other processors have narrower vectors.
 const OF_LOOP: f64 = 1.5;
 
-/// Fails if `dir` has no room for `needs` bytes.
+/// Fails if `dir` has no room for `needs` bytes. The weights that a stopped run
+/// left there are no second time on the disk.
 pub fn check_room(dir: &Path, needs: u64) -> Result<(), String> {
     // The folder may not be there yet.
     let there = dir.ancestors().find(|d| d.is_dir());
-    match there.and_then(frugl_train::free_bytes) {
+    let free = there.and_then(frugl_train::free_bytes);
+    match free.map(|free| free + frugl_train::kept_bytes(dir)) {
         Some(free) if free < needs => Err(format!(
             "the run needs {} of the disk and {} has {} free. Make room or set XDG_CACHE_HOME to a \
              folder on another disk",
@@ -126,6 +128,22 @@ mod tests {
         let e = check_room(&dir, u64::MAX).unwrap_err();
         assert!(e.contains(&format!("and {} has ", dir.display())), "{e}");
         assert!(e.contains("set XDG_CACHE_HOME to a folder"), "{e}");
+    }
+
+    /// A run that stopped has its weights on the disk already.
+    #[cfg(unix)]
+    #[test]
+    fn weights_that_a_run_left_there_have_their_room() {
+        let dir = std::env::temp_dir().join(format!("frugl-room-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let more = 1 << 40;
+        let needs = frugl_train::free_bytes(&dir).unwrap() + more / 2;
+        assert!(check_room(&dir, needs).is_err());
+        // It has no blocks on the disk, so the free room stays the same.
+        let left = std::fs::File::create(dir.join("disk-0.weights")).unwrap();
+        left.set_len(more).unwrap();
+        assert_eq!(check_room(&dir, needs), Ok(()));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// 8 GB, of which the firmware keeps some.

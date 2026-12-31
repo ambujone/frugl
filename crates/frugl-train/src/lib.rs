@@ -140,6 +140,7 @@ pub use shelf::{Held, Shelf};
 pub use tokenizer::{Encoder, Tokenizer};
 
 pub use sys::{free_bytes, steady_heap, trim_heap};
+pub use weights::kept_bytes;
 
 use frugl_autodiff::{
     AdError, LOSS_SUM, MICRO, StepOptions, Template as StepTemplate, build_template_step_with,
