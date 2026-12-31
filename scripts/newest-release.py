@@ -11,7 +11,7 @@ a LINE above the first command that needs it. A page that uses files of the repo
 
 After a release the script names each LINE that can go. Delete those notes and what NEWER has for them.
 """
-import pathlib, platform, re, subprocess, sys, tarfile, tempfile, urllib.request
+import pathlib, platform, re, subprocess, sys, tarfile, tempfile, time, urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ARCHIVE = "https://github.com/ambujone/frugl/releases/latest/download/frugl-linux-{}.tar.gz"
@@ -66,8 +66,15 @@ def main():
     folder = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp())
     if len(sys.argv) < 2:
         kind = {"aarch64": "arm64"}.get(platform.machine(), platform.machine())
-        with urllib.request.urlopen(ARCHIVE.format(kind), timeout=60) as file, tarfile.open(fileobj=file, mode="r|gz") as all:
-            all.extractall(folder, filter="data")
+        for left in (2, 1, 0):  # GitHub can fail for a moment.
+            try:
+                with urllib.request.urlopen(ARCHIVE.format(kind), timeout=60) as file, tarfile.open(fileobj=file, mode="r|gz") as all:
+                    all.extractall(folder, filter="data")
+                break
+            except OSError:
+                if not left:
+                    raise
+                time.sleep(10)
         folder /= f"frugl-linux-{kind}"
     frugl, seen, bad, done = folder / "frugl", {}, [], []
     version = subprocess.run([frugl, "--version"], capture_output=True, text=True, check=True).stdout.strip()
