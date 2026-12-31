@@ -2,7 +2,7 @@
 
 use crate::bound::Bound;
 use crate::cut::{Cuts, Tier, stops, tiers};
-use crate::host::{self, Hosted, Waiting};
+use crate::host::{self, Hosted, PAGE_STAGES, Waiting};
 use crate::inline::inline;
 use crate::live::aligned;
 use crate::lower::lower;
@@ -335,6 +335,29 @@ impl Fit {
         }
         self.hosted = Some(Hosted::of(&self.program));
         self
+    }
+
+    /// This plan with every frozen weight that may lie on the disk there. The
+    /// kernels of a CPU read them where the file is mapped, with at most `most`
+    /// bytes there. Those of a page get copies of the parts that they read.
+    fn read_from_disk(self, most: Option<u64>) -> Result<Fit, FitError> {
+        if self.target == Target::Cpu {
+            return self.read_in_place(most);
+        }
+        let names: Vec<String> = (host::may_wait(&self.program).iter())
+            .map(|&b| self.program.buffer(b).name.clone())
+            .collect();
+        let others = self.others;
+        let mut fit = self.waiting(&names, others)?;
+        fit.plan = after(&mut fit.program, fit.target, |p| {
+            host::put_on_disk(p, &names)
+        })?;
+        fit.hosted = Some(Hosted {
+            copied: 0,
+            staged: PAGE_STAGES,
+            ..Hosted::of(&fit.program)
+        });
+        Ok(fit)
     }
 
     /// This plan for the CPU with every frozen weight that may lie on the disk
@@ -1112,8 +1135,8 @@ impl<'a> Planner<'a> {
     }
 
     /// Keeps at most `most` bytes of host memory in use. The frozen weights
-    /// that it has no room for lie on the disk. For the CPU the budget says how
-    /// much memory there is, so there this only allows that.
+    /// that it has no room for lie on the disk. For the CPU and for a page the
+    /// budget says how much memory there is, so there this only allows that.
     pub fn host_memory(&mut self, most: Option<u64>) {
         self.host_memory = most;
     }
@@ -1390,7 +1413,7 @@ impl<'a> Planner<'a> {
         best: Fit,
     ) -> Result<Result<Fit, Fit>, FitError> {
         let most = self.host_memory;
-        if most.is_some() && self.target == Target::Cpu {
+        if most.is_some() && !self.target.cuda() {
             return self.with_all_on_disk(budget, allow, best);
         }
         let mut few = match self.with_few_on_host(budget, allow, best.clone())? {
@@ -1436,8 +1459,8 @@ impl<'a> Planner<'a> {
         Ok(Ok(few))
     }
 
-    /// Fits the step for the CPU in `budget` bytes, which `best`, the smallest
-    /// plan, is over, with its frozen weights on the disk. Returns the smallest
+    /// Fits the step for the CPU or a page in `budget` bytes, which `best`, the
+    /// smallest plan, is over, with its frozen weights on the disk. Returns the smallest
     /// plan with them there if none fits.
     fn with_all_on_disk(
         &mut self,
@@ -1446,7 +1469,7 @@ impl<'a> Planner<'a> {
         best: Fit,
     ) -> Result<Result<Fit, Fit>, FitError> {
         let before = best.total_bytes();
-        let best = best.read_in_place(self.disk)?;
+        let best = best.read_from_disk(self.disk)?;
         if best.total_bytes() > budget {
             return Ok(Err(best));
         }
@@ -1455,7 +1478,7 @@ impl<'a> Planner<'a> {
             let Ok(fit) = self.search(Some(room), allow)? else {
                 break;
             };
-            let fit = fit.read_in_place(self.disk)?;
+            let fit = fit.read_from_disk(self.disk)?;
             let over = fit.total_bytes().saturating_sub(budget);
             if over == 0 {
                 return Ok(Ok(fit));
