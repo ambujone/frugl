@@ -2508,8 +2508,9 @@ impl<'a> RowModels<'a> {
                 let widths = self.widths();
                 let width = widths.of(most);
                 let k = if widths.short == Some(width) { 2 } else { 0 };
-                for (idx, pos) in row_chunks(width, &w) {
-                    self.models[k].0.run_tokens(&idx, &pos, 0, None, &[], &[])?;
+                for r in row_chunks(width, self.kv.recurrent, &w) {
+                    let m = &mut self.models[k].0;
+                    m.run_tokens(&r.idx, &r.pos, &r.from, None, &[], &[])?;
                 }
                 k
             }
@@ -2519,7 +2520,7 @@ impl<'a> RowModels<'a> {
                 let draws = vec![0.0; 2 * idx.len()];
                 self.models[1]
                     .0
-                    .run_tokens(&idx, &pos, 0, None, &[], &draws)?;
+                    .run_tokens(&idx, &pos, &[], None, &[], &draws)?;
                 1
             }
             Feeds::Live(_) => unreachable!("returned above"),
@@ -2580,7 +2581,7 @@ impl<'a> RowModels<'a> {
             Some(k) => (self.live[k].2, &mut self.live[k].1),
             None => (self.models[1].1, &mut self.models[1].0),
         };
-        m.run_tokens(&idx, &pos, 0, None, &[], &with)?;
+        m.run_tokens(&idx, &pos, &[], None, &[], &with)?;
         let token = m.outputs.iter().position(|o| o.0 == crate::draw::TOKEN);
         if let Some(token) = token.filter(|_| !draws.is_empty()) {
             // Only the tokens come from the GPU and not the logits.
@@ -2767,7 +2768,14 @@ impl Predict for Decoder<'_> {
                         }
                         None => &[],
                     };
-                    m.run_tokens(idx, &[pos as i32], start, self.shown.as_mut(), grams, &[])?;
+                    m.run_tokens(
+                        idx,
+                        &[pos as i32],
+                        &[start as i32],
+                        self.shown.as_mut(),
+                        grams,
+                        &[],
+                    )?;
                     last = width;
                 }
                 match &self.short {
@@ -2786,7 +2794,14 @@ impl Predict for Decoder<'_> {
                     }
                     None => &[],
                 };
-                (self.next).run_tokens(&[k as i32], &[pos as i32], pos, shown, grams, &[])?;
+                (self.next).run_tokens(
+                    &[k as i32],
+                    &[pos as i32],
+                    &[pos as i32],
+                    shown,
+                    grams,
+                    &[],
+                )?;
                 (&self.next, self.outs[1])
             }
         };
@@ -6199,22 +6214,21 @@ impl<'a> Model<'a> {
         &mut self,
         idx: &[i32],
         pos: &[i32],
-        from: usize,
+        from: &[i32],
         shown: Option<&mut Shown>,
         grams: &[f32],
         draws: &[f32],
     ) -> Result<f64, String> {
-        let first = [from as i32];
         let last = [pos.iter().copied().max().unwrap_or(0)];
         let [mut image, mut at] = [&[][..]; 2];
         if let Some(shown) = shown {
-            shown.fill(from, idx.len());
+            shown.fill(from[0] as usize, idx.len());
             (image, at) = (&shown.image, &shown.at);
         }
         self.run(&[
             Input::I32(idx),
             Input::I32(pos),
-            Input::I32(&first),
+            Input::I32(from),
             Input::F32(image),
             Input::F32(at),
             Input::F32(grams),
@@ -8106,7 +8120,10 @@ mod tests {
         };
         let (lib, models) = (&sampler.lib, &sampler.models);
         let mut d = Decoder::new(lib, sampler.device, models, &t, &arena).unwrap();
-        let e = d.next.run_tokens(&[], &[0], 0, None, &[], &[]).unwrap_err();
+        let e = d
+            .next
+            .run_tokens(&[], &[0], &[], None, &[], &[])
+            .unwrap_err();
         assert!(e.contains("reads 1 x i32 from `idx`"), "{e}");
         let e = d.next.run(&[Input::F32(&[1.0]), Input::I32(&[0])]);
         assert!(e.unwrap_err().contains("from `idx`"));
