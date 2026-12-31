@@ -229,6 +229,24 @@ the disk first and writes tokens an hour, memory and held-out loss into `result.
 python3 examples/small-computer/teach.py
 ```
 
+### Ask it on the same computer
+
+**The computer that taught the 35B model answers with it, in 6 GiB of memory and without a graphics card.** Run
+this in the folder where you taught it:
+
+```
+frugl chat my.frugl --load my.ck --tokenizer tokenizer.json
+```
+
+If the weights do not fit in the memory, they stay on the disk by themselves. frugl plans the memory before it
+starts, keeps the experts there that your texts need most and says how many tokens a second it writes.
+
+- **Many texts at once.** `frugl predict my.frugl --load my.ck --tokenizer tokenizer.json new.txt -o answers.csv`
+  answers each line of a file. 16 texts at a time share each expert that they read from the disk.
+- **An API for your apps and tools.** `frugl serve my.frugl --load my.ck --tokenizer tokenizer.json`
+- **Without teaching it first.** This downloads the model in 4 bits once, 21 GB, and starts a chat:
+  `frugl chat $(frugl download Qwen/Qwen3.5-35B-A3B --weights q4) --weights q4`
+
 ### Qwen4-35B-A3B
 
 **You chat with the 35 billion params of Qwen4-35B-A3B on one 16 GB GPU and fine-tune it there with 512
