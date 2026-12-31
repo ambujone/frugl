@@ -142,7 +142,7 @@ usage:
                                print the loss and a sample
   frugl audit FILE.frugl [options]
                                check a training that `frugl train --record`
-                               recorded, on any computer: draw some of its
+                               recorded, on your computer: draw some of its
                                parts at random, train them again and compare
                                every bit. Exits with 1 if the record, the
                                data or the model is not that of the run
