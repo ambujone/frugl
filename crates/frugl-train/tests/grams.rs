@@ -102,6 +102,24 @@ fn expected(text: &[u32]) -> Vec<f64> {
     out
 }
 
+/// A long prompt asks for its rows ahead, which changes none of them.
+#[test]
+fn a_long_prompt_reads_the_same_rows() {
+    let dir = dir("long");
+    let (t, params) = model(&SRC.replace("T = 8;", "T = 100;"), &dir, &tensors());
+    let text: Vec<u32> = (0..100).map(|i| i * i * 7 % 16).collect();
+    let env = t.start_env::<f32>(RunOptions {
+        from: Some(params),
+        ..RunOptions::new(0, 0)
+    });
+    let last = t.with_env(&env.unwrap(), |m, _| m.logits(Feed::Window(&text, 0)));
+    let want = expected(&text);
+    let pairs = last.unwrap().into_iter().zip(&want[99 * 16..]);
+    let diff = tools::largest(pairs.map(|(a, b)| (a - b).abs()));
+    assert!(diff < 1e-5, "{diff:e}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Token 0 ends a text, so the n-grams after it start anew. Each row of a
 /// batch is a text of its own.
 #[test]

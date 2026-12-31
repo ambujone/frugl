@@ -41,6 +41,8 @@ unsafe extern "C" {
     fn dlerror() -> *mut c_char;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn statvfs(path: *const c_char, out: *mut c_void) -> c_int;
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    fn posix_fadvise(fd: c_int, offset: i64, len: i64, advice: c_int) -> c_int;
     #[cfg(not(target_family = "wasm"))]
     fn localtime_r(time: *const i64, out: *mut c_void) -> *mut c_void;
 }
@@ -448,6 +450,27 @@ pub unsafe fn unmap_file(ptr: *const u8, bytes: usize) {
 #[cfg(unix)]
 pub fn read_exact_at(file: &std::fs::File, buf: &mut [u8], offset: u64) -> std::io::Result<()> {
     std::os::unix::fs::FileExt::read_exact_at(file, buf, offset)
+}
+
+/// Asks the system to bring `bytes` bytes of `file` from `offset` on into
+/// memory and does not wait for them. Only Linux has a call for this here.
+pub fn read_soon(file: &std::fs::File, offset: u64, bytes: usize) {
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    {
+        const POSIX_FADV_WILLNEED: c_int = 3;
+        // SAFETY: the file is open, and the call changes no memory of this
+        // program. If it fails, the read that needs the bytes waits for them.
+        unsafe {
+            posix_fadvise(
+                std::os::fd::AsRawFd::as_raw_fd(file),
+                offset as i64,
+                bytes as i64,
+                POSIX_FADV_WILLNEED,
+            );
+        }
+    }
+    #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
+    let _ = (file, offset, bytes);
 }
 
 /// WebAssembly has no files to read from.
