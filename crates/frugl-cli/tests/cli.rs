@@ -1246,7 +1246,7 @@ fn check_and_print_take_one_file() {
 }
 
 /// An unknown option gets the closest option of its command, if one is
-/// close.
+/// close, and else the way to a newer frugl.
 #[test]
 fn unknown_option_suggests_the_closest() {
     let tiny = TINY;
@@ -1265,7 +1265,11 @@ fn unknown_option_suggests_the_closest() {
         ),
         (
             &["plan", tiny, "--fast"],
-            "error: unknown option `--fast`\nRun `frugl help plan` for its options\n",
+            concat!(
+                "error: unknown option `--fast`\nRun `frugl help plan` for its options\nThis is frugl ",
+                env!("CARGO_PKG_VERSION"),
+                ". Does a guide show the option? Then get the newest: https://ambujone.github.io/frugl/install.html#the-newest-code\n"
+            ),
         ),
     ];
     for (args, want) in cases {

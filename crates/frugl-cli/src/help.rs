@@ -1057,9 +1057,13 @@ pub fn unknown_option(cmd: &str, a: &str) -> String {
         .filter(|w| w.len() > 1 && w.starts_with('-'))
         .min_by_key(|o| edit_distance(&a_name, &name(o)))
         .filter(|o| edit_distance(&a_name, &name(o)) <= (a_name.len() / 2).min(2));
-    let hint = match near {
-        Some(o) => format!("did you mean `{o}`? "),
-        None => String::new(),
-    };
-    format!("unknown option `{a}`\n{hint}Run `frugl help {cmd}` for its options")
+    let end = format!("Run `frugl help {cmd}` for its options");
+    match near {
+        Some(o) => format!("unknown option `{a}`\ndid you mean `{o}`? {end}"),
+        // The guides show the newest code and a reader may have an older frugl.
+        None => format!(
+            "unknown option `{a}`\n{end}\nThis is frugl {}. Does a guide show the option? Then get the newest: https://ambujone.github.io/frugl/install.html#the-newest-code",
+            env!("CARGO_PKG_VERSION")
+        ),
+    }
 }
