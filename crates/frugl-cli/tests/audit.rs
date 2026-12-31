@@ -113,7 +113,8 @@ fn the_last_state_is_the_model() {
     assert!(!said.contains("did not save"), "{said}");
     let (before, _) = said.split_once("step  loss").unwrap();
     assert!(before.contains("the record takes "), "{said}");
-    assert!(said.contains("--load tiny.record/step-40.ck"), "{said}");
+    let slashes = said.replace('\\', "/");
+    assert!(slashes.contains("--load tiny.record/step-40.ck"), "{said}");
     let last = ["--load", "tiny.record/step-40.ck", "--tokens", "5"];
     dir.run(&[&["sample", "tiny.frugl"], &last[..]].concat())
         .unwrap();
