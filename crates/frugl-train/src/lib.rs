@@ -133,7 +133,7 @@ pub use sample::{
     sampling_models,
 };
 use save::Keeper;
-pub use save::{Keep, Saves, check_save};
+pub use save::{Keep, Saves, States, check_save};
 pub use schema::{Choice, Shape};
 pub use selfcheck::{Checked, Checking, Wrong, check_program, check_step};
 pub use shelf::{Held, Shelf};
@@ -1211,6 +1211,8 @@ pub struct RunOptions<'a> {
     pub stop: Option<&'a AtomicBool>,
     /// Save the run while it goes on.
     pub keep: Option<Keep<'a>>,
+    /// Save its state every few steps too.
+    pub states: Option<States<'a>>,
     /// Runs the agent of an `agent` clause.
     pub agents: Option<Agents<'a>>,
     /// The batches of each part of a step with [`Trainer::two_parts`]. If this
@@ -2209,6 +2211,16 @@ impl Trainer {
     /// chat template makes into tokens.
     pub fn has_chats(&self) -> bool {
         (self.sources.iter()).any(|s| matches!(s.1, Source::Chats(_) | Source::Prompts(_)))
+    }
+
+    /// Whether a conversation of the data sources has a picture.
+    pub fn reads_pictures(&self) -> bool {
+        self.sources.iter().any(|(_, s)| match s {
+            Source::Chats(c) => (c.conversations.iter())
+                .flat_map(|c| &c.messages)
+                .any(|m| !m.pictures.is_empty()),
+            _ => false,
+        })
     }
 
     /// Reads each picture of the conversations of the data sources with `see`,
