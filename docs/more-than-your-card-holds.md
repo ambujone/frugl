@@ -176,7 +176,7 @@ frugl train my.frugl --backend c --host-memory 11.4GiB --disk 57.5GiB --steps 24
 - **`--host-memory`** is the memory for the whole run. Without it `frugl train` leaves the weights on the disk by itself if the
   step does not fit in the memory of the computer.
 - **`--disk`** is the most that the weights take on the disk. The rest of them stays in memory, here 6.47 of 63.97 GiB.
-- **[One script](run-qwen.md#teach-a-122b-model-in-12-gib-of-memory)** gets the requests and the model and trains it.
+- **[One script](run-qwen.md#teach-a-122b-model-in-12-gib-of-memory)** gets the requests and the model and starts the training.
 
 Tests with small models check that the step gives the bits of a step with all weights in memory, also after a stop and a
 restart.
