@@ -452,6 +452,10 @@ fn lines(rows: &[Row], fastest: f64, have: &Have, device: Device) -> String {
     }
     let notes = [
         (
+            true,
+            "  the times are estimates, next to that of the fastest plan\n",
+        ),
+        (
             rows.iter().any(|r| r.again && !r.fewer_bits),
             "  * computes some values again, so the last digits of a loss can differ\n",
         ),
@@ -461,7 +465,7 @@ fn lines(rows: &[Row], fastest: f64, have: &Have, device: Device) -> String {
         ),
         (
             rows.iter().any(|r| r.cost.disk > 0),
-            "  the time is that with a disk that reads 1 GB a second\n",
+            "  a step that reads from the disk is counted at 1 GB a second\n",
         ),
     ];
     s.extend(notes.iter().filter(|n| n.0).map(|n| n.1));

@@ -454,11 +454,12 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             && let Some(room) = room_on_gpu(*free, need)
         {
             // Never a plan that needs more of the computer's memory than there
-            // is. What has no room there stays on the disk.
+            // is, which `too_much_waits` refuses. What has no room there then
+            // stays on the disk, which is slower.
             let all = serve::memory_bytes().filter(|_| devices == 1 && memory.is_none());
             let there = |fit: &frugl_plan::Fit| {
                 let waits = fit.hosted.as_ref().map_or(0, |h| h.in_memory());
-                all.is_none_or(|all| waits <= all / 4 * 3)
+                all.is_none_or(|all| waits < all)
             };
             let most = all.map(|all| (all / 4 * 3) >> 20 << 20);
             for host in [memory].into_iter().chain(most.map(Some)) {
