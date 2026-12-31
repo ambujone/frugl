@@ -169,8 +169,8 @@ fn base_and_learned_file_give_the_logits_of_the_checkpoint() {
         let t = Trainer::for_model(&compile(&src), &dir, None).unwrap();
         let mut got = t.load_from(&learned).unwrap();
         let mut want = t.load_from(&dir.join("full.ck")).unwrap();
-        t.store_weights(&mut got, weights);
-        t.store_weights(&mut want, weights);
+        t.store_weights(&mut got, weights).unwrap();
+        t.store_weights(&mut want, weights).unwrap();
         for w in &want {
             let g = got.iter().find(|g| g.name == w.name).unwrap();
             assert!(g.data.to_f32() == w.data.to_f32(), "{} {weights:?}", w.name);

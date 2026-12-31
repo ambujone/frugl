@@ -807,6 +807,13 @@ fn ternary_matrices_in_another_basis_give_the_logits_of_the_plain_ones() {
             p.data = (0..n).map(|i| value("down_w", i)).collect();
             let t = Trainer::with_weights(m, &dir, None, Weights::of(m)).unwrap();
             let given = other.from.clone();
+            // Nor does the interpreter that writes text.
+            let text = Trainer::for_model(m, &dir, None).unwrap();
+            let e = text.store_weights(&mut given.clone().unwrap(), Weights::Ternary);
+            assert!(
+                e.unwrap_err()
+                    .contains("`down_w` has more than three values")
+            );
             let e = t.start_env::<f64>(other).err().unwrap();
             assert!(e.contains("`down_w` has more than three values"), "{e}");
             let e = t.start_env::<f64>(RunOptions::new(0, 0)).err();

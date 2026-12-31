@@ -528,7 +528,7 @@ fn quantized_weights_sample_as_f32_on_rounded_params() {
         for weights in [Weights::Q8, Weights::Q4] {
             let q = t.build_sampler(&opts, Device::Cpu, weights, || {}).unwrap();
             let mut stored = params.clone();
-            t.store_weights(&mut stored, weights);
+            t.store_weights(&mut stored, weights).unwrap();
             assert_ne!(stored, rounded(&params), "{weights:?} rounds as bf16 does");
             for s in [sampling(40, 0.0, 0), sampling(40, 0.8, 5)] {
                 let text = t.sample_from(&q, params.clone(), &s).unwrap();

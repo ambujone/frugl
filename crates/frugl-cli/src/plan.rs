@@ -77,7 +77,10 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         }
         // The train block's budget is for the training step.
         let budget = budget.flatten();
-        let m = program::program(path)?.1;
+        let mut m = program::program(path)?.1;
+        if weights.is_some() {
+            m = m.untrained();
+        }
         kinds::check_lines(&m, program_dir(path), None, None)?;
         let weights = weights.unwrap_or_else(|| frugl_train::Weights::of(&m));
         let p = frugl_train::plan_sampling(&m, frugl_sched::Target::Cpu, weights)

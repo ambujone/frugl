@@ -5352,12 +5352,66 @@ fn a_layer_with_ternary_weights_runs_on_some_rows_at_a_time() {
     trains_in_rows("rows-ternary", &wide_config(), "1300KiB", "ternary");
 }
 
+/// The config of a small Qwen 3.5 whose matrices are ternary in the basis of Ternary Bonsai.
+fn basis_config() -> String {
+    include_str!("../../frugl-train/tests/qwen3_5_config.json")
+        .replace("\"hidden_size\": 16", "\"hidden_size\": 128")
+        .replace("intermediate_size\": 24", "intermediate_size\": 128")
+        .replace("\"head_dim\": 8", "\"head_dim\": 32")
+        .replace("value_head_dim\": 6", "value_head_dim\": 32")
+        .replace(
+            "text_config\": {",
+            "text_config\": {\n    \"hadamard_block_size\": 64,",
+        )
+}
+
+/// `--weights` also holds for the matrices that a program trains, which are in f32
+/// without it.
+#[test]
+fn a_ternary_model_without_lora_writes_text_in_the_weights_asked_for() {
+    let dir = std::env::temp_dir().join(format!("frugl-ternary-text-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (config, out) = (dir.join("config.json"), dir.join("p.frugl"));
+    std::fs::write(&config, basis_config()).unwrap();
+    let [config, out] = [&config, &out].map(|p| p.to_str().unwrap());
+    let new = frugl(&["new", config, "--batch", "1", "--context", "8", "-o", out]);
+    assert!(new.status.success(), "{new:?}");
+    let src = std::fs::read_to_string(out).unwrap();
+    assert!(src.contains("// what trains is in f32"), "{src}");
+    let plan = |more: &[&str]| {
+        let plan = frugl(&[&["plan", out, "--sample"], more].concat());
+        assert!(plan.status.success(), "{plan:?}");
+        let text = String::from_utf8(plan.stdout).unwrap();
+        let line = text.lines().find(|l| l.contains("total planned")).unwrap();
+        let mut bytes = line.split(['(', ' ']).filter_map(|w| w.parse::<u64>().ok());
+        bytes.next_back().unwrap()
+    };
+    let [ternary, q4, f32] = [&["--weights", "ternary"][..], &["--weights", "q4"], &[]].map(plan);
+    assert!(ternary < q4 && q4 < f32, "{ternary} {q4} {f32}");
+
+    // What a LoRA trained has more than three values.
+    let new = frugl(&[
+        "new",
+        config,
+        "--lora",
+        "128",
+        "--batch",
+        "1",
+        "--context",
+        "8",
+        "-o",
+        out,
+    ]);
+    assert!(new.status.success(), "{new:?}");
+    assert_eq!(plan(&["--weights", "ternary"]), plan(&[]));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// With the matrices in the basis of Ternary Bonsai.
 #[cfg(unix)]
 #[test]
 fn a_layer_with_a_basis_runs_on_some_rows_at_a_time() {
-    let basis = "text_config\": {\n    \"hadamard_block_size\": 64,";
-    let config = wide_config().replace("text_config\": {", basis);
+    let config = basis_config();
     trains_in_rows("rows-basis", &config, "1300KiB", "ternary");
 }
 

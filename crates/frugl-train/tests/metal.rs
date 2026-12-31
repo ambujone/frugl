@@ -293,7 +293,7 @@ fn quantized_weights_sample_as_f32_on_rounded_params() {
             .build_sampler(&opts, Device::Metal, weights, || {})
             .unwrap();
         let mut stored = params.clone();
-        t.store_weights(&mut stored, weights);
+        t.store_weights(&mut stored, weights).unwrap();
         for temperature in [0.0, 0.8] {
             let s = Sampling {
                 prompt: "mary ".into(),
