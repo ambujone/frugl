@@ -30,7 +30,7 @@ try { look(localStorage.getItem("guides-look")); } catch {}</script>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="guides.css">
 <script src="guides.js" defer></script>
-<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "How much memory does it take to fine-tune an LLM?", "description": "See how much memory it takes to fine-tune an LLM before you download it. One command reads your computer and names the biggest model that it can teach.", "url": "https://ambujone.github.io/frugl/check-the-memory.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/check-the-memory.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T15:45:37+07:00", "dateModified": "2026-12-31T11:50:07Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "How much memory does it take to fine-tune an LLM?", "item": "https://ambujone.github.io/frugl/check-the-memory.html"}]}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "How much memory does it take to fine-tune an LLM?", "description": "See how much memory it takes to fine-tune an LLM before you download it. One command reads your computer and names the biggest model that it can teach.", "url": "https://ambujone.github.io/frugl/check-the-memory.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/check-the-memory.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T15:45:37+07:00", "dateModified": "2026-12-31T16:19:53Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "How much memory does it take to fine-tune an LLM?", "item": "https://ambujone.github.io/frugl/check-the-memory.html"}]}]}</script>
 </head>
 <body>
 <a class="skip" href="#text">Go to the text</a>
@@ -108,14 +108,19 @@ The biggest AI that it can teach is Qwen/Qwen3-14B with 14.8 billion parameters.
   Qwen/Qwen3-0.6B                      0.60B  bf16       6.64 GiB   1.51 GB    4096 tokens
   HuggingFaceTB/SmolLM2-135M-Instruct  0.13B  bf16       3.02 GiB   271 MB     4096 tokens
 
-Teach it to sort 60 reviews, or put your own table in place of reviews.csv:
+Start with a small one. It shows in minutes what your examples teach. Put your own table in place of reviews.csv, which has 60 reviews to sort:
   curl -fLO https://ambujone.github.io/frugl/own-your-ai/reviews.csv
-  frugl new reviews.csv --job labels --model Qwen/Qwen3-14B --weights q4 --budget 14569MiB -o my-ai
+  frugl new reviews.csv --job labels -o my-ai
   frugl train my-ai
+  frugl score my-ai
+
+Then teach the same to the biggest one. It downloads 29.55 GB. `memory` says that it fits and not how long it takes. `frugl train` says that after its first steps:
+  frugl new reviews.csv --job labels --model Qwen/Qwen3-14B --weights q4 --budget 14569MiB -o my-big-ai
+  frugl train my-big-ai
 --budget is for the job alone and `memory` adds 300 MiB for frugl itself. `frugl new` trains on the length that your texts need, up to 1024 tokens without --context.
-For another model change --model and --weights to those of its row. After its first steps `frugl train` says how long the rest takes.
+For another model change --model and --weights to those of its row.
 </code></pre></div>
-<p><code>*</code> marks the biggest one. The commands below the table start it. <code>bf16</code> keeps the model as it came,
+<p><code>*</code> marks the biggest one. The last commands below the table start it. <code>bf16</code> keeps the model as it came,
 <code>q8</code> in about half of that memory and <code>q4</code> in about a quarter. 1024 tokens are about 750 English
 words. <code>memory</code> is what the job takes with the largest <code>--weights</code> that fit and <code>longest text</code> is
 the longest one that it can learn from. A row of the table can have up to 1024 tokens with these
@@ -155,7 +160,7 @@ too large for the browser, so use <code>frugl fit</code> for them.</p>
 <a href="will-it-fit.html"><span>Guide before</span><strong>Will it fit your GPU?</strong></a>
 </nav>
 <footer>
-<p>Last change on <time datetime="2026-12-31T11:50:07Z">31 December 2026</time>. <a href="check-the-memory.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/check-the-memory.md">correct it on GitHub</a>.</p>
+<p>Last change on <time datetime="2026-12-31T16:19:53Z">31 December 2026</time>. <a href="check-the-memory.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/check-the-memory.md">correct it on GitHub</a>.</p>
 <p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
 </main>
