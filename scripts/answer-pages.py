@@ -7,11 +7,14 @@
 GitHub Pages serves docs/NAME.md as text/markdown: a browser shows its source and a search engine
 finds no title in it. So each guide below also gets docs/NAME.html with a title, a description and
 the same text. Write in the .md file only. A link to a guide without a web page leads to GitHub.
-A new page needs its line in PAGES and its address in docs/sitemap.xml.
+A new page needs its line in PAGES, its short name in GROUPS and its address in docs/sitemap.xml.
+The look is in docs/guides.css and the search, the copy buttons and the marked heading are in
+docs/guides.js. The script also writes docs/guides.json, which the search loads when it opens, and the days
+in docs/sitemap.xml. A page has the day of the last commit of its guide, so commit the guide and then run the script.
 
 The script knows the Markdown that these guides use and stops at what it does not know.
 """
-import html, json, pathlib, posixpath, re, sys
+import datetime, html, json, pathlib, posixpath, re, subprocess, sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SITE = "https://ambujone.github.io/frugl/"
@@ -71,76 +74,73 @@ PAGES = {
     "commands": "Find the frugl command for your job and copy its line, from fit, new and train to score, chat, serve and export. See what each one prints.",
 }
 
-# The title in a search result, where the heading of the guide has other words than people search for.
-TITLES = {
-    "guide": "All guides to fine-tune, run and serve your own LLM",
-    "quick-start": "Fine-tune your first LLM, step by step",
-    "frugl-app": "Fine-tune an LLM in your browser without code",
-    "teach-your-data": "Fine-tune an LLM on your own data",
-    "see-what-it-learns": "See which tokens your LLM trains on before you fine-tune",
-    "did-it-learn": "Test your fine-tuned LLM on questions it never saw",
-    "train-on-numbers": "Train a model on a CSV table of numbers",
-    "reward": "Train an LLM with a reward (GRPO)",
-    "preferences": "Train an LLM on preferences (DPO)",
-    "stop-and-go-on": "Resume a training and fix a loss that is NaN",
-    "check-the-memory": "How much memory does it take to fine-tune an LLM?",
-    "memory-planning": "Plan the GPU memory before you train an LLM",
-    "more-than-your-card-holds": "Run and train an LLM larger than your GPU memory",
-    "memory-measured": "Memory to train GPT-2 124M, planned and measured",
-    "how-the-planner-works": "How to train an LLM in less memory",
-    "chat": "Chat with an LLM in your terminal",
-    "chat-templates": "Chat templates of Qwen, Llama, Gemma, Mistral and more",
-    "serve": "Serve an LLM on your computer with OpenAI's API",
-    "serve-in-detail": "LLM server settings, JSON schema rules and memory",
-    "connect-your-tools": "Connect Open WebUI, LangChain or LiteLLM to your LLM",
-    "export": "Export a fine-tuned LLM to GGUF, Ollama or PyTorch",
-    "run-in-4-bits": "Run an LLM in 8 or 4 bits",
-    "run-qwen": "Run and fine-tune Qwen3, Qwen 3.5 and Qwen4",
-    "use-your-graphics-card": "Train an LLM on your GPU with CUDA, Metal or Vulkan",
-    "nvidia-in-detail": "Train an LLM faster on your NVIDIA card",
-    "use-your-processor": "Train a small LLM on a CPU",
-    "train-in-a-web-page": "Train a model in the browser on your web page",
-    "your-ai-on-a-chip": "Run your own AI on a microcontroller in 324 bytes of RAM",
-    "add-a-model": "Add a new LLM architecture in about 100 lines",
-    "add-a-backend": "Write an AI compiler backend for a new chip",
-    "commands": "All frugl commands to train, chat and serve",
+# The guides in the order of the list at the side, each with its short name there.
+GROUPS = {
+    "Start here": {
+        "install": "Install frugl",
+        "quick-start": "Your first fine-tune",
+        "own-your-ai": "Build an AI that you own",
+        "frugl-app": "Train without code",
+        "commands": "All commands",
+    },
+    "Teach it your data": {
+        "train-on-your-spreadsheet": "Excel and CSV files",
+        "sort-into-labels": "Sort texts into labels",
+        "fine-tune-on-your-chats": "Your chats",
+        "run-your-model-in-ollama": "A model in Ollama",
+        "openai-fine-tuning-file": "Your OpenAI file",
+        "fine-tune-on-a-mac": "On a Mac",
+        "teach-your-data": "Files, facts and scans",
+        "train-on-numbers": "Tables of numbers",
+        "see-what-it-learns": "See what it will learn",
+        "did-it-learn": "Test what it learned",
+    },
+    "Ways to train": {
+        "lora": "LoRA and QLoRA",
+        "reward": "Rewards (GRPO)",
+        "preferences": "Preferences (DPO)",
+        "write-your-own-loss": "Your own loss",
+        "train-from-scratch": "From scratch",
+        "stop-and-go-on": "Resume and fix NaN",
+    },
+    "Fit your memory": {
+        "will-it-fit": "Will it fit your GPU?",
+        "check-the-memory": "Memory to fine-tune",
+        "memory-planning": "Plan the memory",
+        "more-than-your-card-holds": "Larger than your GPU",
+        "run-in-4-bits": "8 and 4 bits",
+        "memory-measured": "Planned and measured",
+        "how-the-planner-works": "How the planner works",
+    },
+    "Pick a model": {
+        "newest-models": "The newest LLMs",
+        "run-qwen": "Qwen",
+        "run-gemma-llama-and-more": "Gemma, Llama and more",
+        "use-a-model-from-hugging-face": "Any model of Hugging Face",
+        "add-a-model": "Add a new model",
+    },
+    "Use your model": {
+        "chat": "Chat in the terminal",
+        "chat-templates": "Chat templates",
+        "use-your-llm-in-your-app": "Call it from your app",
+        "serve": "Serve it as an API",
+        "serve-in-detail": "Server settings",
+        "connect-your-tools": "Open WebUI and LangChain",
+        "export": "GGUF, Ollama and PyTorch",
+    },
+    "Pick where it runs": {
+        "use-your-graphics-card": "Your graphics card",
+        "nvidia-in-detail": "NVIDIA in detail",
+        "use-your-processor": "Your processor",
+        "train-on-two-gpus": "Two GPUs",
+        "train-on-two-computers": "Two computers",
+        "train-here-finish-there": "Move a run",
+        "train-in-a-web-page": "In a web page",
+        "your-ai-on-a-chip": "On a microcontroller",
+        "add-a-backend": "Add a new chip",
+    },
 }
-
-STYLE = """
-  :root { --fg: #f4f4f5; --muted: #a9a9b0; --bg: #0f0f11; --card: #19191d; --line: #2e2e34; --axis: #5c5c64; --link: #8fc1f7;
-    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color-scheme: dark; }
-  *, ::before, ::after { box-sizing: border-box; }
-  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; scroll-padding-top: 84px; }
-  body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
-  .wrap { max-width: 820px; margin: 0 auto; padding: 0 16px; }
-  a { color: var(--link); text-underline-offset: 2px; }
-  h1, h2, h3 { font-weight: 800; letter-spacing: -0.03em; line-height: 1.12; text-wrap: balance; }
-  h1 { font-size: clamp(32px, 5.4vw, 50px); margin: 24px 0 20px; }
-  h2 { font-size: clamp(25px, 3.6vw, 32px); margin: 48px 0 12px; }
-  h3 { font-size: 21px; margin: 32px 0 8px; }
-  p, ul, ol { margin: 12px 0; }
-  li { margin: 6px 0; }
-  code { font-family: var(--mono); font-size: 0.9em; background: var(--card); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere; }
-  pre { margin: 14px 0; padding: 14px 16px; background: #0b0b0d; border: 1px solid var(--line); border-radius: 12px; overflow-x: auto; line-height: 1.5; }
-  pre code { background: none; padding: 0; font-size: 13px; overflow-wrap: normal; }
-  .table { overflow-x: auto; margin: 16px 0; }
-  table { border-collapse: collapse; font-size: 16px; }
-  th, td { text-align: left; vertical-align: top; padding: 8px 16px 8px 0; border-bottom: 1px solid var(--line); min-width: 90px; }
-  blockquote { margin: 14px 0; padding: 2px 16px; border-left: 3px solid var(--axis); }
-  img { max-width: 100%; height: auto; }
-  sub { vertical-align: baseline; font-size: 14px; line-height: 1.45; color: var(--muted); }
-  :focus-visible { outline: 3px solid #3f8fe8; outline-offset: 2px; }
-  header { position: sticky; top: 0; z-index: 1; background: var(--bg); }
-  header::after { content: ""; display: block; height: 3px; background: linear-gradient(90deg, #3f8fe8 0 40%, #f47230 40% 80%, #00b894 80%); }
-  nav { display: flex; flex-wrap: wrap; align-items: center; gap: 0 clamp(12px, 3vw, 24px); font-size: 16px; }
-  nav.wrap { padding-top: 8px; padding-bottom: 8px; }
-  nav a { color: var(--fg); text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; }
-  nav a:hover { text-decoration: underline; }
-  nav .brand { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; gap: 8px; margin-right: auto; }
-  .brand svg { width: 34px; height: 34px; }
-  @media print { header { position: static; } }
-  footer { margin: 64px 0 0; padding: 20px 0 40px; border-top: 1px solid var(--line); font-size: 15px; color: var(--muted); }
-"""
+ORDER = [name for group in GROUPS.values() for name in group]
 
 # The logo as the home page has it.
 LOGO = '<svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2.5" y="9" width="7.5" height="14" rx="1.6" fill="#3f8fe8"/><rect x="11" y="9" width="9" height="14" rx="1.6" fill="#f47230"/><rect x="21" y="9" width="4.5" height="14" rx="1.6" fill="#00b894"/><rect x="27.3" y="5" width="2.2" height="22" rx="1.1" fill="#ffffff"/></svg>'
@@ -182,6 +182,25 @@ def media(src):
     return file[5:] if file.startswith("docs/") else f"https://raw.githubusercontent.com/ambujone/frugl/main/{file}"
 
 
+def sized(name, tag):
+    """A picture or a source of one with its address on the page and its width and height, so that the text does not jump."""
+    src = re.search(r'\b(?:src|srcset)="([^"]+)"', tag)[1]
+    tag = tag.replace(src, media(src), 1)
+    file = ROOT / posixpath.normpath(posixpath.join("docs", src))
+    if ":" in src or not file.exists():
+        stop(name, f"the picture {src} is not in the repo")
+    data = file.read_bytes()
+    if data[:4] == b"\x89PNG":
+        wide, high = int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
+    elif m := re.search(rb'<svg[^>]*?viewBox="[\d.-]+ [\d.-]+ ([\d.]+) ([\d.]+)"', data):
+        wide, high = float(m[1]), float(m[2])
+    else:
+        stop(name, f"the picture {src} does not say its size")
+    if not re.search('alt="[^"]', tag) and tag.startswith("<img"):
+        stop(name, f"the picture {src} has no words for who cannot see it")
+    return re.sub(r' (width|height)="\d+"', "", tag)[:-1] + f' width="{wide:.0f}" height="{high:.0f}">'
+
+
 def inline(name, text):
     """The words of a line with code, links, bold words and the few tags that the guides use."""
     kept = []
@@ -190,19 +209,80 @@ def inline(name, text):
         kept.append(piece)
         return f"\0{len(kept) - 1}\0"
 
-    text = re.sub(r"(`+)(.+?)\1", lambda m: keep(f"<code>{html.escape(m[2].strip(), False)}</code>"), text, flags=re.S)
-    text = re.sub(r'<img src="([^"]+)"[^>]*>', lambda m: keep(m[0].replace(m[1], media(m[1]), 1)), text)
+    text = re.sub(r"(`+)(.+?)\1", lambda m: keep(f"<code{' class=long' if len(m[2]) > 28 else ''}>{html.escape(m[2].strip(), False)}</code>"), text, flags=re.S)
+    text = re.sub(r'<img src="([^"]+)"[^>]*>', lambda m: keep(sized(name, m[0])), text)
     text = re.sub(r'<a id="[\w.-]+"></a>|</?sub>', lambda m: keep(m[0]), text)
-    if "![" in text or re.search(r"<[a-z/]", text):
+    if "![" in text or re.search(r"<[a-z/!]", text):
         stop(name, f"a tag or a picture in: {text.strip()[:60]}")
     text = html.escape(text, False)
     text = re.sub(r"\]\(([^()\s]+)\)", lambda m: "]" + keep(html.escape(address(name, html.unescape(m[1])))), text)
     text = re.sub(r"\[([^][]+)\]\0(\d+)\0", lambda m: f'<a href="{kept[int(m[2])]}">{m[1]}</a>', text)
+    if m := re.search(r"\]\(|\]\[|\]\0\d", text):
+        stop(name, f"a link that is not [words](address) in: {text[max(0, m.start() - 40):m.start() + 1]}")
     text = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", text, flags=re.S)
     text = re.sub(r"(?<![*\w])\*([^*\s][^*]*)\*(?![*\w])", r"<em>\1</em>", text)
     while "\0" in text:
         text = re.sub(r"\0(\d+)\0", lambda m: kept[int(m[1])], text)
     return text
+
+
+# The programs that start a line for a terminal. What else stands in such a block is what they print.
+PROGRAMS = set("""./mlp arduino-cli brew cargo cat cc cd cp curl curl.exe echo examples/shakespeare/fetch.sh export for
+    frugl frugl/examples/agent/run.sh git hf litellm-env/bin/litellm litellm-env/bin/pip llama-server ls mkdir node ollama
+    pip printf python python3 scripts/check-card.sh sed sha256sum shasum sudo tar uv wasm-ld winget wsl""".split())
+# What the bar above a block says. Some guides call a program of frugl rust, so that GitHub gives it colours.
+KINDS = {"frugl": "Program", "rust": "Program", "js": "JavaScript", "json": "JSON", "yaml": "YAML", "python": "Python", "c": "C", "text": "Text"}
+WORDS = r"\b(?:allow|as|async|await|batch|class|const|def|else|false|fn|for|from|freeze|if|import|in|let|loss|model|new|None|null|param|return|state|steps|store|train|true|True|False|update|var|with)\b"
+TOKENS = {
+    "terminal": r"""(?P<s>"[^"]*"|'[^']*')|(?P<c>(?<=\s)\#.*)|(?P<o>(?<=\s)--?[a-zA-Z][\w-]*)|(?P<k>^!?[\w./-]+)""",
+    "hash": rf"""(?P<c>\#.*)|(?P<s>"[^"\n]*"|'[^'\n]*')|(?P<k>{WORDS})|(?P<o>\b\d[\w.]*)""",
+    "slash": rf"""(?P<c>//.*|/\*.*?\*/)|(?P<s>"[^"\n]*"|'[^'\n]*'|`[^`]*`)|(?P<k>{WORDS})|(?P<o>\b\d[\w.]*)""",
+}
+
+
+def colour(text, kind):
+    """The HTML of some code. A comment, a string, a word of the language and a number or option have a class each."""
+    out, at = [], 0
+    for m in re.finditer(TOKENS[kind], text, re.S if kind == "slash" and "/*" in text else 0):
+        out += [html.escape(text[at:m.start()], False), f'<i class="{m.lastgroup}">{html.escape(m[0], False)}</i>']
+        at = m.end()
+    return "".join(out) + html.escape(text[at:], False)
+
+
+def runs(line):
+    first = line.split(" ")[0]
+    return first in PROGRAMS or line.startswith("!") or bool(re.match(r"[A-Z_]+=", first))
+
+
+def code(name, kind, lines):
+    """A block of code with a bar that says what it is. The button copies the commands and not what they print."""
+    if kind in ("", "sh"):
+        out, count, i = [], 0, 0
+        while i < len(lines):
+            line = lines[i].removeprefix("$ ")
+            i += 1
+            if runs(line):
+                # A command goes on after \ and as long as a quote is open.
+                while i < len(lines) and (line.endswith(("\\", "&&")) or line.count("'") % 2 or line.count('"') % 2):
+                    line += "\n" + lines[i]
+                    i += 1
+                count += 1
+                out.append(f'<b>{colour(line, "terminal")}\n</b>')
+            else:
+                out.append(html.escape(line, False) + "\n")
+        body = "".join(out)
+        data = re.match(r'\{"|\w+(,\w+)+$', lines[0])
+        label = "Notebook" if lines[0].startswith("!") else "Terminal" if count else "File" if data else "Output"
+        button = "Copy command" if count == 1 else f"Copy {count} commands" if count else "Copy" if data else ""
+    elif kind in KINDS:
+        text = "\n".join(lines)
+        body = html.escape(text, False) if kind == "text" else colour(text, "hash" if kind in ("python", "yaml") else "slash")
+        label, button = KINDS[kind], "Copy"
+    else:
+        stop(name, f"a block of code is {kind}")
+    button = button and f'<button type="button" class="copy">{button}</button>'
+    return (f'<div class="code"><div class="bar"><span>{label}</span>{button}</div>'
+            f'<pre tabindex="0" class="{label.lower()}"><code>{body}</code></pre></div>')
 
 
 def cells(line):
@@ -219,17 +299,22 @@ def blocks(name, lines, seen):
         line = lines[i]
         if not line.strip():
             i += 1
+        elif re.fullmatch(r'(<a id="[\w.-]+"></a>)+', line):
+            out.append(line)
+            i += 1
         elif line.startswith("```"):
             end = next((j for j in range(i + 1, len(lines)) if lines[j].startswith("```")), None)
             if end is None:
                 stop(name, "a block of code has no end")
-            out.append("<pre tabindex=\"0\"><code>" + html.escape("\n".join(lines[i + 1:end]), False) + "</code></pre>")
+            out.append(code(name, line[3:].strip(), lines[i + 1:end]))
             i = end + 1
         elif m := re.match(r"(#{1,3}) (.*)", line):
             n = slug(m[2])
             seen[n] = seen.get(n, -1) + 1
             n += f"-{seen[n]}" if seen[n] else ""
-            out.append(f'<h{len(m[1])} id="{n}">{inline(name, m[2])}</h{len(m[1])}>')
+            words = inline(name, m[2])
+            link = f' <a class="at" href="#{n}" aria-label="Link to this part"></a>' if len(m[1]) > 1 else ""
+            out.append(f'<h{len(m[1])} id="{n}">{words}{link}</h{len(m[1])}>')
             i += 1
         elif line.startswith("|"):
             end = next((j for j in range(i, len(lines)) if not lines[j].startswith("|")), len(lines))
@@ -237,7 +322,7 @@ def blocks(name, lines, seen):
             if any(len(row) != len(head) for row in body):
                 stop(name, f"a row of the table {lines[i][:50]} has another number of cells")
             row = lambda tag, all: "<tr>" + "".join(f"<{tag}>{inline(name, c)}</{tag[:2]}>" for c in all) + "</tr>"
-            out.append('<div class="table"><table>\n<thead>' + row("th", head) + "</thead>\n<tbody>\n" + "\n".join(row("td", r) for r in body) + "\n</tbody></table></div>")
+            out.append('<div class="table" tabindex="0" role="region" aria-label="Table"><table>\n<thead>' + row("th", head) + "</thead>\n<tbody>\n" + "\n".join(row("td", r) for r in body) + "\n</tbody></table></div>")
             i = end
         elif m := ITEM.match(line):
             kind, items = "ol" if m[1][0].isdigit() else "ul", []
@@ -260,7 +345,7 @@ def blocks(name, lines, seen):
                 stop(name, "a picture has no end")
             # The page is dark for every reader.
             text = "\n".join(lines[i:end + 1]).replace("(prefers-color-scheme: dark)", "all")
-            out.append(re.sub(r'\b(src|srcset)="([^"]+)"', lambda m: f'{m[1]}="{media(m[2])}"', text))
+            out.append(re.sub(r"<(?:img|source) [^>]*>", lambda m: sized(name, m[0]), text))
             i = end + 1
         elif line.startswith((">", "    ", "####", "---", "<details", "<picture")):
             stop(name, f"a line starts with {line[:12]!r}")
@@ -274,38 +359,97 @@ def blocks(name, lines, seen):
     return out
 
 
+def git(*args):
+    return subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True, check=True).stdout.split()
+
+
+def dates(name):
+    """The day that a guide came out and the day of its last change, from git or from its page if only that is checked."""
+    file, old = f"docs/{name}.md", ROOT / f"docs/{name}.html"
+    if sys.argv[1:] == ["--check"]:
+        text = old.read_text(encoding="utf-8") if old.exists() else ""
+        return [m[1] if (m := re.search(rf'"{key}": "([^"]+)"', text)) else "" for key in ("datePublished", "dateModified")]
+    if git("rev-parse", "--is-shallow-repository") == ["true"]:
+        sys.exit("The dates of the pages come from git and this clone has no history. Run git fetch --unshallow")
+    all = git("log", "--format=%aI", "--", file)
+    now = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+    if not all or git("status", "--porcelain", "--", file):
+        all.insert(0, now)
+    return all[-1], all[0]
+
+
+def plain(text):
+    return html.unescape(re.sub(r"<[^>]+>", "", text)).strip()
+
+
+def guides(name):
+    """The list of all guides in groups. The group of this page is open."""
+    out = []
+    for group, names in GROUPS.items():
+        links = "".join(f'<li><a href="{n}.html"{" aria-current=page" if n == name else ""}>{html.escape(short)}</a></li>' for n, short in names.items())
+        out.append(f'<details{" open" if name in names or name == "guide" else ""}><summary>{group}</summary><ul>{links}</ul></details>')
+    return "\n".join(out)
+
+
 def page(name):
+    """The web page of a guide and its parts for the search: name of the heading, heading, words."""
     text = (ROOT / f"docs/{name}.md").read_text(encoding="utf-8")
     seen = {}
     body = blocks(name, text.split("\n"), seen)
     # A name that a heading has too stands only there.
     body = [re.sub(r'<a id="([^"]+)"></a>', lambda m: "" if m[1] in seen else m[0], b) for b in body]
-    heading = html.unescape(re.sub(r"<[^>]+>", "", body[0]))
-    title = TITLES.get(name, heading)
-    about, url = PAGES[name], f"{SITE}{name}.html"
     if not body[0].startswith("<h1") or sum(b.startswith("<h1") for b in body) != 1:
         stop(name, "it does not start with its one title")
+    heading = plain(body[0])
+    about, url = PAGES[name], f"{SITE}{name}.html"
     if len(about) > 160:
         stop(name, f"its description has {len(about)} characters and a search engine shows 160")
-    data = {"@context": "https://schema.org", "@type": "TechArticle", "headline": heading, "description": about, "url": url,
-            "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"},
-            "about": {"@id": f"{SITE}#app"}, "isAccessibleForFree": True}
-    data = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
+    parts, contents = [["", "", ""]], []
+    for b in body[1:]:
+        if m := re.match(r'<h([23]) id="([^"]+)">(.*?) <a class="at"', b):
+            contents.append(f'<li{" class=sub" if m[1] == "3" else ""}><a href="#{m[2]}">{re.sub("</?(a|em|strong)[^>]*>", "", m[3])}</a></li>')
+            parts.append([m[2], plain(m[3]), ""])
+        else:
+            words = re.sub(r'<div class="bar">.*?</div>', "", b)
+            parts[-1][2] += " " + re.sub(r"\s+", " ", plain(re.sub(r"</(td|th|li|p)>", " ", words)))
+    first, last = dates(name)
+    place = [("frugl", SITE), ("Guides", f"{SITE}guide.html")] + ([(heading, url)] if name != "guide" else [])
+    data = {"@context": "https://schema.org", "@graph": [
+        {"@type": "Article", "headline": heading, "description": about, "url": url, "mainEntityOfPage": url, "image": f"{SITE}og.png",
+         "datePublished": first, "dateModified": last, "inLanguage": "en",
+         "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"},
+         "about": {"@id": f"{SITE}#app"}, "isAccessibleForFree": True},
+        {"@type": "BreadcrumbList", "itemListElement": [
+            {"@type": "ListItem", "position": i + 1, "name": n, "item": u} for i, (n, u) in enumerate(place)]}]}
+    data = json.dumps(data, ensure_ascii=False).replace("<", "\\u003c")
     e = html.escape
+    day = last and f"{int(last[8:10])} {datetime.date.fromisoformat(last[:10]):%B %Y}"
+    at = ORDER.index(name) if name in ORDER else -1
+    names = {n: short for group in GROUPS.values() for n, short in group.items()}
+    ends = [("Next guide", ORDER[(at + 1) % len(ORDER)])] + ([("Guide before", ORDER[at - 1])] if at > 0 else [])
+    ends = "\n".join(f'<a href="{n}.html"><span>{what}</span><strong>{e(names[n])}</strong></a>' for what, n in ends)
+    contents = f"""<nav id="contents" popover aria-labelledby="contents-title">
+<p id="contents-title">On this page</p>
+<ul>
+<li><a href="#text">Top of the page</a></li>
+{chr(10).join(contents)}
+</ul>
+</nav>
+""" if contents else ""
     return f"""<!doctype html>
 <!-- Written by scripts/answer-pages.py from {name}.md. Change that file and run the script. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{e(title)} | frugl</title>
+<title>{e(heading)} | frugl</title>
 <link rel="canonical" href="{url}">
 <link rel="alternate" type="text/markdown" href="{SITE}{name}.md">
 <meta name="description" content="{e(about)}">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="frugl">
 <meta property="og:url" content="{url}">
-<meta property="og:title" content="{e(title)}">
+<meta property="og:title" content="{e(heading)}">
 <meta property="og:description" content="{e(about)}">
 <meta property="og:image" content="{SITE}og.png">
 <meta property="og:image:width" content="1200">
@@ -313,60 +457,128 @@ def page(name):
 <meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="#0f0f11">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="guides.css">
+<script src="guides.js" defer></script>
 <script type="application/ld+json">{data}</script>
-<style>{STYLE}</style>
 </head>
 <body>
+<a class="skip" href="#text">Go to the text</a>
 <header>
-<nav class="wrap" aria-label="Page">
-  <a class="brand" href="{SITE}">{LOGO}frugl</a>
-  <a href="{SITE}#guides">Guides</a>
-  <a href="install.html">Install</a>
-  <a href="https://github.com/ambujone/frugl">GitHub</a>
-</nav>
+<div class="top">
+<a class="brand" href="{SITE}" aria-label="frugl, the front page">{LOGO}<span>frugl</span></a>
+<button type="button" popovertarget="guides">Guides</button>
+{'<button type="button" popovertarget="contents">On this page</button>' if contents else ""}
+<button type="button" id="find" aria-label="Search the guides"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4.5 4.5"/></svg><span>Search the guides</span><kbd>/</kbd></button>
+<nav aria-label="Site"><a href="guide.html">Guides</a><a href="install.html">Install</a><a href="https://github.com/ambujone/frugl">GitHub</a></nav>
+</div>
 </header>
-<div class="wrap">
-<main>
-{chr(10).join(body)}
-</main>
+<div class="page">
+<nav id="guides" popover aria-label="Guides">
+<a class="all" href="guide.html"{" aria-current=page" if name == "guide" else ""}>All guides in one list</a>
+{guides(name)}
+<p class="site"><a href="install.html">Install</a><a href="https://github.com/ambujone/frugl">GitHub</a></p>
+</nav>
+{contents}<main id="text">
+<nav class="crumbs" aria-label="Where you are"><ol>{"".join(f'<li><a href="{u.removeprefix(SITE) or SITE}">{n}</a></li>' for n, u in place[:-1])}</ol></nav>
+{body[0]}
+{chr(10).join(body[1:])}
+<nav class="ends" aria-label="Other guides">
+{ends}
+</nav>
 <footer>
-<p><a href="{SITE}">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer.</p>
-<p><a href="{SITE}#guides">More guides</a> &middot; <a href="guide.html">The whole guide</a> &middot; <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+<p>Last change on <time datetime="{last}">{day}</time>. <a href="{name}.md">Read it as plain text</a> or <a href="{REPO}edit/main/docs/{name}.md">correct it on GitHub</a>.</p>
+<p><a href="{SITE}">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
+</main>
 </div>
 </body>
 </html>
-"""
+""", [name, heading, [[a, h, w.strip()] for a, h, w in parts]]
 
 
-def wrong():
-    """The links between the pages of docs and the addresses of the sitemap that lead nowhere."""
-    docs, all = ROOT / "docs", []
-    ids = {f"{name}.html": set(re.findall(r'\bid="([^"]+)"', (docs / f"{name}.html").read_text(encoding="utf-8"))) for name in PAGES}
+def anchors(file):
+    """The names that GitHub gives the headings of a file and those that the file sets itself."""
+    text = re.sub(r"^```.*?^```", "", file.read_text(encoding="utf-8"), flags=re.M | re.S)
+    heads = [slug(h) for h in re.findall(r"^#{1,6} +(.+)$", text, re.M)]
+    return {*re.findall(r'<a id="([^"]+)"', text), *(h + (f"-{n}" if (n := heads[:i].count(h)) else "") for i, h in enumerate(heads))}
+
+
+def lost(name, new):
+    """The addresses of a page that the last commit has and the new page does not. People have links to them."""
+    old = subprocess.run(["git", "-C", str(ROOT), "show", f"HEAD:docs/{name}"], capture_output=True, encoding="utf-8").stdout
+    return [f'{name} loses #{n}. Put <a id="{n}"></a> on a line above the heading that has its text now' for n in re.findall(r'\bid="([^"]+)"', old) if f'id="{n}"' not in new]
+
+
+def wrong(pages):
+    """What a reader or a search engine would miss: a title, a description, the one h1, or a link or an address that leads nowhere."""
+    docs, all, ids, once = ROOT / "docs", [], {}, {}
+    for name in PAGES:
+        text = pages[f"{name}.html"]
+        names = re.findall(r'\bid="([^"]+)"', text)
+        ids[f"{name}.html"] = set(names)
+        all += [f"{name}.html has the name {n} twice" for n in ids[f"{name}.html"] if names.count(n) > 1]
+        for what, how in {"title": r"<title>(.+?) \| frugl</title>", "description": r'<meta name="description" content="(.+?)">', "h1": r"<h1[^>]*>(.+?)</h1>"}.items():
+            found = re.findall(how, text)
+            if len(found) != 1:
+                all.append(f"{name}.html has {len(found)} of {what} and needs one")
+            elif (other := once.setdefault((what, found[0]), name)) != name:
+                all.append(f"{name}.html has the {what} of {other}.html")
     for file in [*docs.glob("*.html"), *docs.glob("*/*.html")]:
-        for to, part in re.findall(r'<a [^>]*?href="([\w./-]*)(?:#([^"]*))?"', file.read_text(encoding="utf-8")):
-            to = (file.parent / to).resolve() if to else file
+        text = pages.get(file.name) if file.parent == docs else None
+        text = text or file.read_text(encoding="utf-8")
+        for to, part in re.findall(rf'<a [^>]*?href="{REPO}(?:blob|tree)/main/([^"#?]*)(?:#([^"]*))?"', text):
+            if not (ROOT / to).exists() or part and to.endswith(".md") and part not in anchors(ROOT / to):
+                all.append(f"{file.name} links to {to}{part and '#' + part}")
+        for site, to, part in re.findall(rf'<a [^>]*?href="({SITE})?([\w./-]*)(?:#([^"]*))?"', text):
+            to = ((docs if site else file.parent) / to).resolve() if to or site else file
             page = to.relative_to(docs).as_posix() if to.is_relative_to(docs) else ""
             if not to.exists() or part and part not in ids.get(page, {part}):
                 all.append(f"{file.name} links to {page or to}{part and '#' + part}")
-    listed = re.findall(f"<loc>{SITE}(.*)</loc>", (docs / "sitemap.xml").read_text(encoding="utf-8"))
+    listed = re.findall(f"<loc>{SITE}(.*)</loc>", pages["sitemap.xml"])
     all += [f"sitemap.xml has {to}" for to in listed if not (docs / to).exists() or to.endswith(".md")]
     return all + [f"sitemap.xml does not have {name}.html" for name in PAGES if f"{name}.html" not in listed]
 
 
+def sitemap(days):
+    """The addresses of docs/sitemap.xml, each with the day of its last change."""
+    text = (ROOT / "docs/sitemap.xml").read_text(encoding="utf-8")
+
+    def entry(m):
+        file = m[1] + "index.html" if m[1].endswith("/") or not m[1] else m[1]
+        if file in days:
+            day = days[file]
+        elif sys.argv[1:] == ["--check"]:
+            return m[0]
+        else:
+            day = (git("log", "-1", "--format=%aI", "--", f"docs/{file}") or [""])[0]
+        return f"<loc>{SITE}{m[1]}</loc>" + (f"\n    <lastmod>{day}</lastmod>" if day else "")
+
+    return re.sub(rf"<loc>{re.escape(SITE)}(.*?)</loc>(\n    <lastmod>[^<]*</lastmod>)?", entry, text)
+
+
 def main():
-    old = []
-    for name in PAGES:
-        file, new = ROOT / f"docs/{name}.html", page(name)
+    check, old, index = sys.argv[1:] == ["--check"], [], []
+    if sorted(PAGES) != sorted([*ORDER, "guide"]):
+        sys.exit("PAGES and GROUPS do not have the same guides: " + ", ".join(set(PAGES) ^ {*ORDER, "guide"}))
+    files, days = {}, {}
+    for name in [*ORDER, "guide"]:
+        files[f"{name}.html"], words = page(name)
+        index.append(words)
+        days[f"{name}.html"] = re.search('"dateModified": "([^"]*)"', files[f"{name}.html"])[1]
+    files["sitemap.xml"] = sitemap(days)
+    files["guides.json"] = json.dumps(index, ensure_ascii=False, separators=(",", ":")) + "\n"
+    for name, new in files.items():
+        file = ROOT / "docs" / name
         if not file.exists() or file.read_text(encoding="utf-8") != new:
             old.append(name)
-            if sys.argv[1:] != ["--check"]:
+            if not check:
                 file.write_bytes(new.encode())
-    if sys.argv[1:] == ["--check"] and old:
-        sys.exit("Run python3 scripts/answer-pages.py. These pages are not as their guides: " + ", ".join(old))
-    if bad := wrong():
-        sys.exit("These addresses lead nowhere or to no web page:\n" + "\n".join(bad))
-    print(f"{len(PAGES)} pages, {len(old)} written" if sys.argv[1:] != ["--check"] else f"all {len(PAGES)} pages are as their guides")
+    bad = wrong(files) + [n for name in PAGES for n in lost(f"{name}.html", files[f"{name}.html"])]
+    if bad:
+        sys.exit("These pages miss something or a link leads nowhere:\n" + "\n".join(bad))
+    if check and old:
+        sys.exit("Run python3 scripts/answer-pages.py. These files are not as their guides: " + ", ".join(old))
+    print(f"all {len(PAGES)} pages are as their guides" if check else f"{len(PAGES)} pages, {len(old)} files written")
 
 
 main()
