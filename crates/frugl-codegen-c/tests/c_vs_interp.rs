@@ -3725,6 +3725,118 @@ int main(void)
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// GEMMs that each pick their B from a table give what they give one after
+/// another, for each kind of B and both ways to store A and B: the same bits
+/// with the portable GEMM and up to rounding next to a library. They write
+/// nothing past a row of C and need no memory. An index out of range is an error.
+#[test]
+fn products_that_pick_the_same_matrix_run_as_one() {
+    const MAIN: &str = r#"
+#include <stdlib.h>
+#if defined(NO_MEMORY)
+#define calloc(count, size) ((void)(count), (void)(size), NULL)
+#define malloc(size) ((void)(size), NULL)
+#endif
+#include "frugl_rt.h"
+#undef malloc
+#undef calloc
+FRUGL_POOL(pool)
+enum { BATCH = 90, M = 2, N = 64, K = 96, LD = 96, MATS = 7, C = BATCH * M * (LD + 3) };
+static float a[BATCH * M * LD], wide[MATS * LD * LD], c[C], want[C];
+static uint16_t half[MATS * LD * LD], scales[MATS * LD * LD / FRUGL_QBLOCK];
+static uint8_t codes[MATS * LD * LD];
+static int32_t ix[2 * BATCH];
+int main(void)
+{
+    uint32_t x = 1;
+    int i, p, r, j, l, kind, way, m, on, status = FRUGL_OK;
+    for (i = 0; i < BATCH * M * LD; i++) {
+        x = x * 1664525u + 1013904223u;
+        a[i] = (float)(int32_t)x / 1e9f;
+    }
+    for (i = 0; i < MATS * LD * LD; i++) {
+        x = x * 1664525u + 1013904223u;
+        wide[i] = (float)(int32_t)x / 1e9f;
+        half[i] = frugl_bf16_store(wide[i]);
+        codes[i] = (uint8_t)(x >> 24);
+    }
+    for (i = 0; i < MATS * LD * LD / FRUGL_QBLOCK; i++)
+        scales[i] = frugl_bf16_store(0.01f + (float)(i % 7) * 0.003f);
+    /* Matrix 5 is picked by most batches, matrix 6 by one and matrix 2 by none. */
+    for (p = 0; p < BATCH; p++)
+        ix[2 * p] = p == 40 ? 6 : p % 3 ? 5 : p % 2 ? 4 : p / 6 % 2 ? 0 : 3 - 2 * (p % 4 == 0);
+    for (kind = 0; kind < 4; kind++)
+        for (way = 0; way < 8; way++)
+            for (m = 1; m <= M; m++)
+                for (on = 0; on < 2; on++) {
+                    int ta = way & 1, tb = way >> 1 & 1, ldc = LD + 3;
+                    int n = tb ? N : K, k = tb ? K : N;
+                    float beta = way >> 2 ? 0.5f : 0.0f;
+                    const void *b = kind == 0 ? (void *)wide : kind == 1 ? (void *)half : (void *)codes;
+                    for (i = 0; i < C; i++)
+                        c[i] = want[i] = i % ldc >= n || way >> 2 ? 7.0f : NAN;
+                    for (p = 0; p < BATCH; p++)
+                        for (r = 0; r < m; r++)
+                            for (j = 0; j < n; j++) {
+                                float sum = beta != 0.0f ? 3.5f : 0.0f;
+                                for (l = 0; l < k; l++) {
+                                    ptrdiff_t at = ix[2 * p] * LD * LD + (tb ? j * LD + l : l * LD + j);
+                                    float v = kind == 0   ? wide[at]
+                                              : kind == 1 ? frugl_bf16_load(half[at])
+                                              : kind == 2 ? frugl_q8_at(codes, scales, at)
+                                                          : frugl_q4_at(codes, scales, at);
+                                    float u = a[p * M * LD + (ta ? l * M + r : r * LD + l)];
+                                    sum = sum + 2.0f * u * v;
+                                }
+                                want[(p * M + r) * ldc + j] = sum;
+                            }
+                    frugl_sgemm_picked(on ? &pool : NULL, &status, ix, 2, MATS, BATCH, kind, ta, tb, m, n,
+                                       k, 2.0f, a, M * LD, ta ? M : LD, b, scales, LD * LD, LD, beta,
+                                       c, M * ldc, ldc);
+                    for (i = 0; i < C; i++) {
+#if defined(FRUGL_GEMM_BLAS)
+                        int same = fabsf(c[i] - want[i]) <= 1e-3f;
+#else
+                        int same = c[i] == want[i];
+#endif
+                        if (!same && !(c[i] != c[i] && want[i] != want[i])) {
+                            printf("kind %d, way %d, %d rows: C[%d] is %g, not %g\n", kind, way, m, i,
+                                   c[i], want[i]);
+                            return 1;
+                        }
+                    }
+                }
+    if (status != FRUGL_OK)
+        return 2;
+    for (i = -1; i <= MATS; i += MATS + 1) {
+        ix[2 * 17] = i, status = FRUGL_OK;
+        frugl_sgemm_picked(&pool, &status, ix, 2, MATS, BATCH, 3, 0, 1, 1, N, K, 1.0f, a, M * LD, LD,
+                           codes, scales, LD * LD, LD, 0.0f, c, M * (LD + 3), LD + 3);
+        if (status != FRUGL_ERR_INDEX) {
+            printf("index %d is no error\n", i);
+            return 3;
+        }
+    }
+    return 0;
+}
+"#;
+    if !have_cc() {
+        eprintln!("picks: skipped, no `cc` found");
+        return;
+    }
+    let dir = frugl_codegen_c::new_temp_dir("c-picks").unwrap();
+    std::fs::write(dir.join("frugl_rt.h"), frugl_codegen_c::RUNTIME).unwrap();
+    std::fs::write(dir.join("picks.c"), MAIN).unwrap();
+    let _slot = slot();
+    for lib in [Some(GemmLib::Portable), cblas()].into_iter().flatten() {
+        for flags in [&[][..], &["-DNO_MEMORY"]] {
+            build_model(&dir, flags, &["picks.c"], "picks", &lib);
+            run(Command::new(dir.join("picks")).env("FRUGL_THREADS", "3"));
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// The pool gives a library blocks of rows of C, or of columns if C has too
 /// few rows for all threads, as the gradient of a LoRA factor does. Each is
 /// the product for both ways to store A and B, an alpha and a beta, and writes
