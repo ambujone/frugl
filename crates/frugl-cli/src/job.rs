@@ -747,7 +747,7 @@ fn left_out(o: &Options, bad: &[Bad], over: &Over) -> Result<String, String> {
 /// The letters of `label` by which it is the same as another one. Capitals,
 /// spaces and a hyphen or an underscore between two letters do not count, so
 /// `Card arrival` is `card_arrival`. `1-5` is not `15`.
-fn spelling(label: &str) -> String {
+pub fn spelling(label: &str) -> String {
     let all: Vec<char> = label.chars().filter(|c| !c.is_whitespace()).collect();
     let letter = |i: usize| all.get(i).is_some_and(|c| c.is_alphabetic());
     let joins = |i: usize| matches!(all[i], '-' | '_') && i > 0 && letter(i - 1) && letter(i + 1);

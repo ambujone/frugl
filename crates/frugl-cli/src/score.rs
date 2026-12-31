@@ -14,10 +14,11 @@ mod words;
 use crate::datafile::{one_line, shared_system};
 use crate::folder::{self, Columns};
 use crate::help::unknown_option;
+use crate::job::spelling;
 use crate::options::{Backend, Common, check_output, check_writable, parse_image_tokens};
 use crate::predict::{Texts, field_names};
 use crate::program::program_dir;
-use crate::right::{fields, label_tokens, meaning, question, reply_tokens, shown};
+use crate::right::{are_labels, fields, label_tokens, meaning, question, reply_tokens, shown};
 use crate::sample::{SAMPLE_ROWS, open_params, reply_rows, reply_to_pictures, with_logits};
 use crate::train::{chat_command, saved_command};
 use crate::{file_error, shell_arg};
@@ -1009,6 +1010,7 @@ fn score_chats(
                 false => e,
             }
         })?;
+    let chats = as_spelled(&train_chats, chats);
     // The page is about the answers that the model writes, so it is also as
     // sure of these.
     let sure = opts.page.is_some();
@@ -1028,7 +1030,7 @@ fn score_chats(
     let other = match opts.other {
         Some(path) => {
             let theirs = read_questions(path, None, false, columns.as_ref(), &known)
-                .and_then(|c| pairs_of(&c, path));
+                .and_then(|c| pairs_of(&as_spelled(&train_chats, c), path));
             let theirs = theirs.map_err(|e| {
                 format!("{e}\nIf the other tool gave no answer to a question write `none` there")
             })?;
@@ -1174,6 +1176,32 @@ fn files_of(dir: &Path) -> [PathBuf; 4] {
         at("train.jsonl"),
         at("val.jsonl"),
     ]
+}
+
+/// `chats` with each label as the model learned it. `frugl new` makes one label of
+/// those that differ in capitals, spaces and hyphens, so the model knows one.
+fn as_spelled(learned: &[Conversation], mut chats: Vec<Conversation>) -> Vec<Conversation> {
+    let answer = |c: &Conversation| Some(last_learned(&c.messages)?.0.content.clone());
+    let answers: Vec<String> = learned.iter().filter_map(answer).collect();
+    let answers: Vec<&str> = answers.iter().map(String::as_str).collect();
+    if !are_labels(&answers) {
+        return chats;
+    }
+    let mut known: HashMap<String, HashSet<&str>> = HashMap::new();
+    for a in answers {
+        known.entry(spelling(a)).or_default().insert(a);
+    }
+    for c in &mut chats {
+        let Some(last) = c.messages.last_mut() else {
+            continue;
+        };
+        if let Some(same) = known.get(&spelling(&last.content))
+            && let [one] = same.iter().collect::<Vec<_>>()[..]
+        {
+            last.content = one.to_string();
+        }
+    }
+    chats
 }
 
 /// `chats` with the system message that a model learned in all of `learned`, or
@@ -2060,6 +2088,30 @@ mod tests {
         // A question without one is asked with it as well.
         let asked = as_learned(&chats(&[Some("old")]), &chats(&[None]));
         assert_eq!(asked[0].messages[0].content, "old");
+    }
+
+    /// A test in the words of a person has other capitals and hyphens.
+    #[test]
+    fn a_label_is_right_in_each_spelling_that_was_learned_as_one() {
+        let chats = |labels: &[&str]| -> Vec<Conversation> {
+            let line = |l: &&str| crate::datafile::chat_line(None, "q", l) + "\n";
+            let text: String = labels.iter().map(line).collect();
+            frugl_train::parse_chats(text.as_bytes()).unwrap()
+        };
+        let spelled = |learned: &[&str], test: &[&str]| -> Vec<String> {
+            let all = as_spelled(&chats(&learned.repeat(4)), chats(test));
+            all.iter().map(|c| c.messages[1].content.clone()).collect()
+        };
+        let test = ["Tech-Support", "TECH_SUPPORT", "bill", "tech"];
+        let want = ["tech support", "tech support", "bill", "tech"];
+        assert_eq!(spelled(&["tech support", "bill"], &test), want);
+        // Two that the model knows apart stay apart.
+        assert_eq!(spelled(&["tech support", "tech-support"], &test), test);
+        // An answer that is no label stays as it is.
+        let answers: Vec<String> = (0..9).map(|i| format!("tech {i}")).collect();
+        let answers: Vec<&str> = answers.iter().map(String::as_str).collect();
+        let all = as_spelled(&chats(&answers), chats(&["Tech1"]));
+        assert_eq!(all[0].messages[1].content, "Tech1");
     }
 
     #[test]
