@@ -1,7 +1,7 @@
 
 // Compiles the step for the graphics chip and gives what trainOnGpu calls.
 // Everything that a step reads or writes is in one buffer.
-async function openGpu(step) {
+async function openGpu(step, weights, picks) {
   const { bytes } = step;
   const adapter = await globalThis.navigator?.gpu?.requestAdapter({ powerPreference: "high-performance" });
   if (!adapter) throw new Error("this browser has no WebGPU here: call train, which runs on the processor");
@@ -11,14 +11,14 @@ async function openGpu(step) {
   const device = await adapter.requestDevice({
     requiredLimits: { maxBufferSize: bytes, maxStorageBufferBindingSize: bytes } });
   try {
-    return await prepare(device, step);
+    return await prepare(device, step, weights, picks);
   } catch (e) {
     device.destroy();
     throw e;
   }
 }
 
-async function prepare(device, { bytes, keeps, kept, inputs, scalars, loss, slots, prelude, pipelines, kernels }) {
+async function prepare(device, { bytes, keeps, kept, inputs, scalars, loss, slots, prelude, pipelines, kernels, reads, keep: calls, experts }, weights, picks) {
   // WebGPU throws nothing when the chip has no memory left. What needs it then
   // does nothing and reads as zeros. A scope catches the error, so `verify`
   // comes before each look at a result. The last scope pushed is the first
@@ -32,9 +32,10 @@ async function prepare(device, { bytes, keeps, kept, inputs, scalars, loss, slot
     watch();
   };
   watch();
-  const { queue } = device, { STORAGE, UNIFORM, COPY_SRC, COPY_DST, MAP_READ } = GPUBufferUsage;
+  const { queue } = device, { STORAGE, UNIFORM, COPY_SRC, COPY_DST, MAP_READ, MAP_WRITE } = GPUBufferUsage;
   const buffer = (size, usage) => device.createBuffer({ size, usage });
   const arena = buffer(bytes, STORAGE | COPY_SRC | COPY_DST);
+GPU_DISK
 
   // Where the buffers of each kernel start. A binding starts at a multiple of 256.
   const row = Math.ceil(slots / 16) * 256;
@@ -75,21 +76,7 @@ async function prepare(device, { bytes, keeps, kept, inputs, scalars, loss, slot
       words.set(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
       queue.writeBuffer(arena, at, words);
     },
-    step() {
-      const encoder = device.createCommandEncoder(), pass = encoder.beginComputePass();
-      kernels.forEach(([pipeline, groups], i) => {
-        pass.setPipeline(compiled[pipeline]);
-        pass.setBindGroup(0, group, [row * i]);
-        // At most 65535 workgroups fit in one direction.
-        if (groups > 65535) pass.dispatchWorkgroups(65535, Math.ceil(groups / 65535));
-        else pass.dispatchWorkgroups(groups);
-      });
-      pass.end();
-      encoder.copyBufferToBuffer(arena, loss, seen, 8 * steps, 4);
-      encoder.copyBufferToBuffer(arena, 0, seen, 8 * steps + 4, 4);
-      queue.submit([encoder.finish()]);
-      steps++;
-    },
+GPU_STEP
     /** Waits for the steps since the last call and gives the loss of the last one. */
     async losses() {
       const n = steps;
@@ -101,12 +88,12 @@ async function prepare(device, { bytes, keeps, kept, inputs, scalars, loss, slot
       }
       return values[2 * n - 2];
     },
-    /** The start of the arena, with all that a step keeps. */
-    async params() {
-      const to = buffer(keeps, COPY_DST | MAP_READ), encoder = device.createCommandEncoder();
-      encoder.copyBufferToBuffer(arena, 0, to, 0, keeps);
+    /** The start of the arena, with all that a step keeps, or other `size` bytes of it. */
+    async params(at = 0, size = keeps) {
+      const to = buffer(size, COPY_DST | MAP_READ), encoder = device.createCommandEncoder();
+      encoder.copyBufferToBuffer(arena, at, to, 0, size);
       queue.submit([encoder.finish()]);
-      const copy = await read(to, keeps);
+      const copy = await read(to, size);
       to.destroy();
       return copy;
     },
