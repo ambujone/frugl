@@ -46,3 +46,4 @@ __pycache__
 /examples/new-chip/*/Cargo.lock
 /examples/quantum-errors/data
 /examples/quantum-errors/models
+/examples/small-computer/small-computer
