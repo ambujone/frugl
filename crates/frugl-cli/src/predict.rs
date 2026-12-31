@@ -6,7 +6,7 @@
 use crate::datafile::{self, INSIDE, Quotes, TEXTS, called, names_again, records, shared_system};
 use crate::folder::Columns;
 use crate::help::unknown_option;
-use crate::job::{ends_in, is_text_file, lines, read_text};
+use crate::job::{ends_in, in_files, is_text_file, lines, read_text};
 use crate::options::{Backend, Common, check_files, check_output, check_writable};
 use crate::predicted::{predicted, prune};
 use crate::program::program_dir;
@@ -77,6 +77,10 @@ impl Texts {
             bytes = String::from_utf16_lossy(&wide).into_bytes();
         }
         let mut texts = Texts::read(file, read_text(file, &bytes)?, column, learned, added)?;
+        in_files(
+            Path::new(file),
+            texts.rows.iter_mut().map(|r| (r.0, &mut r.2)),
+        )?;
         // By this mark Excel knows the letters of the file.
         if bytes.starts_with("\u{feff}".as_bytes()) {
             texts.head.insert(0, '\u{feff}');

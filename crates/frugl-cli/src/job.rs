@@ -18,7 +18,7 @@ use crate::{hub, pictures, sha256, shell_arg, tune};
 use frugl_train::json::Json;
 use frugl_train::{Conversation, Rng, Role, Weights};
 use rows::{Found, Row, Source};
-pub use rows::{is_text_file, of_fields};
+pub use rows::{in_files, is_text_file, of_fields};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 

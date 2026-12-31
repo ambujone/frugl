@@ -1150,8 +1150,14 @@ fn read_questions(
         return frugl_train::read_chats(path);
     }
     let text = frugl_train::read_text(path).map_err(|e| file_error(path, &e))?;
-    let (chats, named, left) = crate::app::examples::asked(&text, system, accepted, learned, known)
-        .map_err(|e| format!("{}: {}", path.display(), e.join("\n  ")))?;
+    let (mut chats, named, left) =
+        crate::app::examples::asked(&text, system, accepted, learned, known)
+            .map_err(|e| format!("{}: {}", path.display(), e.join("\n  ")))?;
+    let questions = chats.iter_mut().filter_map(|c| {
+        let asks = c.messages.iter_mut().find(|m| m.role == Role::User)?;
+        Some((c.line, &mut asks.content))
+    });
+    crate::job::in_files(path, questions)?;
     if !named {
         eprintln!(
             "note: line {} of {} counts as a question. If it names the columns, call them \
@@ -2112,6 +2118,39 @@ mod tests {
         let answers: Vec<&str> = answers.iter().map(String::as_str).collect();
         let all = as_spelled(&chats(&answers), chats(&["Tech1"]));
         assert_eq!(all[0].messages[1].content, "Tech1");
+    }
+
+    /// `frugl new` takes a table that names text files, so a score and a prediction
+    /// have to read the files too.
+    #[test]
+    fn a_table_that_names_files_asks_what_is_in_them() {
+        let dir = frugl_codegen_c::new_temp_dir("named-files").unwrap();
+        std::fs::create_dir(dir.join("mails")).unwrap();
+        for (name, text) in [("1.txt", "Where is it?\n"), ("2.md", "Too dear")] {
+            std::fs::write(dir.join("mails").join(name), text).unwrap();
+        }
+        let table = dir.join("t.csv");
+        std::fs::write(&table, "file,label\n1.txt,a\n2.md,b\n").unwrap();
+        let read = || -> Result<Vec<String>, String> {
+            let chats = read_questions(&table, Some("Sort."), true, None, &[])?;
+            Ok((chats.iter().map(|c| c.messages[1].content.clone())).collect())
+        };
+        let texts = || {
+            let path = table.to_str().unwrap();
+            let read = crate::predict::Texts::open(path, Some("file"), None, &["predicted"])?;
+            Ok::<_, String>(read.rows)
+        };
+        assert_eq!(read().unwrap(), ["Where is it?", "Too dear"]);
+        let rows = texts().unwrap();
+        assert_eq!(
+            (&rows[0].1[0][..], &rows[0].2[..]),
+            ("1.txt", "Where is it?")
+        );
+        std::fs::write(&table, "file,label\n1.txt,a\n2.md,b\n3.txt,b\n").unwrap();
+        for e in [read().unwrap_err(), texts().map(|_| ()).unwrap_err()] {
+            assert!(e.contains("line 4: there is no file \"3.txt\" in "), "{e}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
