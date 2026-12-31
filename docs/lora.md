@@ -283,7 +283,7 @@ again, with its rows and columns swapped, to compute the gradient of the
 matmul's input. It reads the same codes as the forward pass, and the
 frozen weights get no gradient of their own. The LoRA params, their
 gradients and AdamW state stay f32. The CPU and Metal GEMMs read the codes
-as they are stored. CUDA widens them 16 MiB at a time for cuBLAS, q4 to f16
+as they are stored. CUDA widens them a slice at a time for cuBLAS, q4 to f16
 and q8 to f32, since a training step's matmuls have many rows.
 
 The tests train LoRA on the tiny model with q8 and q4 weights. The
@@ -352,7 +352,7 @@ error: Qwen/Qwen3-8B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens does not
   with --weights q8 it fits: 14.82 GiB
 ```
 
-A rank-16 LoRA of Qwen3-8B at batch 4x512 plans 6.28 GiB with q4 weights and
+A rank-16 LoRA of Qwen3-8B at batch 4x512 plans 6.36 GiB with q4 weights and
 `--budget 6.5GiB`:
 
 ```
@@ -361,15 +361,15 @@ frugl plan lora.frugl --backend cuda --budget 6.5GiB
 ```
 
 Frozen weights wait in the memory of the computer when the budget needs it
-and their copies to the GPU run while it computes. A program without a budget
+or when that makes the step faster. Their copies to the GPU run while it computes. A program without a budget
 gets one from `frugl train --backend cuda` if the step takes more than the
 screen and other programs leave free on the card. That budget keeps 512 MiB for
 CUDA itself. The run prints that `--budget`, so you can repeat it exactly. The
 command that goes on after a stop names it too. If it no longer fits, the run
 stops and says so.
 
-Qwen3-14B at batch 1x512 plans 6.96 GiB in all, with 2.82 GiB of weights in
-host memory:
+Qwen3-14B at batch 1x512 plans 6.85 GiB in all, with 7.11 GiB of weights in
+host memory and nothing computed twice:
 
 ```
 frugl new Qwen/Qwen3-14B --lora 16 --weights q4 --batch 1 --context 512 -o qwen3-14b.frugl

@@ -18,11 +18,11 @@ table. For Qwen4, Muse Glimmer and Cascade 3 a part of the weights waits in the 
 
 | Model | Released | Download | Memory to chat | GPU memory for LoRA | Your GPU | `--budget` |
 |---|---|---|---|---|---|---|
-| [Dory 2.0 4B](https://huggingface.co/nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16) | 2026-12-20 | 8.2 GB | 3.01 GiB | 9.21 GiB | 12 GB | 10GiB |
+| [Dory 2.0 4B](https://huggingface.co/nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16) | 2026-12-20 | 8.2 GB | 3.01 GiB | 9.27 GiB | 12 GB | 10GiB |
 | [Nemotron Cascade 3 30B](https://huggingface.co/nvidia/Nemotron-Labs-Cascade-3-30B-A3B) | 2026-12-18 | 63.2 GB | 17.23 GiB | 14.32 GiB | 16 GB | 14GiB |
-| [Muse Glimmer 1.5 30B](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B) | 2026-12-10 | 59.6 GB | 15.92 GiB | 6.90 GiB | 8 GB | 6.5GiB |
+| [Muse Glimmer 1.5 30B](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B) | 2026-12-10 | 59.6 GB | 15.92 GiB | 6.99 GiB | 8 GB | 6.5GiB |
 | [ZAYA1.5 8B](https://huggingface.co/Zyphra/ZAYA1.5-8B-Diffusion) | 2026-12-09 | 17.7 GB | 6.17 GiB | 6.88 GiB | 8 GB | 6.5GiB |
-| [Nanbeige 4.3 3B](https://huggingface.co/Nanbeige/Nanbeige4.3-3B) | 2026-12-08 | 8.3 GB | 4.45 GiB | 9.28 GiB | 12 GB | 10GiB |
+| [Nanbeige 4.3 3B](https://huggingface.co/Nanbeige/Nanbeige4.3-3B) | 2026-12-08 | 8.3 GB | 4.45 GiB | 9.33 GiB | 12 GB | 10GiB |
 | [Sico-GUI 0.8B](https://huggingface.co/microsoft/Sico-GUI-0.8B) | 2026-12-04 | 1.7 GB | 668.08 MiB | 4.55 GiB | 8 GB | 6.5GiB |
 | [Qwen4 35B](https://huggingface.co/Qwen/Qwen4-35B-A3B) | 2026-12-03 | 113.6 GB | 18.92 GiB | 6.99 GiB | 8 GB | 6.5GiB |
 
@@ -95,7 +95,7 @@ For another model or another card go to [Will it fit on your GPU?](will-it-fit.m
 <sub>Released is the day that the model was created on Hugging Face. The memory is what `frugl plan`
 prints with the weights in 4 bits: for a chat of 2,048 tokens and for a rank-16 LoRA step on one
 conversation of 1,024 tokens, with what CUDA takes. Weights that the budget has no room for wait in
-the memory of the computer: 16.88 GiB for Qwen4, 11.57 GiB for Muse Glimmer and 7.69 GiB for
+the memory of the computer: 16.88 GiB for Qwen4, 13.89 GiB for Muse Glimmer and 7.69 GiB for
 Cascade 3. frugl 0.5.14 plans the LoRA step of Cascade 3 in 10.70 GiB. Dory 2.0, Nanbeige 4.3, Sico-GUI and ZAYA1.5 answered a question in this way on a Linux computer with
 4 processor cores. Qwen4, ZAYA1.5 and Cascade 3 answered and trained on a Tesla T4. Muse Glimmer has not run whole in frugl. The programs of Qwen4, Muse Glimmer and Cascade 3 were
 compared with transformers:

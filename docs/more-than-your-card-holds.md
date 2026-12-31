@@ -2,7 +2,7 @@
 
 <a id="more-than-your-card-holds"></a>
 **Run a model of 18.37 GiB on 13.00 GiB of a graphics card.** What the card does not need yet waits in the memory of your
-computer (RAM). frugl does it by itself when no other plan fits your budget. The model is Qwen4-35B-A3B, created on 3 December 2026:
+computer (RAM). frugl does it by itself when your budget needs it. The model is Qwen4-35B-A3B, created on 3 December 2026:
 
 ```
 frugl serve Qwen/Qwen4-35B-A3B --backend cuda --weights q4 --budget 13GiB
@@ -45,30 +45,40 @@ To teach it your own task change `ROWS` and `data` in [the script](../examples/n
 <a id="frozen-weights-in-host-memory"></a>
 ## Offload the weights to RAM while you train a LoRA
 
-frugl plans a rank-16 LoRA of Qwen3-8B at batch 4x512 in 5.96 GiB with q4 weights and `--budget 6GiB`, while 333.84 MiB of
-the weights wait in RAM. On a CUDA GPU that is 6.46 GiB in all:
+**`frugl plan` fits a LoRA step of a dense 32B model on texts of 2,048 tokens in 14.39 GiB of the GPU.** 16.58 GiB of its
+weights wait in RAM and the GPU waits 1.7 ms a step for them:
+
+```
+frugl new Qwen/Qwen2.5-32B-Instruct --lora 16 --weights q4 --batch 1 --context 2048 -o long.frugl
+frugl plan long.frugl --backend cuda --budget 14GiB
+```
+
+frugl plans a rank-16 LoRA of Qwen3-8B at batch 4x512 in 5.97 GiB with q4 weights and `--budget 6GiB`, while 3.89 GiB of
+the weights wait in RAM. On a CUDA GPU that is 6.47 GiB in all:
 
 ```
 frugl new Qwen/Qwen3-8B --lora 16 --weights q4 --batch 4 --context 512 -o lora.frugl
 frugl plan lora.frugl --backend cuda --budget 6GiB
 ...
-frozen weights in host memory: 333.84 MiB of wte
-  4.50 MiB copied to the GPU per step. At 12 GB/s that takes 0 ms and the GPU waits for 0.4 ms of it
-on a CUDA GPU 6.46 GiB in all, with 19.88 MiB for matmuls outside the arena and 512.00 MiB for CUDA itself
+frozen weights in host memory: 3.89 GiB of wte, q_w, k_w, o_w, gate_w, up_w, down_w
+  7.02 GiB copied to the GPU per step. At 12 GB/s that takes 629 ms and the GPU waits for 1.2 ms of it
+on a CUDA GPU 6.47 GiB in all, with 100.00 MiB for matmuls outside the arena and 512.00 MiB for CUDA itself
 ```
 
 - **What waits.** The frozen weights of a LoRA, stored in f16, bf16, q8 or q4, on an NVIDIA GPU.
 - **What a step copies.** One layer of a weight at a time to the GPU. It reuses that memory for the next layer. Nothing is
   copied back, since a frozen weight never changes. Of the token embedding it copies only the rows of the tokens in the batch.
-- **Your computer's memory.** It holds the weights anyway, from the time it reads their file.
+- **Your computer's memory.** It holds the weights that wait. `--host-memory 8GiB` gives them at most that much and
+  [the rest waits on the disk](#frozen-weights-on-the-disk).
 - **When it copies.** frugl knows the order of all reads before the run. So each copy starts while the GPU still computes with
   earlier weights, as soon as the budget has memory for it.
 - **The time.** `frugl plan` estimates how long the GPU waits for the copies, for the speed of a Tesla T4 and 12 GB/s to the
   GPU.
 
 The planner starts with all weights in host memory and brings back each one that the budget has room for. The last to come
-back are those that free the most for each byte copied. What stays free goes to less recomputation. With `--batch 1` the same
-LoRA plans 5.47 GiB in all with `--budget 5GiB`.
+back are those that free the most for each byte copied. What stays free goes to less recomputation. The planner also starts
+from a step that computes less twice and lets more weights wait for it. It takes the one with less time at that speed. With `--batch 1` the
+same LoRA plans 5.49 GiB in all with `--budget 5GiB`.
 
 Tests check that the step gives the bits of the same step with all weights on the GPU, for the losses, the trained params and
 the optimizer state.
@@ -76,18 +86,18 @@ the optimizer state.
 <a id="frozen-weights-on-the-disk"></a>
 ## Offload the weights to disk when RAM is short
 
-`frugl plan` fits a rank-16 LoRA of a dense 32B model in 6.48 GiB of the GPU, with 6.22 GiB of the computer's memory for the
+`frugl plan` fits a rank-16 LoRA of a dense 32B model in 6.35 GiB of the GPU, with 7.86 GiB of the computer's memory for the
 weights that wait. The rest of them stays on the disk:
 
 ```
 frugl new Qwen/Qwen2.5-32B-Instruct --lora 16 --weights q4 --batch 1 --context 1024 -o lora.frugl
 frugl plan lora.frugl --backend cuda --budget 6GiB --host-memory 8GiB
 ...
-frozen weights in host memory: 15.12 GiB of q_w, up_w, gate_w, down_w
-  30.00 GiB copied to the GPU per step. At 12 GB/s that takes 2684 ms and the GPU waits for 2040.4 ms of it
+frozen weights in host memory: 16.76 GiB of wte, q_w, k_w, v_w, o_w, up_w, gate_w, down_w
+  32.44 GiB copied to the GPU per step. At 12 GB/s that takes 2903 ms and the GPU waits for 2040.4 ms of it
   9.49 GiB of them on the disk: gate_w, down_w
   18.84 GiB read from it per step. At 1 GB/s that takes 20.2 s
-  6.22 GiB of the computer's memory in use, 607.50 MiB of it for what comes from the disk
+  7.86 GiB of the computer's memory in use, 607.50 MiB of it for what comes from the disk
   the program, its data and tokenizer, the compiler, CUDA and up to 2 MiB of weights on their way need memory beside that
 ```
 
@@ -97,8 +107,6 @@ frozen weights in host memory: 15.12 GiB of q_w, up_w, gate_w, down_w
 - **Where they lie.** The weights that have no room there lie in `~/.cache/frugl` or `$XDG_CACHE_HOME/frugl` while it trains.
   Give the variable a folder on your fastest disk.
 - **The time.** frugl reads each layer ahead of the GPU. By the plan above the GPU waits for 2.0 of the 20.2 seconds of reading.
-  The planner also tries to keep all frozen weights off the GPU and to spend that memory on less recomputation. It takes the
-  faster of the two.
 
 Tests check that a step that reads from the disk gives the same bits.
 
@@ -175,7 +183,7 @@ frugl plan full.frugl --backend cuda --budget 14GiB
 ...
 optimizer states and gradients in host memory: 17.92 GiB beside 0 B of frozen weights
   17.93 GiB copied to the GPU and 17.92 GiB back per step. At 12 GB/s that takes 1604 ms and the GPU waits for 190.6 ms of it
-on a CUDA GPU 14.49 GiB in all, with 39.97 MiB for matmuls outside the arena and 512.00 MiB for CUDA itself
+on a CUDA GPU 14.49 GiB in all, with 78.00 MiB for matmuls outside the arena and 512.00 MiB for CUDA itself
 ```
 
 Each param is updated as soon as its last gradient is there. The optimizer states of that param are on the GPU only then. One

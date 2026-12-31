@@ -185,7 +185,7 @@ frugl serve qwen3.8/tune.frugl --load lora/adapter_model.safetensors --tokenizer
 
 On an NVIDIA A10 this took 20,720 MiB of GPU memory and 16.5 GiB of the computer's memory. In 40 steps on
 databricks-dolly-15k with `lr = 2e-4` the loss on held-out chats went from 1.28 to 0.91. The LoRA file has 401 MB. With q8
-weights `--budget 10GiB` plans 10.44 GiB, with 21.18 GiB of the weights in the computer's memory.
+weights `--budget 10GiB` plans 10.46 GiB, with 25.25 GiB of the weights in the computer's memory.
 
 ### Qwen 3.5 with a mixture of experts
 

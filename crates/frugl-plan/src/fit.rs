@@ -352,9 +352,12 @@ impl Fit {
         Ok(self)
     }
 
-    /// This plan with what `most` bytes of host memory have no room for on the
-    /// disk.
-    fn within_host(mut self, most: u64) -> Result<Fit, FitError> {
+    /// This plan with what `most` bytes of host memory, if given, have no room
+    /// for on the disk.
+    fn within_host(mut self, most: Option<u64>) -> Result<Fit, FitError> {
+        let Some(most) = most else {
+            return Ok(self);
+        };
         let names = host::beyond(&self.program, most).map_err(|least| {
             FitError::Schedule(format!(
                 "the step keeps at least {} in the computer's memory. Write --host-memory {}MiB \
@@ -389,10 +392,11 @@ impl Fit {
         Ok(self)
     }
 
-    /// As [`Fit::started_early`], if anything waits in host memory.
-    fn copies_early(self, budget: Option<u64>) -> Result<Fit, FitError> {
+    /// As [`Fit::started_early`] and [`Fit::within_host`], if anything waits in
+    /// host memory.
+    fn copies_early(self, budget: Option<u64>, most: Option<u64>) -> Result<Fit, FitError> {
         match budget {
-            Some(budget) if self.hosted.is_some() => self.started_early(budget),
+            Some(budget) if self.hosted.is_some() => self.started_early(budget)?.within_host(most),
             _ => Ok(self),
         }
     }
@@ -1117,7 +1121,7 @@ impl<'a> Planner<'a> {
     /// empty: it does not look for what other `allow` lines would give.
     pub fn fit_as_allowed(&mut self, budget: Option<u64>, allow: Allow) -> Result<Fit, FitError> {
         let (budget, best) = match self.search(budget, allow)? {
-            Ok(fit) => return fit.copies_early(budget),
+            Ok(fit) => return fit.copies_early(budget, self.host_memory),
             Err(e) => e,
         };
         let best = match self.with_host(budget, allow, best)? {
@@ -1163,6 +1167,7 @@ impl<'a> Planner<'a> {
             (l.room, l.others, l.others_waiting) = (self.room, self.others, self.others_waiting);
             l.made = None;
             l.most_values = most_values;
+            l.host_memory = self.host_memory;
             l.fit_as_allowed(Some(budget), allow)
         });
         self.long = Some(long);
@@ -1172,11 +1177,6 @@ impl<'a> Planner<'a> {
             Some(Err(FitError::TooBig { best, .. })) => Err(*best),
             Some(Err(e)) => return Err(e),
         };
-        if let (Ok(f), Some(most)) = (&fit, self.host_memory)
-            && f.hosted.is_some()
-        {
-            fit = Ok(f.clone().within_host(most)?);
-        }
         let (Ok(f) | Err(f)) = &mut fit;
         let values = f.hosted.as_ref().map_or(0, |h| h.values);
         if values > most_values {
@@ -1247,7 +1247,7 @@ impl<'a> Planner<'a> {
             return Ok(Err(best));
         }
         let small = match self.search(Some(budget), allow)? {
-            Ok(fit) => return Ok(Ok(fit.copies_early(Some(budget))?)),
+            Ok(fit) => return Ok(Ok(fit.copies_early(Some(budget), self.host_memory)?)),
             Err((_, small)) => small,
         };
         let fit = self.with_host(budget, allow, small)?;
@@ -1322,19 +1322,17 @@ impl<'a> Planner<'a> {
     }
 
     /// As [`Planner::with_few_on_host`], within [`Planner::host_memory`] if
-    /// that is given. Then the plan with every frozen weight in host memory or
-    /// on the disk is tried too, as the GPU can have more room for less
-    /// recomputation than the copies cost. The faster one is taken.
+    /// that is given. The plan with every frozen weight in host memory or on the
+    /// disk is tried too, as the GPU can have more room for less recomputation
+    /// than the copies cost. The faster one is taken.
     fn with_host(
         &mut self,
         budget: u64,
         allow: Allow,
         best: Fit,
     ) -> Result<Result<Fit, Fit>, FitError> {
-        let Some(most) = self.host_memory else {
-            return self.with_few_on_host(budget, allow, best);
-        };
-        if self.target == Target::Cpu {
+        let most = self.host_memory;
+        if most.is_some() && self.target == Target::Cpu {
             return self.with_all_on_disk(budget, allow, best);
         }
         let few = match self.with_few_on_host(budget, allow, best.clone())? {
@@ -1348,12 +1346,20 @@ impl<'a> Planner<'a> {
         let every = best.clone().waiting(&names, self.others_waiting)?;
         let mut room = budget + best.total_bytes().saturating_sub(every.total_bytes());
         for _ in 0..40 {
-            let Ok(less) = self.search(Some(room), allow)? else {
+            let Ok(mut plan) = self.search(Some(room), allow)? else {
                 break;
             };
-            let less = less.waiting(&names, self.others_waiting)?;
-            let over = less.total_bytes().saturating_sub(budget);
+            let every = plan.clone().waiting(&names, self.others_waiting)?;
+            let over = every.total_bytes().saturating_sub(budget);
             if over == 0 {
+                let all = host::by_cost(&every).into_iter();
+                let (mut names, states): (Vec<_>, Vec<_>) = all.partition(frozen);
+                let weights = names.len();
+                names.extend(states);
+                // Each try is a copy of the plan and has no use for its graph.
+                let graph = std::mem::take(&mut plan.graph);
+                let mut less = self.bring_back(&plan, every, &mut names, weights, budget)?;
+                less.graph = graph;
                 // More weights off the GPU can need more host memory.
                 let less = less.started_early(budget)?.within_host(most);
                 return Ok(Ok(match less {
@@ -1446,31 +1452,9 @@ impl<'a> Planner<'a> {
                 few = n + 1;
             }
         }
-        let mut left = names.len();
+        let left = names.len();
         names.append(&mut states);
-        // Most tries end as the one before did. So the next ones run at the
-        // same time, each as if all before it end so too.
-        let mut fits = true;
-        while left > 0 {
-            let without = |n: usize| match fits {
-                true => [&names[..left - n], &names[left..]].concat(),
-                false => [&names[..left - n], &names[left - n + 1..]].concat(),
-            };
-            let tries: Vec<Vec<String>> = (1..=threads().min(left)).map(without).collect();
-            let made = each(&tries, |names| waiting(names));
-            for (some, with) in tries.into_iter().zip(made) {
-                left -= 1;
-                let as_before = fits;
-                fits = with.total_bytes() <= budget;
-                if fits {
-                    (names, fit) = (some, with);
-                }
-                if fits != as_before {
-                    break;
-                }
-            }
-        }
-        check(&fit.program, &fit.plan, &best.program, self.target)?;
+        let mut fit = self.bring_back(&best, fit, &mut names, left, budget)?;
         // What the weights free beyond the budget may save recomputation.
         let room = budget + best.total_bytes().saturating_sub(fit.total_bytes());
         if let Ok(less) = self.search(Some(room), allow)? {
@@ -1481,6 +1465,45 @@ impl<'a> Planner<'a> {
         }
         fit.graph = graph;
         Ok(Ok(fit.started_early(budget)?))
+    }
+
+    /// `fit`, which is `plan` with `names` in host memory, with each of the first
+    /// `left` of them back on the GPU that `budget` has room for, the last first.
+    /// Removes those from `names`.
+    fn bring_back(
+        &self,
+        plan: &Fit,
+        mut fit: Fit,
+        names: &mut Vec<String>,
+        mut left: usize,
+        budget: u64,
+    ) -> Result<Fit, FitError> {
+        // Most tries end as the one before did. So the next ones run at the
+        // same time, each as if all before it end so too.
+        let mut fits = true;
+        while left > 0 {
+            let without = |n: usize| match fits {
+                true => [&names[..left - n], &names[left..]].concat(),
+                false => [&names[..left - n], &names[left - n + 1..]].concat(),
+            };
+            let tries: Vec<Vec<String>> = (1..=threads().min(left)).map(without).collect();
+            let made = each(&tries, |names| {
+                plan.clone().try_waiting(names, self.others_waiting)
+            });
+            for (some, with) in tries.into_iter().zip(made) {
+                left -= 1;
+                let as_before = fits;
+                fits = with.total_bytes() <= budget;
+                if fits {
+                    (*names, fit) = (some, with);
+                }
+                if fits != as_before {
+                    break;
+                }
+            }
+        }
+        check(&fit.program, &fit.plan, &plan.program, self.target)?;
+        Ok(fit)
     }
 
     /// Plans the step within `budget` bytes, if given, as [`fit_for`] does.

@@ -72,7 +72,7 @@ The last line of the output is what the card needs with CUDA. For your own model
 
 <a id="keep-the-weights-of-an-8b-model-in-bf16"></a>
 **Train without 4-bit weights.** Most models come in bf16, 2 bytes for each number. For Qwen3-8B that is 16.4 GB.
-On a card with 16 GB the plan is 13.95 GiB and 3.41 GiB of the weights wait in your computer:
+On a card with 16 GB the plan is 14.33 GiB, computes nothing twice and 10.16 GiB of the weights wait in your computer:
 
 ```
 frugl new Qwen/Qwen3-8B --lora 16 --chat --batch 1 --context 1024 -o qwen3-8b.frugl

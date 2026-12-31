@@ -2756,7 +2756,7 @@ fn two_gpus_choose_as_measured_with_smollm2() {
         std::fs::write(dir.join("a.frugl"), src).unwrap();
     };
     let says = [
-        "so each GPU trains a copy of it with weights in host memory. That trains about 1.9 times \
+        "so each GPU trains a copy of it with weights in host memory. That trains about 2.0 times \
          as many rows a second as its layers split over two",
         "On a computer with less than 707.62 MiB `frugl train` splits the layers",
         "\nGPU 0, layers 0 to 14: ",

@@ -728,7 +728,7 @@ no-rewrite
   code: crates/frugl-sched/src/schedule.rs temp un wide_sum
   code: crates/frugl-plan/src/bound.rs fuses new transient
   code: crates/frugl-plan/src/cut.rs choose edge max_flow new push reaches
-  code: crates/frugl-plan/src/fit.rs after all_waiting allow_lines beside bound bytes bytes_of check
+  code: crates/frugl-plan/src/fit.rs after all_waiting allow_lines beside bound bring_back bytes bytes_of check
   code: crates/frugl-plan/src/fit.rs count count_first counting describe distinct each earliest
   code: crates/frugl-plan/src/fit.rs extra_flops finish first first_that_fits fit fit_as_allowed
   code: crates/frugl-plan/src/fit.rs fit_for fit_like fmt fmt_flops graph groups host_memory int8_bytes is_empty
