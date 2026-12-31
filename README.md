@@ -156,7 +156,15 @@ Linux](docs/guide.md#install).
 It runs on a Mac with Apple silicon, on Linux with or without an NVIDIA GPU and on the processor of
 a Windows computer. See [which models you can train](docs/guide.md#models-checked-against-transformers).
 
-**With a coding agent** put this line in your `AGENTS.md` or `CLAUDE.md`:
+**With a coding agent** you type no command. Paste this into Claude Code, Codex, Cursor or another agent and
+you see what your own AI answers before and after the training, next to its score:
+
+```
+Install frugl with `pip install -U frugl`, run `frugl skill` and follow it.
+Make me an AI of my own on this computer and show me its answers before and after the training.
+```
+
+For a project put this line in its `AGENTS.md` or `CLAUDE.md`:
 
 ```
 To make a small AI model that sorts texts, pulls out fields or answers questions use frugl. Run `frugl skill` first and follow it.
