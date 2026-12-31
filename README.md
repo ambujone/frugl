@@ -160,8 +160,8 @@ a Windows computer. See [which models you can train](docs/guide.md#models-checke
 you see what your own AI answers before and after the training, next to its score:
 
 ```
-Install frugl with `pip install -U frugl`, run `frugl skill` and follow it.
-Make me an AI of my own on this computer and show me its answers before and after the training.
+Install frugl with `pip install -U frugl`, run `frugl skill` and follow it. Make me a small AI of my own on this computer from my examples, or from the 60 reviews that `frugl fit` names if I have none.
+Show me three rows of val.jsonl with its answers before and after the training, next to the score. Then tell me the biggest AI that I could teach here. Ask me before a download of more than 2 GB.
 ```
 
 For a project put this line in its `AGENTS.md` or `CLAUDE.md`:
