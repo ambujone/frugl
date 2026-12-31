@@ -48,6 +48,7 @@ mod learns;
 mod limits;
 mod lora;
 mod modelfile;
+pub mod names;
 mod native;
 mod nfc;
 pub use nfc::nfc;
@@ -632,7 +633,7 @@ pub fn missing_hint(module: &Module, dir: &Path, files: &[&Missing]) -> Option<S
              tokens, and docs/use-a-model-from-hugging-face.md shows how to get {it}"
         ));
     }
-    let tokenizer = dir.join("tokenizer.json");
+    let tokenizer = names::model_file(dir, names::TOKENIZER);
     if let Some(f) = (files.iter())
         .find(|f| f.extension().is_some_and(|e| e == "bin"))
         .filter(|_| tokenizer.exists())

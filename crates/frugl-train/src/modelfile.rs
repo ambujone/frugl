@@ -5,6 +5,7 @@
 //! and tells Llama 3 today's date. So the Modelfile says what [`Template`]
 //! writes, in the template language of Go.
 
+use crate::names::{TOKENIZER, model_file};
 use crate::{Message, Role, Template, Tokenizer, Told};
 use std::path::Path;
 
@@ -24,7 +25,7 @@ pub fn modelfile(
     system: Option<&str>,
     temperature: f64,
 ) -> Result<String, String> {
-    let path = dir.join("tokenizer.json");
+    let path = model_file(dir, TOKENIZER);
     let tk = Tokenizer::read(&path)?;
     let template = Told::find(&path, &tk)?;
     // Ollama writes the first token itself if the tokenizer does.
@@ -56,7 +57,7 @@ pub fn modelfile(
 /// Whether `frugl export --gguf --modelfile` can write the model in `dir` for
 /// Ollama. Without a tokenizer.json only its config says so.
 pub fn runs_in_ollama(dir: &Path) -> Result<(), String> {
-    let tokenizer = dir.join("tokenizer.json").exists();
+    let tokenizer = model_file(dir, TOKENIZER).exists();
     crate::hf::known_gguf(dir, tokenizer)?;
     if tokenizer {
         modelfile(dir, "", None, 0.0)?;

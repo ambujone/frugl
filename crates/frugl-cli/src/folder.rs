@@ -3,17 +3,16 @@
 
 use crate::{shell_arg, table};
 use frugl_train::json::{Json, quote};
+use frugl_train::names::{TOKENIZER, model_file};
 use std::path::{Path, PathBuf};
 
 /// The program in such a folder.
 pub const PROGRAM: &str = "job.frugl";
 
-const TOKENIZER: &str = "tokenizer.json";
-
 /// The file that the training of the folder `dir` saves: the learned params of
 /// an open model, or a tiny model, which has no tokenizer.
 pub fn saved(dir: &Path) -> PathBuf {
-    dir.join(match dir.join(TOKENIZER).is_file() {
+    dir.join(match model_file(dir, TOKENIZER).is_file() {
         true => "learned.safetensors",
         false => "mine.ck",
     })
@@ -148,7 +147,7 @@ pub fn files(args: Vec<String>) -> Vec<String> {
     }
     let text = |p: PathBuf| p.display().to_string();
     let load = ("--load", text(saved(dir)));
-    let tokenizer = ("--tokenizer", text(dir.join(TOKENIZER)));
+    let tokenizer = ("--tokenizer", text(model_file(dir, TOKENIZER)));
     let mut more = match cmd.as_str() {
         "status" => return [vec![cmd.clone(), load.1], rest.to_vec()].concat(),
         "check" | "plan" => vec![],
@@ -277,7 +276,7 @@ pub fn same_system(args: &[String]) -> Result<(), String> {
 pub fn command(cmd: &str, path: &str, load: &Path, tokenizer: Option<&Path>) -> Option<String> {
     let path = Path::new(path);
     let dir = path.parent().filter(|d| !d.as_os_str().is_empty())?;
-    let own = Some(dir.join(TOKENIZER)).filter(|t| t.is_file());
+    let own = Some(model_file(dir, TOKENIZER)).filter(|t| t.is_file());
     (path.ends_with(PROGRAM) && load == saved(dir) && tokenizer == own.as_deref())
         .then(|| format!("frugl {cmd} {}", shell_arg(&dir.display().to_string())))
 }

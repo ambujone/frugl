@@ -6,6 +6,7 @@ use crate::{file_error, from_disk, interrupt, kinds, pictures, shell_arg};
 use frugl_codegen_c::{CC, GemmLib};
 use frugl_front::Module;
 use frugl_train::Device;
+use frugl_train::names::{CONFIG, TOKENIZER, model_file};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -305,7 +306,7 @@ impl<'a> Common<'a> {
                                 tokenizer.json of an instruct model, whose chat template turns \
                                 them into tokens";
                     // `frugl new` puts the one of the model there.
-                    let here = dir.join("tokenizer.json");
+                    let here = model_file(dir, TOKENIZER);
                     match here.is_file() {
                         true => format!(
                             "{need}. Such as:\n  --tokenizer {}",
@@ -384,7 +385,7 @@ impl<'a> Common<'a> {
             "the program starts from no model that reads pictures. Write it with \
              `frugl new MODEL --chat --images`",
         )?);
-        let config = weights.with_file_name("config.json");
+        let config = model_file(crate::dir_of(&weights), CONFIG);
         let bytes = std::fs::read(&config).map_err(|e| {
             let e = file_error(&config, &e);
             format!("{e}. It says how the model reads pictures, so put that of the model there")
@@ -822,7 +823,7 @@ pub fn check_output(
     let model = model.map(|c| program_dir(program).join(c));
     for file in model.as_deref().into_iter().chain(o.tokenizer) {
         let beside = crate::dir_of(file);
-        inputs.extend(crate::export::MODEL_META.map(|name| beside.join(name)));
+        inputs.extend(crate::export::model_meta(beside).map(|name| beside.join(name)));
     }
     inputs.extend(o.tokenizer.map(Path::to_path_buf));
     // The commands of `reward` and `agent` name their scripts, such as

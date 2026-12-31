@@ -84,7 +84,7 @@ impl Check {
     /// llama.cpp to compare with.
     pub fn new(file: Option<&Path>, model: &Path, t: &Trainer) -> Result<Check, String> {
         llama::find()?;
-        let path = model.join("tokenizer.json");
+        let path = frugl_train::names::model_file(model, "tokenizer.json");
         let tk = Tokenizer::read(&path)?;
         let template = Told::find(&path, &tk)?;
         let stops = template.stops(&tk)?;

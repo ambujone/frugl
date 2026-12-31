@@ -72,7 +72,7 @@ fn answer(messages: &[Message]) -> &str {
 /// the most tokens of an answer, or nothing if there is no question that
 /// `frugl sample` can ask.
 pub fn write_questions(dir: &Path) -> Result<Option<usize>, String> {
-    let tk_path = dir.join("tokenizer.json");
+    let tk_path = frugl_train::names::model_file(dir, "tokenizer.json");
     let tk = Tokenizer::read(&tk_path)?;
     let template = Told::find(&tk_path, &tk)?;
     let (train, kept) = (chats(dir, "train.jsonl")?, chats(dir, "val.jsonl")?);

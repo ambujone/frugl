@@ -4,6 +4,7 @@
 use super::{Refusal, WEIGHTS};
 use crate::fit::{self, Room};
 use crate::hub::{self, Hub, Miss};
+use frugl_train::names::{CONFIG, INDEX, TOKENIZER, WEIGHTS as WEIGHT_FILE, model_file, name_of};
 use frugl_train::{Lora, NewOptions, Told, Tune};
 use std::path::Path;
 
@@ -75,7 +76,7 @@ fn room(id: &mut String, bytes: &mut u64, limit: Option<u64>) -> Result<Room, Re
         }
     };
     can_train_kind(&dir).map_err(|e| kind(id, &e, base))?;
-    let text = frugl_train::template_text(&dir.join("tokenizer.json"));
+    let text = frugl_train::template_text(&model_file(&dir, TOKENIZER));
     match text.and_then(|t| t.as_deref().map(Told::known).transpose()) {
         Ok(Some(_)) => {}
         Ok(None) => {
@@ -105,7 +106,8 @@ fn can_train_files(repo: &hub::Repo) -> Result<(), Refusal> {
             ..Refusal::new(text.into())
         })
     };
-    let weights = repo.has("model.safetensors") || repo.has("model.safetensors.index.json");
+    let has = |f| repo.has(name_of(|f| repo.has(f), f));
+    let weights = has(WEIGHT_FILE) || has(INDEX);
     if repo.has("adapter_config.json") && !weights {
         return refuse(
             "This is an add-on for another model (a LoRA) and not a whole model. frugl trains \
@@ -118,13 +120,13 @@ fn can_train_files(repo: &hub::Repo) -> Result<(), Refusal> {
              Use the original model that they were made from.",
         );
     }
-    if !weights || !repo.has("config.json") {
+    if !weights || !has(CONFIG) {
         return refuse(
             "This model does not have the files that frugl trains: a config.json and weights \
              in the safetensors format.",
         );
     }
-    if repo.find("tokenizer.json").is_none() {
+    if repo.find(name_of(|f| repo.has(f), TOKENIZER)).is_none() {
         return refuse("This model has no tokenizer.json. frugl needs that file to read text.");
     }
     let task = NOT_CHAT.iter().find(|t| Some(t.0) == repo.task.as_deref());
@@ -139,7 +141,7 @@ fn can_train_files(repo: &hub::Repo) -> Result<(), Refusal> {
 /// Whether frugl writes a program that trains the model in `dir`, or the
 /// error of `frugl new`.
 fn can_train_kind(dir: &Path) -> Result<(), String> {
-    let path = dir.join("config.json");
+    let path = model_file(dir, CONFIG);
     let config = std::fs::read(&path).map_err(|e| crate::file_error(&path, &e))?;
     let new = NewOptions {
         batch: 1,

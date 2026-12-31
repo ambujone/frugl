@@ -7,6 +7,7 @@ use super::run::{LEARNED, Phase, SYSTEM, error_of};
 use crate::http::HttpError;
 use crate::hub;
 use frugl_train::json::{Json, quote};
+use frugl_train::names;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
@@ -47,7 +48,7 @@ impl Chat {
         let output = File::create(dir.join(OUTPUT)).map_err(io)?;
         let server = Command::new(std::env::current_exe().map_err(io)?)
             .args(["serve", "model.frugl", "--load", LEARNED])
-            .args(["--tokenizer", "tokenizer.json", "--stop-with-stdin"])
+            .args(["--tokenizer", tokenizer_of(dir), "--stop-with-stdin"])
             // The page does not say where a server keeps its chats.
             .args(["--disk", "none"])
             .args(["--port", &port.to_string()])
@@ -75,6 +76,11 @@ impl Chat {
     }
 }
 
+/// The name of the tokenizer of the run in `dir`.
+fn tokenizer_of(dir: &Path) -> &'static str {
+    names::name_of(|f| dir.join(f).exists(), names::TOKENIZER)
+}
+
 /// The error of a command that read the model of the run in `dir` in words
 /// for the page, if it comes from a change in that folder.
 pub fn changed(dir: &Path, error: &str) -> Option<String> {
@@ -84,7 +90,7 @@ pub fn changed(dir: &Path, error: &str) -> Option<String> {
         return Some(text.into());
     }
     let weights = hub::weight_files(dir).unwrap_or_else(|_| vec!["model.safetensors".into()]);
-    let files = ["model.frugl", LEARNED, "tokenizer.json"].map(String::from);
+    let files = ["model.frugl", LEARNED, tokenizer_of(dir)].map(String::from);
     let files = [files.to_vec(), weights].concat();
     let gone = files.iter().find(|f| !dir.join(f).exists())?;
     Some(format!(

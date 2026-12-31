@@ -3182,7 +3182,7 @@ fn too_many_experts(waiting: u64, memory: u64) -> Option<String> {
 /// The most tokens that the model in directory `dir` takes, if its config
 /// says so.
 pub fn longest_context(dir: &str) -> Result<Option<usize>, String> {
-    let config = Path::new(dir).join("config.json");
+    let config = frugl_train::names::model_file(Path::new(dir), "config.json");
     frugl_train::hf_longest(&model_config("serve", &config)?)
         .map_err(|e| format!("{}: {e}", config.display()))
 }

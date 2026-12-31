@@ -8,6 +8,7 @@ use crate::sample::{open_params, with_logits};
 use crate::{file_error, first_lines, hub, kinds, partner, pictures, predict, serve};
 use frugl_front::Module;
 use frugl_train::Device;
+use frugl_train::names::{CONFIG, INDEX, TOKENIZER, WEIGHTS, model_file, name_of};
 use std::path::Path;
 
 /// The temperature of `frugl chat`. Small instruct models write better
@@ -225,12 +226,7 @@ fn look(
 
 /// The files of a Hugging Face model's directory that `frugl chat` and
 /// `frugl serve` read.
-const MODEL_FILES: [&str; 4] = [
-    "config.json",
-    "model.safetensors",
-    "tokenizer.json",
-    "tokenizer_config.json",
-];
+const MODEL_FILES: [&str; 4] = [CONFIG, WEIGHTS, TOKENIZER, "tokenizer_config.json"];
 
 /// The bytes of `config`, the config.json of a model directory, for
 /// command `cmd`.
@@ -300,10 +296,10 @@ impl ChatModel {
         };
         let shows_none = || format!("this frugl {cmd} reads no pictures, as {without}");
         if dir.is_dir() {
-            let config = dir.join("config.json");
+            let config = model_file(dir, CONFIG);
             let bytes = model_config(cmd, &config)?;
-            let index = dir.join("model.safetensors.index.json");
-            let sharded = index.exists() && !dir.join("model.safetensors").exists();
+            let (index, whole) = (model_file(dir, INDEX), model_file(dir, WEIGHTS));
+            let sharded = index.exists() && !whole.exists();
             let longest = frugl_train::hf_longest(&bytes)
                 .map_err(|e| format!("{}: {e}", config.display()))?
                 .unwrap_or(usize::MAX);
@@ -322,11 +318,7 @@ impl ChatModel {
                 lora: o.lora.cloned(),
                 tune: frugl_train::Tune::Text,
             };
-            let weights = if sharded {
-                index
-            } else {
-                dir.join("model.safetensors")
-            };
+            let weights = if sharded { index } else { whole };
             let vision = frugl_train::Vision::new(&bytes).and_then(|v| match image_tokens {
                 0 => Err(shows_none()),
                 _ => Ok(v),
@@ -354,18 +346,22 @@ impl ChatModel {
             program = dir.join("chat.frugl").display().to_string();
             load = o.load.map_or(weights, Path::to_path_buf);
             // Qwen 4 has these files in a directory of their own.
-            let own = ["tokenizer.json", "tokenizer-compat/tokenizer.json"].map(|f| dir.join(f));
+            let compat = dir.join("tokenizer-compat/tokenizer.json");
+            let own = [model_file(dir, TOKENIZER), compat];
             let own = own.iter().find(|f| f.exists()).unwrap_or(&own[0]);
             let file = o.tokenizer.unwrap_or(own).to_path_buf();
-            let template = ["chat_template.jinja", "tokenizer_config.json"]
-                .iter()
-                .any(|f| file.with_file_name(f).exists());
+            // A tekken.json comes without one.
+            let template = file.ends_with("tekken.json")
+                || ["chat_template.jinja", "tokenizer_config.json"]
+                    .iter()
+                    .any(|f| file.with_file_name(f).exists());
+            let named = |name| name_of(|f| dir.join(f).exists(), name);
             let missing: Vec<&str> = [
                 (
                     !need_weights || o.load.is_some() || load.exists(),
-                    "model.safetensors",
+                    named(WEIGHTS),
                 ),
-                (o.tokenizer.is_some() || file.exists(), "tokenizer.json"),
+                (o.tokenizer.is_some() || file.exists(), named(TOKENIZER)),
                 // A score of choices reads no conversations.
                 (template || cmd == "score", "tokenizer_config.json"),
             ]
@@ -373,12 +369,17 @@ impl ChatModel {
             .filter_map(|&(found, f)| (!found).then_some(f))
             .collect();
             if !missing.is_empty() {
+                // Mistral's own files hold no template.
+                let own = named(TOKENIZER) != TOKENIZER;
+                let files = &MODEL_FILES[..if own { 3 } else { 4 }];
+                let files: Vec<&str> = files.iter().map(|f| named(f)).collect();
                 return Err(format!(
                     "{path} has no {}. frugl {cmd} needs these files from the model's Hugging \
                      Face page: {}. Weights split across several files need \
-                     model.safetensors.index.json and every file it names",
+                     {} and every file it names",
                     missing.join(" and no "),
-                    MODEL_FILES.join(", ")
+                    files.join(", "),
+                    named(INDEX)
                 ));
             }
             tokenizer = Some(file);

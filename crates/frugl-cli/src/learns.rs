@@ -76,7 +76,7 @@ pub fn command(name: &str, args: &[String]) -> Result<(), String> {
         program_dir(path)
     };
     let own = o.tokenizer.map(PathBuf::from);
-    let tokenizer = own.unwrap_or_else(|| dir.join("tokenizer.json"));
+    let tokenizer = own.unwrap_or_else(|| frugl_train::names::model_file(dir, "tokenizer.json"));
     if !tokenizer.is_file() {
         return Err(format!(
             "{} is not there. Name the tokenizer.json of the model with --tokenizer FILE",
