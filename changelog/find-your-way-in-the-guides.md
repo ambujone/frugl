@@ -1,0 +1,1 @@
+- Find your way in the guides: every guide page has the list of all guides, its headings, a search, a copy button on each command and a link on each heading, on a phone and on a laptop.
