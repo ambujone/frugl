@@ -19,78 +19,75 @@
 <meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="#0f0f11">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
-<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Train on preferences", "description": "Fine-tune an LLM with DPO on pairs of a better and a worse reply. Use the preference files of OpenAI or TRL and start from an example with 100 pairs.", "url": "https://ambujone.github.io/frugl/preferences.html", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}</script>
-<style>
-  :root { --fg: #f4f4f5; --muted: #a9a9b0; --bg: #0f0f11; --card: #19191d; --line: #2e2e34; --axis: #5c5c64; --link: #8fc1f7;
-    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color-scheme: dark; }
-  *, ::before, ::after { box-sizing: border-box; }
-  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; scroll-padding-top: 84px; }
-  body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
-  .wrap { max-width: 820px; margin: 0 auto; padding: 0 16px; }
-  a { color: var(--link); text-underline-offset: 2px; }
-  h1, h2, h3 { font-weight: 800; letter-spacing: -0.03em; line-height: 1.12; text-wrap: balance; }
-  h1 { font-size: clamp(32px, 5.4vw, 50px); margin: 24px 0 20px; }
-  h2 { font-size: clamp(25px, 3.6vw, 32px); margin: 48px 0 12px; }
-  h3 { font-size: 21px; margin: 32px 0 8px; }
-  p, ul, ol { margin: 12px 0; }
-  li { margin: 6px 0; }
-  code { font-family: var(--mono); font-size: 0.9em; background: var(--card); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere; }
-  pre { margin: 14px 0; padding: 14px 16px; background: #0b0b0d; border: 1px solid var(--line); border-radius: 12px; overflow-x: auto; line-height: 1.5; }
-  pre code { background: none; padding: 0; font-size: 13px; overflow-wrap: normal; }
-  .table { overflow-x: auto; margin: 16px 0; }
-  table { border-collapse: collapse; font-size: 16px; }
-  th, td { text-align: left; vertical-align: top; padding: 8px 16px 8px 0; border-bottom: 1px solid var(--line); min-width: 90px; }
-  blockquote { margin: 14px 0; padding: 2px 16px; border-left: 3px solid var(--axis); }
-  img { max-width: 100%; height: auto; }
-  sub { vertical-align: baseline; font-size: 14px; line-height: 1.45; color: var(--muted); }
-  :focus-visible { outline: 3px solid #3f8fe8; outline-offset: 2px; }
-  header { position: sticky; top: 0; z-index: 1; background: var(--bg); }
-  header::after { content: ""; display: block; height: 3px; background: linear-gradient(90deg, #3f8fe8 0 40%, #f47230 40% 80%, #00b894 80%); }
-  nav { display: flex; flex-wrap: wrap; align-items: center; gap: 0 clamp(12px, 3vw, 24px); font-size: 16px; }
-  nav.wrap { padding-top: 8px; padding-bottom: 8px; }
-  nav a { color: var(--fg); text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; }
-  nav a:hover { text-decoration: underline; }
-  nav .brand { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; gap: 8px; margin-right: auto; }
-  .brand svg { width: 34px; height: 34px; }
-  @media print { header { position: static; } }
-  footer { margin: 64px 0 0; padding: 20px 0 40px; border-top: 1px solid var(--line); font-size: 15px; color: var(--muted); }
-</style>
+<link rel="stylesheet" href="guides.css">
+<script src="guides.js" defer></script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Train an LLM on preferences (DPO)", "description": "Fine-tune an LLM with DPO on pairs of a better and a worse reply. Use the preference files of OpenAI or TRL and start from an example with 100 pairs.", "url": "https://ambujone.github.io/frugl/preferences.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/preferences.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T15:45:37+07:00", "dateModified": "2026-12-31T08:42:08Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Train an LLM on preferences (DPO)", "item": "https://ambujone.github.io/frugl/preferences.html"}]}]}</script>
 </head>
 <body>
+<a class="skip" href="#text">Go to the text</a>
 <header>
-<nav class="wrap" aria-label="Page">
-  <a class="brand" href="https://ambujone.github.io/frugl/"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2.5" y="9" width="7.5" height="14" rx="1.6" fill="#3f8fe8"/><rect x="11" y="9" width="9" height="14" rx="1.6" fill="#f47230"/><rect x="21" y="9" width="4.5" height="14" rx="1.6" fill="#00b894"/><rect x="27.3" y="5" width="2.2" height="22" rx="1.1" fill="#ffffff"/></svg>frugl</a>
-  <a href="https://ambujone.github.io/frugl/#guides">Guides</a>
-  <a href="install.html">Install</a>
-  <a href="https://github.com/ambujone/frugl">GitHub</a>
-</nav>
+<div class="top">
+<a class="brand" href="https://ambujone.github.io/frugl/" aria-label="frugl, the front page"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2.5" y="9" width="7.5" height="14" rx="1.6" fill="#3f8fe8"/><rect x="11" y="9" width="9" height="14" rx="1.6" fill="#f47230"/><rect x="21" y="9" width="4.5" height="14" rx="1.6" fill="#00b894"/><rect x="27.3" y="5" width="2.2" height="22" rx="1.1" fill="#ffffff"/></svg><span>frugl</span></a>
+<button type="button" popovertarget="guides">Guides</button>
+<button type="button" popovertarget="contents">On this page</button>
+<button type="button" id="find" aria-label="Search the guides"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4.5 4.5"/></svg><span>Search the guides</span><kbd>/</kbd></button>
+<nav aria-label="Site"><a href="guide.html">Guides</a><a href="install.html">Install</a><a href="https://github.com/ambujone/frugl">GitHub</a></nav>
+</div>
 </header>
-<div class="wrap">
-<main>
-<h1 id="train-on-preferences">Train on preferences</h1>
-<p>You show pairs of replies and your model learns to write the better kind.
-Run the commands in the folder that <a href="install.html#get-the-examples">holds <code>examples</code></a>.</p>
-<h2 id="training-on-preferences-dpo">Training on preferences (DPO)</h2>
-<p><a href="write-your-own-loss.html">Write your own loss function</a> shows how to start with any loss.</p>
+<div class="page">
+<nav id="guides" popover aria-label="Guides">
+<a class="all" href="guide.html">All guides in one list</a>
+<details><summary>Start here</summary><ul><li><a href="install.html">Install frugl</a></li><li><a href="quick-start.html">Your first fine-tune</a></li><li><a href="own-your-ai.html">Build an AI that you own</a></li><li><a href="frugl-app.html">Train without code</a></li><li><a href="commands.html">All commands</a></li></ul></details>
+<details><summary>Teach it your data</summary><ul><li><a href="train-on-your-spreadsheet.html">Excel and CSV files</a></li><li><a href="sort-into-labels.html">Sort texts into labels</a></li><li><a href="fine-tune-on-your-chats.html">Your chats</a></li><li><a href="run-your-model-in-ollama.html">A model in Ollama</a></li><li><a href="openai-fine-tuning-file.html">Your OpenAI file</a></li><li><a href="fine-tune-on-a-mac.html">On a Mac</a></li><li><a href="teach-your-data.html">Files, facts and scans</a></li><li><a href="train-on-numbers.html">Tables of numbers</a></li><li><a href="see-what-it-learns.html">See what it will learn</a></li><li><a href="did-it-learn.html">Test what it learned</a></li></ul></details>
+<details open><summary>Ways to train</summary><ul><li><a href="lora.html">LoRA and QLoRA</a></li><li><a href="reward.html">Rewards (GRPO)</a></li><li><a href="preferences.html" aria-current=page>Preferences (DPO)</a></li><li><a href="write-your-own-loss.html">Your own loss</a></li><li><a href="train-from-scratch.html">From scratch</a></li><li><a href="stop-and-go-on.html">Resume and fix NaN</a></li></ul></details>
+<details><summary>Fit your memory</summary><ul><li><a href="will-it-fit.html">Will it fit your GPU?</a></li><li><a href="check-the-memory.html">Memory to fine-tune</a></li><li><a href="memory-planning.html">Plan the memory</a></li><li><a href="more-than-your-card-holds.html">Larger than your GPU</a></li><li><a href="run-in-4-bits.html">8 and 4 bits</a></li><li><a href="memory-measured.html">Planned and measured</a></li><li><a href="how-the-planner-works.html">How the planner works</a></li></ul></details>
+<details><summary>Pick a model</summary><ul><li><a href="newest-models.html">The newest LLMs</a></li><li><a href="run-qwen.html">Qwen</a></li><li><a href="run-gemma-llama-and-more.html">Gemma, Llama and more</a></li><li><a href="use-a-model-from-hugging-face.html">Any model of Hugging Face</a></li><li><a href="add-a-model.html">Add a new model</a></li></ul></details>
+<details><summary>Use your model</summary><ul><li><a href="chat.html">Chat in the terminal</a></li><li><a href="chat-templates.html">Chat templates</a></li><li><a href="use-your-llm-in-your-app.html">Call it from your app</a></li><li><a href="serve.html">Serve it as an API</a></li><li><a href="serve-in-detail.html">Server settings</a></li><li><a href="connect-your-tools.html">Open WebUI and LangChain</a></li><li><a href="export.html">GGUF, Ollama and PyTorch</a></li></ul></details>
+<details><summary>Pick where it runs</summary><ul><li><a href="use-your-graphics-card.html">Your graphics card</a></li><li><a href="nvidia-in-detail.html">NVIDIA in detail</a></li><li><a href="use-your-processor.html">Your processor</a></li><li><a href="train-on-two-gpus.html">Two GPUs</a></li><li><a href="train-on-two-computers.html">Two computers</a></li><li><a href="train-here-finish-there.html">Move a run</a></li><li><a href="train-in-a-web-page.html">In a web page</a></li><li><a href="your-ai-on-a-chip.html">On a microcontroller</a></li><li><a href="add-a-backend.html">Add a new chip</a></li></ul></details>
+<p class="site"><a href="install.html">Install</a><a href="https://github.com/ambujone/frugl">GitHub</a></p>
+</nav>
+<nav id="contents" popover aria-labelledby="contents-title">
+<p id="contents-title">On this page</p>
+<ul>
+<li><a href="#text">Top of the page</a></li>
+<li><a href="#training-on-preferences-dpo">Training on preferences (DPO)</a></li>
+<li class=sub><a href="#the-format-of-a-dpo-dataset">The format of a DPO dataset</a></li>
+<li class=sub><a href="#a-dpo-program-for-your-model">A DPO program for your model</a></li>
+<li class=sub><a href="#compared-with-trl">Compared with TRL</a></li>
+</ul>
+</nav>
+<main id="text">
+<nav class="crumbs" aria-label="Where you are"><ol><li><a href="https://ambujone.github.io/frugl/">frugl</a></li><li><a href="guide.html">Guides</a></li></ol></nav>
+<h1 id="train-an-llm-on-preferences-dpo">Train an LLM on preferences (DPO)</h1>
+<a id="train-on-preferences"></a>
+<p><strong>You show pairs of replies and your model learns to write the better kind.</strong> The example trains SmolLM2-135M-Instruct on
+100 pairs. The loss on 20 held-out pairs falls from 0.6931 to 0.0005 in 50 steps. Run the commands in the folder that <a href="install.html#get-the-examples">holds <code>examples</code></a>.
+Download the model, train it and talk to it:</p>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy 3 commands</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">curl</i> <i class="o">-fL</i> <i class="o">-o</i> <i class="s">"examples/dpo/#1"</i> <i class="s">"https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct/resolve/main/{model.safetensors,tokenizer.json,tokenizer_config.json}"</i>
+</b><b><i class="k">frugl</i> train examples/dpo/dpo.frugl <i class="o">--tokenizer</i> examples/dpo/tokenizer.json <i class="o">--save</i> dpo.ck
+</b><b><i class="k">frugl</i> chat examples/dpo/dpo.frugl <i class="o">--load</i> dpo.ck <i class="o">--tokenizer</i> examples/dpo/tokenizer.json
+</b></code></pre></div>
+<p>The pairs of the example prefer a short answer to the same answer with talk around it.</p>
+<h2 id="training-on-preferences-dpo">Training on preferences (DPO) <a class="at" href="#training-on-preferences-dpo" aria-label="Link to this part"></a></h2>
 <p>DPO teaches a model which of two replies people prefer. frugl trains it
 with LoRA from pairs of a chosen and a rejected reply, and the losses and
-weights match those of TRL's <code>DPOTrainer</code> (<a href="#compared-with-trl">compared below</a>).</p>
-<p><a href="https://github.com/ambujone/frugl/blob/main/examples/dpo/dpo.frugl">examples/dpo</a> does it for SmolLM2-135M-Instruct
-with 100 pairs that prefer a short answer to the same answer with talk
-around it. Download the model's files to <code>examples/dpo</code>, train and talk to
-the result:</p>
-<pre tabindex="0"><code>curl -fL -o "examples/dpo/#1" "https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct/resolve/main/{model.safetensors,tokenizer.json,tokenizer_config.json}"
-frugl train examples/dpo/dpo.frugl --tokenizer examples/dpo/tokenizer.json --save dpo.ck
-frugl chat examples/dpo/dpo.frugl --load dpo.ck --tokenizer examples/dpo/tokenizer.json</code></pre>
+weights match those of TRL's <code>DPOTrainer</code> (<a href="#compared-with-trl">compared below</a>).
+<a href="write-your-own-loss.html">Write your own loss function</a> shows how to start with any loss.</p>
+<p><a href="https://github.com/ambujone/frugl/blob/main/examples/dpo/dpo.frugl">examples/dpo</a> trains SmolLM2-135M-Instruct with DPO
+on 100 pairs that prefer a short answer to the same answer with talk
+around it. The commands <a href="#train-on-preferences">at the top</a> download the
+model's files to <code>examples/dpo</code>, train and start a chat with the result.</p>
 <p>The loss on 20 held-out pairs falls from 0.6931 to 0.0005 in 50 steps, as
 <a href="https://github.com/ambujone/frugl/blob/main/examples/dpo/compare_trl.py">compare_trl.py</a> prints it.</p>
-<h3 id="preference-data">Preference data</h3>
-<p>Each line of the data holds a prompt, a chosen reply and a rejected reply.
+<a id="preference-data"></a>
+<h3 id="the-format-of-a-dpo-dataset">The format of a DPO dataset <a class="at" href="#the-format-of-a-dpo-dataset" aria-label="Link to this part"></a></h3>
+<p>Each line of a DPO dataset holds a prompt, a chosen reply and a rejected reply.
 frugl reads OpenAI's preference files and TRL's:</p>
-<pre tabindex="0"><code>{"input": {"messages": [{"role": "user", "content": "2+2?"}]}, "preferred_output": [{"role": "assistant", "content": "4"}], "non_preferred_output": [{"role": "assistant", "content": "22"}]}
+<div class="code"><div class="bar"><span>File</span><button type="button" class="copy">Copy</button></div><pre tabindex="0" class="file"><code>{"input": {"messages": [{"role": "user", "content": "2+2?"}]}, "preferred_output": [{"role": "assistant", "content": "4"}], "non_preferred_output": [{"role": "assistant", "content": "22"}]}
 {"chosen": [{"role": "user", "content": "2+2?"}, {"role": "assistant", "content": "4"}], "rejected": [{"role": "user", "content": "2+2?"}, {"role": "assistant", "content": "22"}]}
 {"prompt": [{"role": "user", "content": "2+2?"}], "chosen": [{"role": "assistant", "content": "4"}], "rejected": [{"role": "assistant", "content": "22"}]}
-{"prompt": "2+2?", "chosen": "4", "rejected": "22"}</code></pre>
+{"prompt": "2+2?", "chosen": "4", "rejected": "22"}
+</code></pre></div>
 <p>In TRL's form <code>chosen</code> and <code>rejected</code> are whole conversations, or only the
 replies when a <code>prompt</code> comes first. A <code>prompt</code> string is the user's
 message, and the replies after it can be plain strings too. Name the file
@@ -99,16 +96,17 @@ of a batch: row <code>2i</code> is the conversation with the chosen reply and ro
 <code>2i + 1</code> the one with the rejected reply. A batch holds whole pairs, so <code>B</code>
 is even, and the val file holds pairs too. <code>batch.mask</code> marks the tokens of
 each reply.</p>
-<h3 id="a-dpo-program-for-your-model">A DPO program for your model</h3>
+<h3 id="a-dpo-program-for-your-model">A DPO program for your model <a class="at" href="#a-dpo-program-for-your-model" aria-label="Link to this part"></a></h3>
 <p>Start from a LoRA program and add the reference model, the model as it was
 before training. With LoRA that is the same forward pass without the LoRA
 updates, which this line copies into a function <code>reference</code>:</p>
-<pre tabindex="0"><code>frugl new HuggingFaceTB/SmolLM2-135M-Instruct --chat --lora 16 -o dpo.frugl
-sed -e '/^fn forward/,/^}/!d' -e 's/fn forward/fn reference/' -e 's/ + lora([^)]*)//g' dpo.frugl &gt; reference.frugl
-cat reference.frugl &gt;&gt; dpo.frugl</code></pre>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy 3 commands</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> new HuggingFaceTB/SmolLM2-135M-Instruct <i class="o">--chat</i> <i class="o">--lora</i> 16 <i class="o">-o</i> dpo.frugl
+</b><b><i class="k">sed</i> <i class="o">-e</i> <i class="s">'/^fn forward/,/^}/!d'</i> <i class="o">-e</i> <i class="s">'s/fn forward/fn reference/'</i> <i class="o">-e</i> <i class="s">'s/ + lora([^)]*)//g'</i> dpo.frugl &gt; reference.frugl
+</b><b><i class="k">cat</i> reference.frugl &gt;&gt; dpo.frugl
+</b></code></pre></div>
 <p>Then add the loss and use it in the <code>train</code> block in place of the one that
 <code>frugl new</code> wrote:</p>
-<pre tabindex="0"><code>const BETA = 0.1;
+<div class="code"><div class="bar"><span>Output</span></div><pre tabindex="0" class="output"><code>const BETA = 0.1;
 
 // log(1 + exp(x)). Its slope at 0, where training starts, is 0.5.
 fn softplus[..S](x: f32[..S]) -&gt; f32[..S] {
@@ -123,8 +121,10 @@ fn replies(logits: f32[B, T, V], tgt: i32[B, T], mask: f32[B, T]) -&gt; f32[B / 
 fn dpo(m: Llama, idx: i32[B, T], tgt: i32[B, T], mask: f32[B, T]) -&gt; f32 {
   let d = replies(forward(m, idx), tgt, mask) - replies(reference(m, idx), tgt, mask);
   return mean(softplus(BETA * (d[:, 1] - d[:, 0])));   // -log sigmoid of the margin
-}</code></pre>
-<pre tabindex="0"><code>  loss      dpo(model, batch.idx, batch.tgt, batch.mask);</code></pre>
+}
+</code></pre></div>
+<div class="code"><div class="bar"><span>Output</span></div><pre tabindex="0" class="output"><code>  loss      dpo(model, batch.idx, batch.tgt, batch.mask);
+</code></pre></div>
 <p>Write the model's name from the program in place of <code>Llama</code>.
 <a href="https://github.com/ambujone/frugl/blob/main/examples/dpo/dpo.frugl">examples/dpo</a> is this program with 50 steps and
 a learning rate of 1e-4.</p>
@@ -136,31 +136,36 @@ pairs. <code>frugl chat</code>, <code>frugl serve</code> and
 trained model as after any LoRA fine-tune, and PEFT reads its
 <a href="lora.html#save-only-what-trained">LoRA params</a>. For a model file that other tools
 read:</p>
-<pre tabindex="0"><code>frugl export dpo.frugl --load dpo.ck --merge-lora -o tuned.safetensors</code></pre>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy command</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> export dpo.frugl <i class="o">--load</i> dpo.ck <i class="o">--merge-lora</i> <i class="o">-o</i> tuned.safetensors
+</b></code></pre></div>
 <p>The loss is frugl source like the rest of the program, so other preference
 losses take a few lines too. SimPO needs no reference: divide each
 log-probability by the length of its reply,
-<code>sum(mask, 1).reshape(B / 2, 2)</code>. ORPO needs no reference either: it adds
+<code class=long>sum(mask, 1).reshape(B / 2, 2)</code>. ORPO needs no reference either: it adds
 the masked cross-entropy of the chosen rows to a margin of their log-odds.
 On a tiny model the loss above falls from ln 2 to below 0.5, and the C step
 gives the interpreter's losses bit for bit.</p>
-<h3 id="compared-with-trl">Compared with TRL</h3>
+<h3 id="compared-with-trl">Compared with TRL <a class="at" href="#compared-with-trl" aria-label="Link to this part"></a></h3>
 <p><a href="https://github.com/ambujone/frugl/blob/main/examples/dpo/compare_trl.py">compare_trl.py</a> trains examples/dpo with
 frugl and with TRL's <code>DPOTrainer</code>, both in f32 on the CPU from the same
 weights and with the same batches. It passes if every loss of the 50 steps
 is within 1e-4 and the LoRA params are within 1e-3 of how far training moved
 them. With TRL 1.20 it prints:</p>
-<div class="table"><table>
+<div class="table" tabindex="0" role="region" aria-label="Table"><table>
 <thead><tr><th>weights</th><th>largest difference of a loss</th><th>largest difference of a LoRA param</th></tr></thead>
 <tbody>
 <tr><td>SmolLM2-135M-Instruct</td><td>2.0e-6</td><td>4.9e-4 of its change</td></tr>
 <tr><td>SmolLM2-135M</td><td>3.5e-6</td><td>1.7e-4 of its change</td></tr>
 </tbody></table></div>
-</main>
+<nav class="ends" aria-label="Other guides">
+<a href="write-your-own-loss.html"><span>Next guide</span><strong>Your own loss</strong></a>
+<a href="reward.html"><span>Guide before</span><strong>Rewards (GRPO)</strong></a>
+</nav>
 <footer>
-<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer.</p>
-<p><a href="https://ambujone.github.io/frugl/#guides">More guides</a> &middot; <a href="guide.html">The whole guide</a> &middot; <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+<p>Last change on <time datetime="2026-12-31T08:42:08Z">31 December 2026</time>. <a href="preferences.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/preferences.md">correct it on GitHub</a>.</p>
+<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
+</main>
 </div>
 </body>
 </html>

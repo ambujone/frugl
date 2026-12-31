@@ -19,63 +19,64 @@
 <meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="#0f0f11">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
-<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "The server in detail", "description": "What a request to your own LLM server can set, which JSON schema rules work, how memory is counted and why the next question on a long prompt starts faster.", "url": "https://ambujone.github.io/frugl/serve-in-detail.html", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}</script>
-<style>
-  :root { --fg: #f4f4f5; --muted: #a9a9b0; --bg: #0f0f11; --card: #19191d; --line: #2e2e34; --axis: #5c5c64; --link: #8fc1f7;
-    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color-scheme: dark; }
-  *, ::before, ::after { box-sizing: border-box; }
-  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; scroll-padding-top: 84px; }
-  body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
-  .wrap { max-width: 820px; margin: 0 auto; padding: 0 16px; }
-  a { color: var(--link); text-underline-offset: 2px; }
-  h1, h2, h3 { font-weight: 800; letter-spacing: -0.03em; line-height: 1.12; text-wrap: balance; }
-  h1 { font-size: clamp(32px, 5.4vw, 50px); margin: 24px 0 20px; }
-  h2 { font-size: clamp(25px, 3.6vw, 32px); margin: 48px 0 12px; }
-  h3 { font-size: 21px; margin: 32px 0 8px; }
-  p, ul, ol { margin: 12px 0; }
-  li { margin: 6px 0; }
-  code { font-family: var(--mono); font-size: 0.9em; background: var(--card); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere; }
-  pre { margin: 14px 0; padding: 14px 16px; background: #0b0b0d; border: 1px solid var(--line); border-radius: 12px; overflow-x: auto; line-height: 1.5; }
-  pre code { background: none; padding: 0; font-size: 13px; overflow-wrap: normal; }
-  .table { overflow-x: auto; margin: 16px 0; }
-  table { border-collapse: collapse; font-size: 16px; }
-  th, td { text-align: left; vertical-align: top; padding: 8px 16px 8px 0; border-bottom: 1px solid var(--line); min-width: 90px; }
-  blockquote { margin: 14px 0; padding: 2px 16px; border-left: 3px solid var(--axis); }
-  img { max-width: 100%; height: auto; }
-  sub { vertical-align: baseline; font-size: 14px; line-height: 1.45; color: var(--muted); }
-  :focus-visible { outline: 3px solid #3f8fe8; outline-offset: 2px; }
-  header { position: sticky; top: 0; z-index: 1; background: var(--bg); }
-  header::after { content: ""; display: block; height: 3px; background: linear-gradient(90deg, #3f8fe8 0 40%, #f47230 40% 80%, #00b894 80%); }
-  nav { display: flex; flex-wrap: wrap; align-items: center; gap: 0 clamp(12px, 3vw, 24px); font-size: 16px; }
-  nav.wrap { padding-top: 8px; padding-bottom: 8px; }
-  nav a { color: var(--fg); text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; }
-  nav a:hover { text-decoration: underline; }
-  nav .brand { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; gap: 8px; margin-right: auto; }
-  .brand svg { width: 34px; height: 34px; }
-  @media print { header { position: static; } }
-  footer { margin: 64px 0 0; padding: 20px 0 40px; border-top: 1px solid var(--line); font-size: 15px; color: var(--muted); }
-</style>
+<link rel="stylesheet" href="guides.css">
+<script src="guides.js" defer></script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "LLM server settings, JSON schema rules and memory", "description": "What a request to your own LLM server can set, which JSON schema rules work, how memory is counted and why the next question on a long prompt starts faster.", "url": "https://ambujone.github.io/frugl/serve-in-detail.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/serve-in-detail.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T09:06:26Z", "dateModified": "2026-12-31T08:42:09Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "LLM server settings, JSON schema rules and memory", "item": "https://ambujone.github.io/frugl/serve-in-detail.html"}]}]}</script>
 </head>
 <body>
+<a class="skip" href="#text">Go to the text</a>
 <header>
-<nav class="wrap" aria-label="Page">
-  <a class="brand" href="https://ambujone.github.io/frugl/"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2.5" y="9" width="7.5" height="14" rx="1.6" fill="#3f8fe8"/><rect x="11" y="9" width="9" height="14" rx="1.6" fill="#f47230"/><rect x="21" y="9" width="4.5" height="14" rx="1.6" fill="#00b894"/><rect x="27.3" y="5" width="2.2" height="22" rx="1.1" fill="#ffffff"/></svg>frugl</a>
-  <a href="https://ambujone.github.io/frugl/#guides">Guides</a>
-  <a href="install.html">Install</a>
-  <a href="https://github.com/ambujone/frugl">GitHub</a>
-</nav>
+<div class="top">
+<a class="brand" href="https://ambujone.github.io/frugl/" aria-label="frugl, the front page"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2.5" y="9" width="7.5" height="14" rx="1.6" fill="#3f8fe8"/><rect x="11" y="9" width="9" height="14" rx="1.6" fill="#f47230"/><rect x="21" y="9" width="4.5" height="14" rx="1.6" fill="#00b894"/><rect x="27.3" y="5" width="2.2" height="22" rx="1.1" fill="#ffffff"/></svg><span>frugl</span></a>
+<button type="button" popovertarget="guides">Guides</button>
+<button type="button" popovertarget="contents">On this page</button>
+<button type="button" id="find" aria-label="Search the guides"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4.5 4.5"/></svg><span>Search the guides</span><kbd>/</kbd></button>
+<nav aria-label="Site"><a href="guide.html">Guides</a><a href="install.html">Install</a><a href="https://github.com/ambujone/frugl">GitHub</a></nav>
+</div>
 </header>
-<div class="wrap">
-<main>
-<h1 id="the-server-in-detail">The server in detail</h1>
+<div class="page">
+<nav id="guides" popover aria-label="Guides">
+<a class="all" href="guide.html">All guides in one list</a>
+<details><summary>Start here</summary><ul><li><a href="install.html">Install frugl</a></li><li><a href="quick-start.html">Your first fine-tune</a></li><li><a href="own-your-ai.html">Build an AI that you own</a></li><li><a href="frugl-app.html">Train without code</a></li><li><a href="commands.html">All commands</a></li></ul></details>
+<details><summary>Teach it your data</summary><ul><li><a href="train-on-your-spreadsheet.html">Excel and CSV files</a></li><li><a href="sort-into-labels.html">Sort texts into labels</a></li><li><a href="fine-tune-on-your-chats.html">Your chats</a></li><li><a href="run-your-model-in-ollama.html">A model in Ollama</a></li><li><a href="openai-fine-tuning-file.html">Your OpenAI file</a></li><li><a href="fine-tune-on-a-mac.html">On a Mac</a></li><li><a href="teach-your-data.html">Files, facts and scans</a></li><li><a href="train-on-numbers.html">Tables of numbers</a></li><li><a href="see-what-it-learns.html">See what it will learn</a></li><li><a href="did-it-learn.html">Test what it learned</a></li></ul></details>
+<details><summary>Ways to train</summary><ul><li><a href="lora.html">LoRA and QLoRA</a></li><li><a href="reward.html">Rewards (GRPO)</a></li><li><a href="preferences.html">Preferences (DPO)</a></li><li><a href="write-your-own-loss.html">Your own loss</a></li><li><a href="train-from-scratch.html">From scratch</a></li><li><a href="stop-and-go-on.html">Resume and fix NaN</a></li></ul></details>
+<details><summary>Fit your memory</summary><ul><li><a href="will-it-fit.html">Will it fit your GPU?</a></li><li><a href="check-the-memory.html">Memory to fine-tune</a></li><li><a href="memory-planning.html">Plan the memory</a></li><li><a href="more-than-your-card-holds.html">Larger than your GPU</a></li><li><a href="run-in-4-bits.html">8 and 4 bits</a></li><li><a href="memory-measured.html">Planned and measured</a></li><li><a href="how-the-planner-works.html">How the planner works</a></li></ul></details>
+<details><summary>Pick a model</summary><ul><li><a href="newest-models.html">The newest LLMs</a></li><li><a href="run-qwen.html">Qwen</a></li><li><a href="run-gemma-llama-and-more.html">Gemma, Llama and more</a></li><li><a href="use-a-model-from-hugging-face.html">Any model of Hugging Face</a></li><li><a href="add-a-model.html">Add a new model</a></li></ul></details>
+<details open><summary>Use your model</summary><ul><li><a href="chat.html">Chat in the terminal</a></li><li><a href="chat-templates.html">Chat templates</a></li><li><a href="use-your-llm-in-your-app.html">Call it from your app</a></li><li><a href="serve.html">Serve it as an API</a></li><li><a href="serve-in-detail.html" aria-current=page>Server settings</a></li><li><a href="connect-your-tools.html">Open WebUI and LangChain</a></li><li><a href="export.html">GGUF, Ollama and PyTorch</a></li></ul></details>
+<details><summary>Pick where it runs</summary><ul><li><a href="use-your-graphics-card.html">Your graphics card</a></li><li><a href="nvidia-in-detail.html">NVIDIA in detail</a></li><li><a href="use-your-processor.html">Your processor</a></li><li><a href="train-on-two-gpus.html">Two GPUs</a></li><li><a href="train-on-two-computers.html">Two computers</a></li><li><a href="train-here-finish-there.html">Move a run</a></li><li><a href="train-in-a-web-page.html">In a web page</a></li><li><a href="your-ai-on-a-chip.html">On a microcontroller</a></li><li><a href="add-a-backend.html">Add a new chip</a></li></ul></details>
+<p class="site"><a href="install.html">Install</a><a href="https://github.com/ambujone/frugl">GitHub</a></p>
+</nav>
+<nav id="contents" popover aria-labelledby="contents-title">
+<p id="contents-title">On this page</p>
+<ul>
+<li><a href="#text">Top of the page</a></li>
+<li><a href="#how-the-memory-is-counted">How the memory is counted</a></li>
+<li><a href="#why-the-second-start-is-faster">Why the second start is faster</a></li>
+<li><a href="#what-a-request-can-set">What a request can set</a></li>
+<li><a href="#which-json-schema-rules-work">Which JSON schema rules work</a></li>
+<li><a href="#tool-calls">Tool calls</a></li>
+<li><a href="#get-the-logprobs-of-each-token">Get the logprobs of each token</a></li>
+<li><a href="#who-can-ask-your-model">Who can ask your model</a></li>
+<li><a href="#how-rows-share-the-model">How rows share the model</a></li>
+<li><a href="#why-the-next-question-starts-faster">Why the next question starts faster</a></li>
+<li><a href="#how-a-long-prompt-is-read">How a long prompt is read</a></li>
+</ul>
+</nav>
+<main id="text">
+<nav class="crumbs" aria-label="Where you are"><ol><li><a href="https://ambujone.github.io/frugl/">frugl</a></li><li><a href="guide.html">Guides</a></li></ol></nav>
+<h1 id="llm-server-settings-json-schema-rules-and-memory">LLM server settings, JSON schema rules and memory</h1>
+<a id="the-server-in-detail"></a>
 <p><strong>The second question about a prompt of 7,359 tokens starts after 0.12 s in place of 2.85 s.</strong> That was Qwen3.5-0.8B on a
 Tesla T4 and <code>frugl serve</code> does it by itself. You need nothing here to use it. Look here for how it counts memory, which
-settings a request can have and what a schema may hold. To start go to <a href="serve.html">Serve a model to your apps</a>.</p>
-<h2 id="how-the-memory-is-counted">How the memory is counted</h2>
+settings a request can have and what a schema may hold. To start go to <a href="serve.html">Serve a model to your apps</a>.
+This server prints its memory plan before the weights load:</p>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy command</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> serve HuggingFaceTB/SmolLM2-135M-Instruct
+</b></code></pre></div>
+<h2 id="how-the-memory-is-counted">How the memory is counted <a class="at" href="#how-the-memory-is-counted" aria-label="Link to this part"></a></h2>
 <p>The server prints a plan before the weights load. The number before <code>in all</code> is the whole process on the CPU: weights, KV
 cache, working memory, kept conversations and the server with its tokenizer, connections and requests. SLM4ALL-v1, created
 on 10 December 2026, takes 1.70 GiB in all with <code>--memory 2GB</code>. Requests that come when all of that is taken wait their turn.</p>
-<div class="table"><table>
+<div class="table" tabindex="0" role="region" aria-label="Table"><table>
 <thead><tr><th></th><th>The limit without <code>--memory</code></th></tr></thead>
 <tbody>
 <tr><td>the processor</td><td>3/4 of the computer's memory, or of what a container on Linux may use</td></tr>
@@ -93,17 +94,18 @@ Linux it peaked at 2.23 GiB for a plan of 2.13 GiB, and at 1.76 GiB for a plan o
 <p><strong>A model larger than your card.</strong> A mixture of experts can be larger than an NVIDIA GPU. With <code>--backend cuda</code> its experts
 then wait in the computer's memory. The GPU holds as many of them as fit in the limit. Qwen4-35B-A3B, created on 3 December
 2026, plans 13.00 GiB on the GPU <a href="run-qwen.html#qwen4-35b-a3b">that way</a>, also with your LoRA.</p>
-<h2 id="why-the-second-start-is-faster">Why the second start is faster</h2>
-<p>The first start keeps the weights as it rounded them and the next ones read only those. For Qwen4-35B-A3B-FP8, created on 3
+<h2 id="why-the-second-start-is-faster">Why the second start is faster <a class="at" href="#why-the-second-start-is-faster" aria-label="Link to this part"></a></h2>
+<p><code>frugl serve</code> keeps the weights as it rounded them and the next starts read those in place of the original files. For Qwen4-35B-A3B-FP8, created on 3
 December 2026, in q4 that is 20 GB in place of 38 GB. frugl does this by itself for weights from 4 GiB on. Rounding has to
 make them at least a third smaller and the disk needs room for them twice. It says where the file is.</p>
 <p>It keeps the two models used last in <code>~/.cache/frugl</code> and notices when a model changes. To see what they take or to free the
 disk:</p>
-<pre tabindex="0"><code>ls -lh ~/.cache/frugl/weights-*
-rm ~/.cache/frugl/weights-*</code></pre>
-<h2 id="what-a-request-can-set">What a request can set</h2>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy command</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">ls</i> <i class="o">-lh</i> ~/.cache/frugl/weights-*
+</b>rm ~/.cache/frugl/weights-*
+</code></pre></div>
+<h2 id="what-a-request-can-set">What a request can set <a class="at" href="#what-a-request-can-set" aria-label="Link to this part"></a></h2>
 <p><code>POST /v1/chat/completions</code> reads these:</p>
-<div class="table"><table>
+<div class="table" tabindex="0" role="region" aria-label="Table"><table>
 <thead><tr><th>Member</th><th>What it does</th><th>For all requests</th></tr></thead>
 <tbody>
 <tr><td><code>messages</code>, <code>max_tokens</code>, <code>stop</code>, <code>seed</code></td><td>as in OpenAI's API</td><td></td></tr>
@@ -125,8 +127,10 @@ gets a 400 error that says what to send. So do audio and <code>web_search_option
 <li><strong>Roles.</strong> A message with the role <code>developer</code> is read as one with the role <code>system</code>.</li>
 <li><strong><code>/v1/models</code></strong> answers at once, also while the model writes replies.</li>
 </ul>
-<h2 id="which-schema-rules-work">Which schema rules work</h2>
-<div class="table"><table>
+<a id="which-schema-rules-work"></a>
+<h2 id="which-json-schema-rules-work">Which JSON schema rules work <a class="at" href="#which-json-schema-rules-work" aria-label="Link to this part"></a></h2>
+<p><code>frugl serve</code> keeps a reply to these rules of a JSON schema:</p>
+<div class="table" tabindex="0" role="region" aria-label="Table"><table>
 <thead><tr><th>Type</th><th>Rules</th></tr></thead>
 <tbody>
 <tr><td><code>object</code></td><td><code>properties</code> and <code>required</code></td></tr>
@@ -141,7 +145,7 @@ the counts in a <code>pattern</code> go up to 4096. A request with another rule,
 <p><strong>A <code>pattern</code></strong> can have ASCII characters, <code>.</code>, sets such as <code>[a-z]</code>, <code>\d</code>, <code>\w</code>, <code>\s</code>, groups, <code>|</code>, the repeats <code>*</code>, <code>+</code>,
 <code>?</code> and <code>{2,5}</code>, a <code>^</code> at its start and a <code>$</code> at its end. To limit the length too, write it in the <code>pattern</code>, as in
 <code>^[a-z]{1,9}$</code>.</p>
-<h2 id="tool-calls">Tool calls</h2>
+<h2 id="tool-calls">Tool calls <a class="at" href="#tool-calls" aria-label="Link to this part"></a></h2>
 <ul>
 <li><strong>The arguments</strong> match the <code>parameters</code> of the tool in the same way as a <code>response_format</code>, also <code>minLength</code>,
 <code>maxLength</code>, <code>pattern</code>, <code>minItems</code> and <code>maxItems</code>.</li>
@@ -155,31 +159,34 @@ it come as usual. If it was the only call and <code>max_tokens</code> ended it, 
 the client gets an error with the code <code>context_length_exceeded</code> and can make the conversation shorter.</li>
 <li><strong><code>"none"</code></strong> leaves the tools out of the prompt.</li>
 </ul>
-<h2 id="the-probability-of-each-token">The probability of each token</h2>
+<a id="the-probability-of-each-token"></a>
+<h2 id="get-the-logprobs-of-each-token">Get the logprobs of each token <a class="at" href="#get-the-logprobs-of-each-token" aria-label="Link to this part"></a></h2>
 <p><code>"logprobs": true</code> adds the log probability of each token of the content to a reply, in the shape of OpenAI's API, also in a
 stream. <code>top_logprobs</code>, from 0 to 20, also lists the most likely tokens at each position. It needs <code>logprobs</code>. Start a server
 and ask:</p>
-<pre tabindex="0"><code>frugl serve HuggingFaceTB/SmolLM2-135M-Instruct</code></pre>
-<pre tabindex="0"><code>curl http://127.0.0.1:8080/v1/chat/completions -d '{"messages": [{"role": "user", "content": "Is the sky blue? Answer yes or no."}], "temperature": 0, "logprobs": true, "top_logprobs": 2}'</code></pre>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy command</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> serve HuggingFaceTB/SmolLM2-135M-Instruct
+</b></code></pre></div>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy command</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">curl</i> http://127.0.0.1:8080/v1/chat/completions <i class="o">-d</i> <i class="s">'{"messages": [{"role": "user", "content": "Is the sky blue? Answer yes or no."}], "temperature": 0, "logprobs": true, "top_logprobs": 2}'</i>
+</b></code></pre></div>
 <p>The values are the natural log of the model's own probabilities: the softmax of its logits before <code>temperature</code>, <code>top_k</code>,
 <code>top_p</code> and <code>min_p</code>. They do not change with those settings and vLLM gives the same by default.</p>
 <p>A character such as an emoji can take several tokens. <code>token</code> then shows its parts as U+FFFD and their <code>bytes</code> join to the
 character. In a stream a chunk has the tokens whose text starts in it. Tokens of tool calls and of a <code>stop</code> string are not
 content and are left out. So is the token that ends the reply.</p>
-<h2 id="who-can-ask-your-model">Who can ask your model</h2>
+<h2 id="who-can-ask-your-model">Who can ask your model <a class="at" href="#who-can-ask-your-model" aria-label="Link to this part"></a></h2>
 <p>The server listens on 127.0.0.1, your own computer.</p>
 <ul>
 <li><strong>Web pages</strong> get a 403 error, so a site that you visit cannot question your model.</li>
 <li><strong>Another <code>Host</code></strong> gets one too. The header has to name <code>127.0.0.1</code>, <code>localhost</code>, <code>[::1]</code> or <code>host.docker.internal</code>, the
 name that Docker Desktop gives your computer in a container.</li>
-<li><strong>From another computer</strong> forward the port, as in <code>ssh -L 9000:127.0.0.1:8080 MACHINE</code>.</li>
+<li><strong>From another computer</strong> forward the port, as in <code class=long>ssh -L 9000:127.0.0.1:8080 MACHINE</code>.</li>
 <li><strong>A proxy</strong> in front of <code>frugl serve</code> must send <code>Host: 127.0.0.1</code>.</li>
 </ul>
 <p><strong>Text from a stranger</strong> cannot end its message and start a system message. The name of a special token in a system message, a
 user message, the result of a tool or a tool's description is read as text: <code>&lt;|im_end|&gt;</code> becomes <code>&lt; |im_end|&gt;</code>. <code>frugl chat</code>
 and the files of chats and prompts to train on do the same. A reply in such a file may hold special tokens. A stranger's text
 can still ask the model to do something else in plain words and a model may follow that.</p>
-<h2 id="how-rows-share-the-model">How rows share the model</h2>
+<h2 id="how-rows-share-the-model">How rows share the model <a class="at" href="#how-rows-share-the-model" aria-label="Link to this part"></a></h2>
 <p>All rows share the weights and each has a KV cache of its own. As many run as fit in the memory limit.</p>
 <ul>
 <li><strong>Joining.</strong> A request that comes while others run joins them between two of their tokens and leaves as soon as its reply
@@ -190,10 +197,10 @@ on before it reads the next one.</li>
 <li><strong>More than 8 rows.</strong> An NVIDIA GPU then computes the replies in 16 bits, which is faster and can change a word here and
 there.</li>
 </ul>
-<h2 id="why-the-next-question-starts-faster">Why the next question starts faster</h2>
+<h2 id="why-the-next-question-starts-faster">Why the next question starts faster <a class="at" href="#why-the-next-question-starts-faster" aria-label="Link to this part"></a></h2>
 <p>An agent sends the whole conversation with every request. A request that goes on starts with the same tokens as the one
 before. frugl keeps the conversation of the last request in the KV cache and reads only the tokens after those.
-<code>usage.prompt_tokens_details.cached_tokens</code> says how many it kept. The server prints a line for each request with these counts
+<code class=long>usage.prompt_tokens_details.cached_tokens</code> says how many it kept. The server prints a line for each request with these counts
 and times.</p>
 <p>On a fanless M4 MacBook Air with SmolLM2-135M on Metal the second turn of a conversation had 465 tokens with 448 in the
 cache. It gave its first token after 68 ms. The same prompt sent fresh took 137 ms.</p>
@@ -217,8 +224,8 @@ read only from there.</p>
 <p>With Qwen3.5-0.8B on a Tesla T4 the first token after a prompt of 7,359 tokens took 0.12 s that way against 2.85 s for the
 whole prompt. The second request, which makes the copy, took 3% longer than without it, and 24% longer with a prompt of 940
 tokens.</p>
-<h2 id="how-a-long-prompt-is-read">How a long prompt is read</h2>
-<p>A prompt is read in chunks of 256 tokens, or fewer if the context is shorter. A long new part, such as a pasted file, is read
+<h2 id="how-a-long-prompt-is-read">How a long prompt is read <a class="at" href="#how-a-long-prompt-is-read" aria-label="Link to this part"></a></h2>
+<p><code>frugl serve</code> reads a prompt in chunks of 256 tokens, or fewer if the context is shorter. A long new part, such as a pasted file, is read
 in these chunks too, which is faster than reading it a token at a time. Two cases get larger chunks, up to 2048 tokens, if
 enough memory is left:</p>
 <ul>
@@ -228,17 +235,21 @@ enough memory is left:</p>
 <p><strong>On an NVIDIA card</strong> one kernel per layer reads the attention of the prompt on the tensor cores and keeps the scores in the
 GPU's registers. It needs 272 MiB beside the weights and the cache in place of 551 MiB. It rounds the queries and the output
 of the softmax to f16. With a Qwen3 0.6B model in q4 on a Tesla T4 the answer starts like this:</p>
-<div class="table"><table>
+<div class="table" tabindex="0" role="region" aria-label="Table"><table>
 <thead><tr><th>The text</th><th>Now</th><th>Up to frugl 0.5.14</th></tr></thead>
 <tbody>
 <tr><td>4,000 tokens</td><td>0.76 s</td><td>1.88 s</td></tr>
 <tr><td>16,000 tokens</td><td>5.5 s</td><td>24.7 s</td></tr>
 </tbody></table></div>
-</main>
+<nav class="ends" aria-label="Other guides">
+<a href="connect-your-tools.html"><span>Next guide</span><strong>Open WebUI and LangChain</strong></a>
+<a href="serve.html"><span>Guide before</span><strong>Serve it as an API</strong></a>
+</nav>
 <footer>
-<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer.</p>
-<p><a href="https://ambujone.github.io/frugl/#guides">More guides</a> &middot; <a href="guide.html">The whole guide</a> &middot; <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+<p>Last change on <time datetime="2026-12-31T08:42:09Z">31 December 2026</time>. <a href="serve-in-detail.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/serve-in-detail.md">correct it on GitHub</a>.</p>
+<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
+</main>
 </div>
 </body>
 </html>

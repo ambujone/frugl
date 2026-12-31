@@ -19,60 +19,59 @@
 <meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="#0f0f11">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
-<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Chat templates", "description": "See what the chat templates of Qwen, Llama 3, Gemma, Mistral, Nemotron and Granite do with your system message, with thinking and with tools.", "url": "https://ambujone.github.io/frugl/chat-templates.html", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}</script>
-<style>
-  :root { --fg: #f4f4f5; --muted: #a9a9b0; --bg: #0f0f11; --card: #19191d; --line: #2e2e34; --axis: #5c5c64; --link: #8fc1f7;
-    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color-scheme: dark; }
-  *, ::before, ::after { box-sizing: border-box; }
-  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; scroll-padding-top: 84px; }
-  body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
-  .wrap { max-width: 820px; margin: 0 auto; padding: 0 16px; }
-  a { color: var(--link); text-underline-offset: 2px; }
-  h1, h2, h3 { font-weight: 800; letter-spacing: -0.03em; line-height: 1.12; text-wrap: balance; }
-  h1 { font-size: clamp(32px, 5.4vw, 50px); margin: 24px 0 20px; }
-  h2 { font-size: clamp(25px, 3.6vw, 32px); margin: 48px 0 12px; }
-  h3 { font-size: 21px; margin: 32px 0 8px; }
-  p, ul, ol { margin: 12px 0; }
-  li { margin: 6px 0; }
-  code { font-family: var(--mono); font-size: 0.9em; background: var(--card); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere; }
-  pre { margin: 14px 0; padding: 14px 16px; background: #0b0b0d; border: 1px solid var(--line); border-radius: 12px; overflow-x: auto; line-height: 1.5; }
-  pre code { background: none; padding: 0; font-size: 13px; overflow-wrap: normal; }
-  .table { overflow-x: auto; margin: 16px 0; }
-  table { border-collapse: collapse; font-size: 16px; }
-  th, td { text-align: left; vertical-align: top; padding: 8px 16px 8px 0; border-bottom: 1px solid var(--line); min-width: 90px; }
-  blockquote { margin: 14px 0; padding: 2px 16px; border-left: 3px solid var(--axis); }
-  img { max-width: 100%; height: auto; }
-  sub { vertical-align: baseline; font-size: 14px; line-height: 1.45; color: var(--muted); }
-  :focus-visible { outline: 3px solid #3f8fe8; outline-offset: 2px; }
-  header { position: sticky; top: 0; z-index: 1; background: var(--bg); }
-  header::after { content: ""; display: block; height: 3px; background: linear-gradient(90deg, #3f8fe8 0 40%, #f47230 40% 80%, #00b894 80%); }
-  nav { display: flex; flex-wrap: wrap; align-items: center; gap: 0 clamp(12px, 3vw, 24px); font-size: 16px; }
-  nav.wrap { padding-top: 8px; padding-bottom: 8px; }
-  nav a { color: var(--fg); text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; }
-  nav a:hover { text-decoration: underline; }
-  nav .brand { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; gap: 8px; margin-right: auto; }
-  .brand svg { width: 34px; height: 34px; }
-  @media print { header { position: static; } }
-  footer { margin: 64px 0 0; padding: 20px 0 40px; border-top: 1px solid var(--line); font-size: 15px; color: var(--muted); }
-</style>
+<link rel="stylesheet" href="guides.css">
+<script src="guides.js" defer></script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Chat templates of Qwen, Llama, Gemma, Mistral and more", "description": "See what the chat templates of Qwen, Llama 3, Gemma, Mistral, Nemotron and Granite do with your system message, with thinking and with tools.", "url": "https://ambujone.github.io/frugl/chat-templates.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/chat-templates.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T08:56:33Z", "dateModified": "2026-12-31T08:42:09Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Chat templates of Qwen, Llama, Gemma, Mistral and more", "item": "https://ambujone.github.io/frugl/chat-templates.html"}]}]}</script>
 </head>
 <body>
+<a class="skip" href="#text">Go to the text</a>
 <header>
-<nav class="wrap" aria-label="Page">
-  <a class="brand" href="https://ambujone.github.io/frugl/"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2.5" y="9" width="7.5" height="14" rx="1.6" fill="#3f8fe8"/><rect x="11" y="9" width="9" height="14" rx="1.6" fill="#f47230"/><rect x="21" y="9" width="4.5" height="14" rx="1.6" fill="#00b894"/><rect x="27.3" y="5" width="2.2" height="22" rx="1.1" fill="#ffffff"/></svg>frugl</a>
-  <a href="https://ambujone.github.io/frugl/#guides">Guides</a>
-  <a href="install.html">Install</a>
-  <a href="https://github.com/ambujone/frugl">GitHub</a>
-</nav>
+<div class="top">
+<a class="brand" href="https://ambujone.github.io/frugl/" aria-label="frugl, the front page"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2.5" y="9" width="7.5" height="14" rx="1.6" fill="#3f8fe8"/><rect x="11" y="9" width="9" height="14" rx="1.6" fill="#f47230"/><rect x="21" y="9" width="4.5" height="14" rx="1.6" fill="#00b894"/><rect x="27.3" y="5" width="2.2" height="22" rx="1.1" fill="#ffffff"/></svg><span>frugl</span></a>
+<button type="button" popovertarget="guides">Guides</button>
+<button type="button" popovertarget="contents">On this page</button>
+<button type="button" id="find" aria-label="Search the guides"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4.5 4.5"/></svg><span>Search the guides</span><kbd>/</kbd></button>
+<nav aria-label="Site"><a href="guide.html">Guides</a><a href="install.html">Install</a><a href="https://github.com/ambujone/frugl">GitHub</a></nav>
+</div>
 </header>
-<div class="wrap">
-<main>
-<h1 id="chat-templates">Chat templates</h1>
+<div class="page">
+<nav id="guides" popover aria-label="Guides">
+<a class="all" href="guide.html">All guides in one list</a>
+<details><summary>Start here</summary><ul><li><a href="install.html">Install frugl</a></li><li><a href="quick-start.html">Your first fine-tune</a></li><li><a href="own-your-ai.html">Build an AI that you own</a></li><li><a href="frugl-app.html">Train without code</a></li><li><a href="commands.html">All commands</a></li></ul></details>
+<details><summary>Teach it your data</summary><ul><li><a href="train-on-your-spreadsheet.html">Excel and CSV files</a></li><li><a href="sort-into-labels.html">Sort texts into labels</a></li><li><a href="fine-tune-on-your-chats.html">Your chats</a></li><li><a href="run-your-model-in-ollama.html">A model in Ollama</a></li><li><a href="openai-fine-tuning-file.html">Your OpenAI file</a></li><li><a href="fine-tune-on-a-mac.html">On a Mac</a></li><li><a href="teach-your-data.html">Files, facts and scans</a></li><li><a href="train-on-numbers.html">Tables of numbers</a></li><li><a href="see-what-it-learns.html">See what it will learn</a></li><li><a href="did-it-learn.html">Test what it learned</a></li></ul></details>
+<details><summary>Ways to train</summary><ul><li><a href="lora.html">LoRA and QLoRA</a></li><li><a href="reward.html">Rewards (GRPO)</a></li><li><a href="preferences.html">Preferences (DPO)</a></li><li><a href="write-your-own-loss.html">Your own loss</a></li><li><a href="train-from-scratch.html">From scratch</a></li><li><a href="stop-and-go-on.html">Resume and fix NaN</a></li></ul></details>
+<details><summary>Fit your memory</summary><ul><li><a href="will-it-fit.html">Will it fit your GPU?</a></li><li><a href="check-the-memory.html">Memory to fine-tune</a></li><li><a href="memory-planning.html">Plan the memory</a></li><li><a href="more-than-your-card-holds.html">Larger than your GPU</a></li><li><a href="run-in-4-bits.html">8 and 4 bits</a></li><li><a href="memory-measured.html">Planned and measured</a></li><li><a href="how-the-planner-works.html">How the planner works</a></li></ul></details>
+<details><summary>Pick a model</summary><ul><li><a href="newest-models.html">The newest LLMs</a></li><li><a href="run-qwen.html">Qwen</a></li><li><a href="run-gemma-llama-and-more.html">Gemma, Llama and more</a></li><li><a href="use-a-model-from-hugging-face.html">Any model of Hugging Face</a></li><li><a href="add-a-model.html">Add a new model</a></li></ul></details>
+<details open><summary>Use your model</summary><ul><li><a href="chat.html">Chat in the terminal</a></li><li><a href="chat-templates.html" aria-current=page>Chat templates</a></li><li><a href="use-your-llm-in-your-app.html">Call it from your app</a></li><li><a href="serve.html">Serve it as an API</a></li><li><a href="serve-in-detail.html">Server settings</a></li><li><a href="connect-your-tools.html">Open WebUI and LangChain</a></li><li><a href="export.html">GGUF, Ollama and PyTorch</a></li></ul></details>
+<details><summary>Pick where it runs</summary><ul><li><a href="use-your-graphics-card.html">Your graphics card</a></li><li><a href="nvidia-in-detail.html">NVIDIA in detail</a></li><li><a href="use-your-processor.html">Your processor</a></li><li><a href="train-on-two-gpus.html">Two GPUs</a></li><li><a href="train-on-two-computers.html">Two computers</a></li><li><a href="train-here-finish-there.html">Move a run</a></li><li><a href="train-in-a-web-page.html">In a web page</a></li><li><a href="your-ai-on-a-chip.html">On a microcontroller</a></li><li><a href="add-a-backend.html">Add a new chip</a></li></ul></details>
+<p class="site"><a href="install.html">Install</a><a href="https://github.com/ambujone/frugl">GitHub</a></p>
+</nav>
+<nav id="contents" popover aria-labelledby="contents-title">
+<p id="contents-title">On this page</p>
+<ul>
+<li><a href="#text">Top of the page</a></li>
+<li><a href="#which-chat-template-your-model-has">Which chat template your model has</a></li>
+<li><a href="#the-date-in-the-system-message">The date in the system message</a></li>
+<li><a href="#qwen3">Qwen3</a></li>
+<li><a href="#qwen-35-to-qwen-4">Qwen 3.5 to Qwen 4</a></li>
+<li><a href="#nemotron-3-and-granite-42">Nemotron 3 and Granite 4.2</a></li>
+<li><a href="#gemma-3">Gemma 3</a></li>
+<li><a href="#gemma-4">Gemma 4</a></li>
+<li><a href="#mistral-7b-instruct-v03">Mistral 7B Instruct v0.3</a></li>
+<li><a href="#muse-glimmer-15">Muse Glimmer 1.5</a></li>
+<li><a href="#how-the-templates-were-checked">How the templates were checked</a></li>
+</ul>
+</nav>
+<main id="text">
+<nav class="crumbs" aria-label="Where you are"><ol><li><a href="https://ambujone.github.io/frugl/">frugl</a></li><li><a href="guide.html">Guides</a></li></ol></nav>
+<h1 id="chat-templates-of-qwen-llama-gemma-mistral-and-more">Chat templates of Qwen, Llama, Gemma, Mistral and more</h1>
+<a id="chat-templates"></a>
 <p><strong>You type plain text and the model reads it in the form that it learned.</strong> A chat template puts marks around each
 message. frugl takes the template from the model's <code>chat_template.jinja</code> or <code>tokenizer_config.json</code>, so you write nothing.
 This page says which ones it knows and what each does with your system message, with thinking and with tools.</p>
-<h2 id="find-your-model">Find your model</h2>
-<div class="table"><table>
+<a id="find-your-model"></a>
+<h2 id="which-chat-template-your-model-has">Which chat template your model has <a class="at" href="#which-chat-template-your-model-has" aria-label="Link to this part"></a></h2>
+<div class="table" tabindex="0" role="region" aria-label="Table"><table>
 <thead><tr><th>Models</th><th>The template</th><th>Thinking</th><th>Tools</th></tr></thead>
 <tbody>
 <tr><td>SmolLM2, Qwen2.5 Instruct, Qwen2.5-VL</td><td>ChatML</td><td></td><td></td></tr>
@@ -92,10 +91,10 @@ This page says which ones it knows and what each does with your system message, 
 </tbody></table></div>
 <p>Another template is an error. So are templates whose replies always start with <code>&lt;think&gt;</code>, as those of QwQ and Qwen3's
 Thinking models do. Templates without <code>yes</code> under Tools refuse tools, tool calls and their results.</p>
-<h2 id="the-date-in-the-system-message">The date in the system message</h2>
+<h2 id="the-date-in-the-system-message">The date in the system message <a class="at" href="#the-date-in-the-system-message" aria-label="Link to this part"></a></h2>
 <p>Some templates write today's date into the system message. frugl writes a fixed one, so the tokens do not change from day
 to day:</p>
-<div class="table"><table>
+<div class="table" tabindex="0" role="region" aria-label="Table"><table>
 <thead><tr><th>Model</th><th>The date</th></tr></thead>
 <tbody>
 <tr><td>Llama 3.2</td><td>26 Jul 2024, the date the template falls back to</td></tr>
@@ -103,7 +102,7 @@ to day:</p>
 <tr><td>SmolLM3</td><td>08 July 2025, the day of its release</td></tr>
 <tr><td>Muse Glimmer 1.5</td><td>none</td></tr>
 </tbody></table></div>
-<h2 id="qwen3">Qwen3</h2>
+<h2 id="qwen3">Qwen3 <a class="at" href="#qwen3" aria-label="Link to this part"></a></h2>
 <p><strong>Thinking.</strong> Qwen3 can think before it answers. frugl turns that off, as <code>enable_thinking=False</code> does in transformers. The
 start of a reply ends with an empty think block, <code>&lt;think&gt;\n\n&lt;/think&gt;\n\n</code>. The replies before the last user message are
 written without their think blocks. A fine-tune learns the reply after the empty block. If a reply in your data has
@@ -112,7 +111,7 @@ reasoning in <code>&lt;think&gt;</code> tags, it learns the whole think block.</
 <code>json.dumps</code>. The tool calls follow the content of a reply. Each is a <code>&lt;tool_call&gt;</code> block with the tool's name and its
 arguments. Arguments given as a string, as OpenAI's API gives them, are written as they are. The results of tools are
 messages with the role <code>tool</code>. They become one user message with each result in <code>&lt;tool_response&gt;</code> tags.</p>
-<h2 id="qwen-35-to-qwen-4">Qwen 3.5 to Qwen 4</h2>
+<h2 id="qwen-35-to-qwen-4">Qwen 3.5 to Qwen 4 <a class="at" href="#qwen-35-to-qwen-4" aria-label="Link to this part"></a></h2>
 <p>frugl turns thinking off for all of them.</p>
 <ul>
 <li><strong>Qwen 3.5.</strong> A tool call is a <code>&lt;function=get_weather&gt;</code> block with one <code>&lt;parameter=city&gt;</code> block for each argument.</li>
@@ -124,19 +123,19 @@ text after the empty one, as in transformers.</li>
 <li><strong>Qwen 4.</strong> The tokens are those of the encoder that Qwen ships with the model. It splits each message into tokens apart
 from the template around it. So text such as <code>&lt;|im_end|&gt;</code> in a message stays text.</li>
 </ul>
-<h2 id="nemotron-3-and-granite-42">Nemotron 3 and Granite 4.2</h2>
+<h2 id="nemotron-3-and-granite-42">Nemotron 3 and Granite 4.2 <a class="at" href="#nemotron-3-and-granite-42" aria-label="Link to this part"></a></h2>
 <p>Nemotron 3's template writes tools and calls as Qwen 3.5's does, with each tool in tags such as <code>&lt;name&gt;</code> and <code>&lt;parameter&gt;</code>
 in place of JSON. Granite 4.2's is the same with each tool as a line of JSON. frugl turns thinking off, so a reply starts
 with <code>&lt;think&gt;&lt;/think&gt;</code>. The block stays in every reply, so <code>frugl chat</code> reads only the new message at each turn.</p>
-<h2 id="gemma-3">Gemma 3</h2>
+<h2 id="gemma-3">Gemma 3 <a class="at" href="#gemma-3" aria-label="Link to this part"></a></h2>
 <p>There is no system turn. The system message goes at the start of the first user message, followed by a blank line. After it
 the roles must go user, assistant, user and so on. frugl refuses other orders, as the template does in transformers. A
 reply ends at <code>&lt;end_of_turn&gt;</code>.</p>
-<h2 id="gemma-4">Gemma 4</h2>
+<h2 id="gemma-4">Gemma 4 <a class="at" href="#gemma-4" aria-label="Link to this part"></a></h2>
 <p>The system message is a turn of its own and each turn ends with <code>&lt;turn|&gt;</code>. frugl turns thinking off, as transformers does
 unless you set <code>enable_thinking</code>. It leaves the thoughts in <code>&lt;|channel&gt;</code> blocks out of the replies it writes. The templates
 of the larger Gemma 4 models start a reply with an empty thought and so does frugl.</p>
-<h2 id="mistral-7b-instruct-v03">Mistral 7B Instruct v0.3</h2>
+<h2 id="mistral-7b-instruct-v03">Mistral 7B Instruct v0.3 <a class="at" href="#mistral-7b-instruct-v03" aria-label="Link to this part"></a></h2>
 <p>Each user message stands between <code>[INST]</code> and <code>[/INST]</code>. Nothing starts a reply, so the model writes a space before it.
 frugl leaves that space out of the replies it shows and sends.</p>
 <p>The system message goes at the start of the last user message, followed by a blank line. So in a chat each turn moves it.
@@ -144,13 +143,13 @@ The model then reads the conversation again from the turn before. A conversation
 fine-tune on do, has no system message in the template's text.</p>
 <p>The roles must alternate as with Gemma 3 and only the first message may be a system message. The templates of Mistral 7B
 Instruct v0.1 and v0.2, which write <code>[INST]</code> as text, and those of later Mistral models are an error.</p>
-<h2 id="muse-glimmer-15">Muse Glimmer 1.5</h2>
+<h2 id="muse-glimmer-15">Muse Glimmer 1.5 <a class="at" href="#muse-glimmer-15" aria-label="Link to this part"></a></h2>
 <p>Every conversation starts with a system message of the template and yours goes in it. The model can write messages to
 itself before it answers. frugl starts each reply as a message to the user, so it answers at once.</p>
-<h2 id="how-the-templates-were-checked">How the templates were checked</h2>
+<h2 id="how-the-templates-were-checked">How the templates were checked <a class="at" href="#how-the-templates-were-checked" aria-label="Link to this part"></a></h2>
 <p>frugl writes each template in Rust and does not run its Jinja code. Its tokens are those of transformers'
 <code>apply_chat_template</code> on this many conversations:</p>
-<div class="table"><table>
+<div class="table" tabindex="0" role="region" aria-label="Table"><table>
 <thead><tr><th>Model</th><th>Conversations</th></tr></thead>
 <tbody>
 <tr><td>SmolLM2-135M, Qwen2.5-0.5B, Qwen2.5-VL-3B, Qwen3-VL-2B, Llama 3.2 1B, Llama 3 8B Instruct</td><td>10 each</td></tr>
@@ -174,11 +173,15 @@ itself before it answers. frugl starts each reply as a message to the user, so i
 <li><strong>SentencePiece.</strong> Templates with such a tokenizer were checked on NeuralHermes-2.5-Mistral-7B, a ChatML fine-tune of
 Mistral. The tokens and masks are those that transformers' <code>PreTrainedTokenizerFast</code> gives.</li>
 </ul>
-</main>
+<nav class="ends" aria-label="Other guides">
+<a href="use-your-llm-in-your-app.html"><span>Next guide</span><strong>Call it from your app</strong></a>
+<a href="chat.html"><span>Guide before</span><strong>Chat in the terminal</strong></a>
+</nav>
 <footer>
-<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer.</p>
-<p><a href="https://ambujone.github.io/frugl/#guides">More guides</a> &middot; <a href="guide.html">The whole guide</a> &middot; <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+<p>Last change on <time datetime="2026-12-31T08:42:09Z">31 December 2026</time>. <a href="chat-templates.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/chat-templates.md">correct it on GitHub</a>.</p>
+<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
+</main>
 </div>
 </body>
 </html>

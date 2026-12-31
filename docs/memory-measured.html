@@ -19,66 +19,61 @@
 <meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="#0f0f11">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
-<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Memory, planned and measured", "description": "Train GPT-2 124M in 3.13 GiB where PyTorch tuned by hand takes 3.82 GiB. See the plans next to the real runs and the commands to repeat them.", "url": "https://ambujone.github.io/frugl/memory-measured.html", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}</script>
-<style>
-  :root { --fg: #f4f4f5; --muted: #a9a9b0; --bg: #0f0f11; --card: #19191d; --line: #2e2e34; --axis: #5c5c64; --link: #8fc1f7;
-    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color-scheme: dark; }
-  *, ::before, ::after { box-sizing: border-box; }
-  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; scroll-padding-top: 84px; }
-  body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
-  .wrap { max-width: 820px; margin: 0 auto; padding: 0 16px; }
-  a { color: var(--link); text-underline-offset: 2px; }
-  h1, h2, h3 { font-weight: 800; letter-spacing: -0.03em; line-height: 1.12; text-wrap: balance; }
-  h1 { font-size: clamp(32px, 5.4vw, 50px); margin: 24px 0 20px; }
-  h2 { font-size: clamp(25px, 3.6vw, 32px); margin: 48px 0 12px; }
-  h3 { font-size: 21px; margin: 32px 0 8px; }
-  p, ul, ol { margin: 12px 0; }
-  li { margin: 6px 0; }
-  code { font-family: var(--mono); font-size: 0.9em; background: var(--card); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere; }
-  pre { margin: 14px 0; padding: 14px 16px; background: #0b0b0d; border: 1px solid var(--line); border-radius: 12px; overflow-x: auto; line-height: 1.5; }
-  pre code { background: none; padding: 0; font-size: 13px; overflow-wrap: normal; }
-  .table { overflow-x: auto; margin: 16px 0; }
-  table { border-collapse: collapse; font-size: 16px; }
-  th, td { text-align: left; vertical-align: top; padding: 8px 16px 8px 0; border-bottom: 1px solid var(--line); min-width: 90px; }
-  blockquote { margin: 14px 0; padding: 2px 16px; border-left: 3px solid var(--axis); }
-  img { max-width: 100%; height: auto; }
-  sub { vertical-align: baseline; font-size: 14px; line-height: 1.45; color: var(--muted); }
-  :focus-visible { outline: 3px solid #3f8fe8; outline-offset: 2px; }
-  header { position: sticky; top: 0; z-index: 1; background: var(--bg); }
-  header::after { content: ""; display: block; height: 3px; background: linear-gradient(90deg, #3f8fe8 0 40%, #f47230 40% 80%, #00b894 80%); }
-  nav { display: flex; flex-wrap: wrap; align-items: center; gap: 0 clamp(12px, 3vw, 24px); font-size: 16px; }
-  nav.wrap { padding-top: 8px; padding-bottom: 8px; }
-  nav a { color: var(--fg); text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; }
-  nav a:hover { text-decoration: underline; }
-  nav .brand { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; gap: 8px; margin-right: auto; }
-  .brand svg { width: 34px; height: 34px; }
-  @media print { header { position: static; } }
-  footer { margin: 64px 0 0; padding: 20px 0 40px; border-top: 1px solid var(--line); font-size: 15px; color: var(--muted); }
-</style>
+<link rel="stylesheet" href="guides.css">
+<script src="guides.js" defer></script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Memory to train GPT-2 124M, planned and measured", "description": "Train GPT-2 124M in 3.13 GiB where PyTorch tuned by hand takes 3.82 GiB. See the plans next to the real runs and the commands to repeat them.", "url": "https://ambujone.github.io/frugl/memory-measured.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/memory-measured.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T09:09:50Z", "dateModified": "2026-12-31T08:42:08Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Memory to train GPT-2 124M, planned and measured", "item": "https://ambujone.github.io/frugl/memory-measured.html"}]}]}</script>
 </head>
 <body>
+<a class="skip" href="#text">Go to the text</a>
 <header>
-<nav class="wrap" aria-label="Page">
-  <a class="brand" href="https://ambujone.github.io/frugl/"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2.5" y="9" width="7.5" height="14" rx="1.6" fill="#3f8fe8"/><rect x="11" y="9" width="9" height="14" rx="1.6" fill="#f47230"/><rect x="21" y="9" width="4.5" height="14" rx="1.6" fill="#00b894"/><rect x="27.3" y="5" width="2.2" height="22" rx="1.1" fill="#ffffff"/></svg>frugl</a>
-  <a href="https://ambujone.github.io/frugl/#guides">Guides</a>
-  <a href="install.html">Install</a>
-  <a href="https://github.com/ambujone/frugl">GitHub</a>
-</nav>
+<div class="top">
+<a class="brand" href="https://ambujone.github.io/frugl/" aria-label="frugl, the front page"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2.5" y="9" width="7.5" height="14" rx="1.6" fill="#3f8fe8"/><rect x="11" y="9" width="9" height="14" rx="1.6" fill="#f47230"/><rect x="21" y="9" width="4.5" height="14" rx="1.6" fill="#00b894"/><rect x="27.3" y="5" width="2.2" height="22" rx="1.1" fill="#ffffff"/></svg><span>frugl</span></a>
+<button type="button" popovertarget="guides">Guides</button>
+<button type="button" popovertarget="contents">On this page</button>
+<button type="button" id="find" aria-label="Search the guides"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4.5 4.5"/></svg><span>Search the guides</span><kbd>/</kbd></button>
+<nav aria-label="Site"><a href="guide.html">Guides</a><a href="install.html">Install</a><a href="https://github.com/ambujone/frugl">GitHub</a></nav>
+</div>
 </header>
-<div class="wrap">
-<main>
-<h1 id="memory-planned-and-measured">Memory, planned and measured</h1>
+<div class="page">
+<nav id="guides" popover aria-label="Guides">
+<a class="all" href="guide.html">All guides in one list</a>
+<details><summary>Start here</summary><ul><li><a href="install.html">Install frugl</a></li><li><a href="quick-start.html">Your first fine-tune</a></li><li><a href="own-your-ai.html">Build an AI that you own</a></li><li><a href="frugl-app.html">Train without code</a></li><li><a href="commands.html">All commands</a></li></ul></details>
+<details><summary>Teach it your data</summary><ul><li><a href="train-on-your-spreadsheet.html">Excel and CSV files</a></li><li><a href="sort-into-labels.html">Sort texts into labels</a></li><li><a href="fine-tune-on-your-chats.html">Your chats</a></li><li><a href="run-your-model-in-ollama.html">A model in Ollama</a></li><li><a href="openai-fine-tuning-file.html">Your OpenAI file</a></li><li><a href="fine-tune-on-a-mac.html">On a Mac</a></li><li><a href="teach-your-data.html">Files, facts and scans</a></li><li><a href="train-on-numbers.html">Tables of numbers</a></li><li><a href="see-what-it-learns.html">See what it will learn</a></li><li><a href="did-it-learn.html">Test what it learned</a></li></ul></details>
+<details><summary>Ways to train</summary><ul><li><a href="lora.html">LoRA and QLoRA</a></li><li><a href="reward.html">Rewards (GRPO)</a></li><li><a href="preferences.html">Preferences (DPO)</a></li><li><a href="write-your-own-loss.html">Your own loss</a></li><li><a href="train-from-scratch.html">From scratch</a></li><li><a href="stop-and-go-on.html">Resume and fix NaN</a></li></ul></details>
+<details open><summary>Fit your memory</summary><ul><li><a href="will-it-fit.html">Will it fit your GPU?</a></li><li><a href="check-the-memory.html">Memory to fine-tune</a></li><li><a href="memory-planning.html">Plan the memory</a></li><li><a href="more-than-your-card-holds.html">Larger than your GPU</a></li><li><a href="run-in-4-bits.html">8 and 4 bits</a></li><li><a href="memory-measured.html" aria-current=page>Planned and measured</a></li><li><a href="how-the-planner-works.html">How the planner works</a></li></ul></details>
+<details><summary>Pick a model</summary><ul><li><a href="newest-models.html">The newest LLMs</a></li><li><a href="run-qwen.html">Qwen</a></li><li><a href="run-gemma-llama-and-more.html">Gemma, Llama and more</a></li><li><a href="use-a-model-from-hugging-face.html">Any model of Hugging Face</a></li><li><a href="add-a-model.html">Add a new model</a></li></ul></details>
+<details><summary>Use your model</summary><ul><li><a href="chat.html">Chat in the terminal</a></li><li><a href="chat-templates.html">Chat templates</a></li><li><a href="use-your-llm-in-your-app.html">Call it from your app</a></li><li><a href="serve.html">Serve it as an API</a></li><li><a href="serve-in-detail.html">Server settings</a></li><li><a href="connect-your-tools.html">Open WebUI and LangChain</a></li><li><a href="export.html">GGUF, Ollama and PyTorch</a></li></ul></details>
+<details><summary>Pick where it runs</summary><ul><li><a href="use-your-graphics-card.html">Your graphics card</a></li><li><a href="nvidia-in-detail.html">NVIDIA in detail</a></li><li><a href="use-your-processor.html">Your processor</a></li><li><a href="train-on-two-gpus.html">Two GPUs</a></li><li><a href="train-on-two-computers.html">Two computers</a></li><li><a href="train-here-finish-there.html">Move a run</a></li><li><a href="train-in-a-web-page.html">In a web page</a></li><li><a href="your-ai-on-a-chip.html">On a microcontroller</a></li><li><a href="add-a-backend.html">Add a new chip</a></li></ul></details>
+<p class="site"><a href="install.html">Install</a><a href="https://github.com/ambujone/frugl">GitHub</a></p>
+</nav>
+<nav id="contents" popover aria-labelledby="contents-title">
+<p id="contents-title">On this page</p>
+<ul>
+<li><a href="#text">Top of the page</a></li>
+<li><a href="#measured-against-pytorch">Measured against PyTorch</a></li>
+<li class=sub><a href="#run-it-again">Run it again</a></li>
+<li><a href="#how-little-memory-can-gpt-2-124m-train-in">How little memory can GPT-2 124M train in?</a></li>
+<li><a href="#does-int8-state-train-as-well">Does int8 state train as well?</a></li>
+<li><a href="#what-recomputation-costs-in-time">What recomputation costs in time</a></li>
+</ul>
+</nav>
+<main id="text">
+<nav class="crumbs" aria-label="Where you are"><ol><li><a href="https://ambujone.github.io/frugl/">frugl</a></li><li><a href="guide.html">Guides</a></li></ol></nav>
+<h1 id="memory-to-train-gpt-2-124m-planned-and-measured">Memory to train GPT-2 124M, planned and measured</h1>
+<a id="memory-planned-and-measured"></a>
 <p><strong>frugl trains GPT-2 124M in 3.13 GiB, where PyTorch tuned by hand takes 3.82 GiB.</strong> Each frugl run peaked at most 0.07 GiB above
-the plan that you see before it starts. Print a plan yourself:</p>
-<pre tabindex="0"><code>frugl plan examples/gpt2-124m/gpt2.frugl --budget 1.75GiB</code></pre>
+the plan that you see before it starts. Print a plan yourself in the folder that
+<a href="install.html#get-the-examples">holds <code>examples</code></a>:</p>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy command</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> plan examples/gpt2-124m/gpt2.frugl <i class="o">--budget</i> 1.75GiB
+</b></code></pre></div>
 <p>This page has the runs, the commands to repeat them and what each step down in memory costs. <a href="memory-planning.html">Plan the memory before you
 train</a> explains budgets.</p>
-<h2 id="measured-against-pytorch">Measured against PyTorch</h2>
+<h2 id="measured-against-pytorch">Measured against PyTorch <a class="at" href="#measured-against-pytorch" aria-label="Link to this part"></a></h2>
 <picture>
-  <source media="all" srcset="https://raw.githubusercontent.com/ambujone/frugl/main/assets/pytorch-memory-dark.svg">
-  <img src="https://raw.githubusercontent.com/ambujone/frugl/main/assets/pytorch-memory-light.svg" width="830" alt="Peak memory to train GPT-2 124M: frugl 3.13 GiB, PyTorch tuned by hand 3.82 GiB.">
+  <source media="all" srcset="https://raw.githubusercontent.com/ambujone/frugl/main/assets/pytorch-memory-dark.svg" width="830" height="178">
+  <img src="https://raw.githubusercontent.com/ambujone/frugl/main/assets/pytorch-memory-light.svg" alt="Peak memory to train GPT-2 124M: frugl 3.13 GiB, PyTorch tuned by hand 3.82 GiB." width="830" height="178">
 </picture>
-<div class="table"><table>
+<div class="table" tabindex="0" role="region" aria-label="Table"><table>
 <thead><tr><th>GPT-2 124M, batch 16x256</th><th>planned</th><th>max RSS</th><th>peak footprint</th></tr></thead>
 <tbody>
 <tr><td>frugl, no budget</td><td>8.87 GiB</td><td>8.91 GiB</td><td>8.92 GiB</td></tr>
@@ -114,23 +109,28 @@ step 5. The params and AdamW state saved after the <code>5.5GiB</code> and <code
 10.9716, with and without checkpointing. Started from PyTorch's initial weights, frugl gives 10.9781 and 10.9716 too, to the four
 decimals both print. That run reads the weights from a file and, at <code>--budget 3.1GiB</code>, peaks at 3.14 GiB like the run from random
 weights. The Mac ran on battery in Low Power Mode, so these runs do not compare time.</p>
-<h3 id="run-it-again">Run it again</h3>
+<h3 id="run-it-again">Run it again <a class="at" href="#run-it-again" aria-label="Link to this part"></a></h3>
 <p>Put an llm.c token file in <code>TOKENS.bin</code>. The runs above used 2^20 random tokens below 50257 and the memory does not depend on the
 tokens. Run one process at a time on an otherwise idle machine. When memory is short, macOS compresses or swaps pages and the max
 RSS comes out too low.</p>
-<p><code>gpt2_rand.frugl</code> is <code>examples/gpt2-124m/gpt2_16x256.frugl</code> with <code>model GPT2;</code>, <code>data train = tokens("TOKENS.bin", B, T);</code> and no
-<code>eval</code> line. Run each command under <code>VECLIB_MAXIMUM_THREADS=4 /usr/bin/time -l</code>:</p>
-<pre tabindex="0"><code>frugl train gpt2_rand.frugl --backend c --threads 4 --steps 5 --warmup 1 --budget 3.1GiB</code></pre>
+<p><code>gpt2_rand.frugl</code> is <code class=long>examples/gpt2-124m/gpt2_16x256.frugl</code> with <code>model GPT2;</code>, <code class=long>data train = tokens("TOKENS.bin", B, T);</code> and no
+<code>eval</code> line. Run each command under <code class=long>VECLIB_MAXIMUM_THREADS=4 /usr/bin/time -l</code>:</p>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy command</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> train gpt2_rand.frugl <i class="o">--backend</i> c <i class="o">--threads</i> 4 <i class="o">--steps</i> 5 <i class="o">--warmup</i> 1 <i class="o">--budget</i> 3.1GiB
+</b></code></pre></div>
 <p>The other frugl rows change <code>--budget</code> or leave it out.</p>
 <p>For the same initial weights as PyTorch, write <code>init.bin</code> with the command below and train a copy of <code>gpt2_rand.frugl</code> with
 <code>model GPT2 from "init.bin";</code>:</p>
-<pre tabindex="0"><code>python bench/torch_gpt.py --config gpt2-124m --data TOKENS.bin --steps 5 --warmup 1 --threads 4 --checkpoint --init-out init.bin</code></pre>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy command</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">python</i> bench/torch_gpt.py <i class="o">--config</i> gpt2-124m <i class="o">--data</i> TOKENS.bin <i class="o">--steps</i> 5 <i class="o">--warmup</i> 1 <i class="o">--threads</i> 4 <i class="o">--checkpoint</i> <i class="o">--init-out</i> init.bin
+</b></code></pre></div>
 <p>The PyTorch row reads the same <code>init.bin</code>:</p>
-<pre tabindex="0"><code>python bench/torch_budget.py --data TOKENS.bin --init init.bin --region parts --budget 0 --per-layer --opt-in-backward</code></pre>
-<h2 id="what-each-step-down-costs">What each step down costs</h2>
-<p><code>examples/gpt2-124m/gpt2_16x256.frugl</code> is <code>gpt2.frugl</code> with <code>const B = 16;</code> and <code>const T = 256;</code>. There activations dominate and
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy command</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">python</i> bench/torch_budget.py <i class="o">--data</i> TOKENS.bin <i class="o">--init</i> init.bin <i class="o">--region</i> parts <i class="o">--budget</i> 0 <i class="o">--per-layer</i> <i class="o">--opt-in-backward</i>
+</b></code></pre></div>
+<a id="what-each-step-down-costs"></a>
+<h2 id="how-little-memory-can-gpt-2-124m-train-in">How little memory can GPT-2 124M train in? <a class="at" href="#how-little-memory-can-gpt-2-124m-train-in" aria-label="Link to this part"></a></h2>
+<p>frugl plans GPT-2 124M at batch 16x256 in 1.99 GiB, or in 1.21 GiB with bf16 activations and int8 optimizer state.
+At batch 4x64 the smallest plan without an <code>allow</code> line is 1.57 GiB. <code class=long>examples/gpt2-124m/gpt2_16x256.frugl</code> is <code>gpt2.frugl</code> with <code>const B = 16;</code> and <code>const T = 256;</code>. There activations dominate and
 recomputation matters more:</p>
-<div class="table"><table>
+<div class="table" tabindex="0" role="region" aria-label="Table"><table>
 <thead><tr><th>GPT-2 124M, batch 16x256</th><th>planned</th><th>extra FLOPs</th><th><code>--budget</code></th></tr></thead>
 <tbody>
 <tr><td>nothing for a budget</td><td>6.28 GiB</td><td>0</td><td><code>none</code></td></tr>
@@ -140,22 +140,24 @@ recomputation matters more:</p>
 <tr><td>also activations in bf16</td><td>1.90 GiB</td><td>15%</td><td><code>1.2GiB</code> (fails)</td></tr>
 <tr><td>also optimizer state in int8</td><td>1.21 GiB</td><td>15%</td><td><code>1.2GiB</code> (fails)</td></tr>
 </tbody></table></div>
-<p>Each row is <code>frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget SIZE</code>. The file has no <code>allow</code> line, so the last two rows
-come from the failure report at <code>1.2GiB</code>. They need <code>allow store bf16 for activations;</code> and <code>allow store int8 for optimizer;</code> in
+<p>Each row is <code class=long>frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget SIZE</code>. The file has no <code>allow</code> line, so the last two rows
+come from the failure report at <code>1.2GiB</code>. They need <code class=long>allow store bf16 for activations;</code> and <code class=long>allow store int8 for optimizer;</code> in
 the train block. With int8 state and f32 activations, the smallest plan is 1.30 GiB.</p>
 <p><strong>With the bf16 line</strong> the planner can trade precision for work as well as for memory. At <code>--budget 4GiB</code> it recomputes cheap ops
 in layers 0-8 and stores 113 values in bf16, 4.00 GiB with 0.16% more work. The f32 plan also recomputes the matmuls that cost up
 to 256 FLOPs for each byte they free in layers 0-7, 3.84 GiB with 0.90% more. Here <code>gpt2_bf16.frugl</code> is <code>gpt2_16x256.frugl</code> with
 the <code>allow</code> line for bf16 added:</p>
-<pre tabindex="0"><code>frugl plan gpt2_bf16.frugl --budget 4GiB
-...
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy command</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> plan gpt2_bf16.frugl <i class="o">--budget</i> 4GiB
+</b>...
 recomputed in the backward pass: cheap ops in layers 0-8
   621 values, 849.94 MFLOP more per step (+0.03%), 6.28 GiB planned without recomputation
 stored in bf16 for the backward pass: 113 values in layers 0-11 and outside the layers
-  1.23 GiB less than in f32, 3.99 GFLOP of conversions per step (+0.13%)</code></pre>
+  1.23 GiB less than in f32, 3.99 GFLOP of conversions per step (+0.13%)
+</code></pre></div>
 <p><strong>Without the <code>allow</code> line</strong> the failure report ends with what bf16 and int8 would give. At <code>--budget 1.95GiB</code>:</p>
-<pre tabindex="0"><code>  with `allow store bf16 for activations` it fits: 1.92 GiB, recomputing cheap ops in layers 10-11 and outside the layers, every op in layers 0-9
-  with `allow store int8 for optimizer` it fits: 1.79 GiB, recomputing cheap ops outside the layers, every op in layers 0-11</code></pre>
+<div class="code"><div class="bar"><span>Output</span></div><pre tabindex="0" class="output"><code>  with `allow store bf16 for activations` it fits: 1.92 GiB, recomputing cheap ops in layers 10-11 and outside the layers, every op in layers 0-9
+  with `allow store int8 for optimizer` it fits: 1.79 GiB, recomputing cheap ops outside the layers, every op in layers 0-11
+</code></pre></div>
 <p><strong>At batch 4x64</strong> GPT-2 cannot go below 1.57 GiB without an <code>allow</code> line. The peak is where the LM head's GEMM adds the part of
 one piece to the gradient of the tied embedding <code>wte</code>, 147 MiB, from the 25 MiB gradient of its logits. The 147 MiB buffer stays
 live for the whole backward pass. At the end the gradient of the embedding's gather is added into the same buffer, so <code>wte</code> needs
@@ -164,11 +166,11 @@ only one gradient buffer.</p>
 lower precision. With int8 the state takes 241 MiB and the step needs no recomputation down to 1.11 GiB, at 8.85% more work: at
 batch 4x64 the step does little work per param and the int8 update reads each state value several times. The smallest plan is 900
 MiB, which also recomputes every op in layers 0-11. A 1 GiB budget fits in 1013.75 MiB.</p>
-<h2 id="does-int8-state-train-as-well">Does int8 state train as well?</h2>
+<h2 id="does-int8-state-train-as-well">Does int8 state train as well? <a class="at" href="#does-int8-state-train-as-well" aria-label="Link to this part"></a></h2>
 <p>The table compares the tiny model and the 3.2M-param GPT. Each was trained with the C backend from the same seed, once with f32
 state and once within a budget that needs int8 state. Neither budget changes anything else, since recomputation gives the same
 bits. Losses are on the training batch:</p>
-<div class="table"><table>
+<div class="table" tabindex="0" role="region" aria-label="Table"><table>
 <thead><tr><th></th><th>f32 state</th><th>int8 state</th></tr></thead>
 <tbody>
 <tr><td>tiny GPT, step 200</td><td>2.4419, val 2.5016</td><td>2.4421, val 2.5014</td></tr>
@@ -177,13 +179,13 @@ bits. Losses are on the training batch:</p>
 </tbody></table></div>
 <p>The 3.2M runs were 1,000 steps on 4 threads, with an evaluation every 100 steps on 8 batches. The 3.2M GPT learns the 3.6 KB of
 rhymes by heart after about 200 steps, so its validation loss then rises in both runs.</p>
-<p>To rerun, use only <code>allow store int8 for optimizer;</code> in <code>tiny.frugl</code>, or add it to <code>bench/gpt_3m.frugl</code> with
-<code>eval every 100 on val batches 8;</code>. Train with <code>--backend c --budget 700KiB</code> or <code>--budget 60MiB --steps 1000</code>, against a run without a budget.</p>
-<h2 id="what-recomputation-costs-in-time">What recomputation costs in time</h2>
+<p>To rerun, use only <code class=long>allow store int8 for optimizer;</code> in <code>tiny.frugl</code>, or add it to <code>bench/gpt_3m.frugl</code> with
+<code class=long>eval every 100 on val batches 8;</code>. Train with <code>--backend c --budget 700KiB</code> or <code>--budget 60MiB --steps 1000</code>, against a run without a budget.</p>
+<h2 id="what-recomputation-costs-in-time">What recomputation costs in time <a class="at" href="#what-recomputation-costs-in-time" aria-label="Link to this part"></a></h2>
 <p><code>train</code> and <code>build</code> take <code>--budget</code> too and use the planned step, with the recomputation the budget needs. <code>build</code> with
 <code>--no-reuse</code> gives every buffer its own memory instead. This is the 3.2M-param GPT (<code>bench/gpt_3m.frugl</code>), trained with the C
 backend on one core of a fanless MacBook Air (M4, 16 GB):</p>
-<div class="table"><table>
+<div class="table" tabindex="0" role="region" aria-label="Table"><table>
 <thead><tr><th><code>--budget</code></th><th>planned</th><th>recomputed</th><th>extra FLOPs</th><th>ms/step</th><th>max RSS</th></tr></thead>
 <tbody>
 <tr><td>none</td><td>198.5 MiB</td><td>nothing</td><td>0</td><td>56</td><td>231 MB</td></tr>
@@ -192,15 +194,19 @@ backend on one core of a fanless MacBook Air (M4, 16 GB):</p>
 </tbody></table></div>
 <p>Recomputing the cheap ops made a step about 2% slower, more than the spread of the 5 runs. Extra FLOPs are not the same as extra
 time: at <code>68MiB</code> 17.5% more FLOPs made a step 35% slower.</p>
-<p>These are medians of 5 runs of 200 steps after 10 warmup steps, with <code>--threads 1</code> under <code>VECLIB_MAXIMUM_THREADS=1 /usr/bin/time
+<p>These are medians of 5 runs of 200 steps after 10 warmup steps, with <code>--threads 1</code> under <code class=long>VECLIB_MAXIMUM_THREADS=1 /usr/bin/time
 -l</code>, from runs that loaded the compiled step from the cache. Newer versions plan less: 142.5, 106.5 and 64.5 MiB for the three
 rows, with 0.15% and 17.4% more FLOPs for the two budgets. To rerun:
-<code>frugl train bench/gpt_3m.frugl --backend c --warmup 10 --threads 1 --budget 68MiB</code>.</p>
-</main>
+<code class=long>frugl train bench/gpt_3m.frugl --backend c --warmup 10 --threads 1 --budget 68MiB</code>.</p>
+<nav class="ends" aria-label="Other guides">
+<a href="how-the-planner-works.html"><span>Next guide</span><strong>How the planner works</strong></a>
+<a href="run-in-4-bits.html"><span>Guide before</span><strong>8 and 4 bits</strong></a>
+</nav>
 <footer>
-<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer.</p>
-<p><a href="https://ambujone.github.io/frugl/#guides">More guides</a> &middot; <a href="guide.html">The whole guide</a> &middot; <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+<p>Last change on <time datetime="2026-12-31T08:42:08Z">31 December 2026</time>. <a href="memory-measured.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/memory-measured.md">correct it on GitHub</a>.</p>
+<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
+</main>
 </div>
 </body>
 </html>

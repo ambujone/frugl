@@ -19,108 +19,115 @@
 <meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="#0f0f11">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
-<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Build an AI that you own, without a GPU", "description": "Train an AI on your own examples without a GPU. From 60 examples a small model sorted 467 of 500 new reviews right. Copy the commands. Free and open source.", "url": "https://ambujone.github.io/frugl/own-your-ai.html", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}</script>
-<style>
-  :root { --fg: #f4f4f5; --muted: #a9a9b0; --bg: #0f0f11; --card: #19191d; --line: #2e2e34; --axis: #5c5c64; --link: #8fc1f7;
-    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color-scheme: dark; }
-  *, ::before, ::after { box-sizing: border-box; }
-  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; scroll-padding-top: 84px; }
-  body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
-  .wrap { max-width: 820px; margin: 0 auto; padding: 0 16px; }
-  a { color: var(--link); text-underline-offset: 2px; }
-  h1, h2, h3 { font-weight: 800; letter-spacing: -0.03em; line-height: 1.12; text-wrap: balance; }
-  h1 { font-size: clamp(32px, 5.4vw, 50px); margin: 24px 0 20px; }
-  h2 { font-size: clamp(25px, 3.6vw, 32px); margin: 48px 0 12px; }
-  h3 { font-size: 21px; margin: 32px 0 8px; }
-  p, ul, ol { margin: 12px 0; }
-  li { margin: 6px 0; }
-  code { font-family: var(--mono); font-size: 0.9em; background: var(--card); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere; }
-  pre { margin: 14px 0; padding: 14px 16px; background: #0b0b0d; border: 1px solid var(--line); border-radius: 12px; overflow-x: auto; line-height: 1.5; }
-  pre code { background: none; padding: 0; font-size: 13px; overflow-wrap: normal; }
-  .table { overflow-x: auto; margin: 16px 0; }
-  table { border-collapse: collapse; font-size: 16px; }
-  th, td { text-align: left; vertical-align: top; padding: 8px 16px 8px 0; border-bottom: 1px solid var(--line); min-width: 90px; }
-  blockquote { margin: 14px 0; padding: 2px 16px; border-left: 3px solid var(--axis); }
-  img { max-width: 100%; height: auto; }
-  sub { vertical-align: baseline; font-size: 14px; line-height: 1.45; color: var(--muted); }
-  :focus-visible { outline: 3px solid #3f8fe8; outline-offset: 2px; }
-  header { position: sticky; top: 0; z-index: 1; background: var(--bg); }
-  header::after { content: ""; display: block; height: 3px; background: linear-gradient(90deg, #3f8fe8 0 40%, #f47230 40% 80%, #00b894 80%); }
-  nav { display: flex; flex-wrap: wrap; align-items: center; gap: 0 clamp(12px, 3vw, 24px); font-size: 16px; }
-  nav.wrap { padding-top: 8px; padding-bottom: 8px; }
-  nav a { color: var(--fg); text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; }
-  nav a:hover { text-decoration: underline; }
-  nav .brand { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; gap: 8px; margin-right: auto; }
-  .brand svg { width: 34px; height: 34px; }
-  @media print { header { position: static; } }
-  footer { margin: 64px 0 0; padding: 20px 0 40px; border-top: 1px solid var(--line); font-size: 15px; color: var(--muted); }
-</style>
+<link rel="stylesheet" href="guides.css">
+<script src="guides.js" defer></script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Build an AI that you own, without a GPU", "description": "Train an AI on your own examples without a GPU. From 60 examples a small model sorted 467 of 500 new reviews right. Copy the commands. Free and open source.", "url": "https://ambujone.github.io/frugl/own-your-ai.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/own-your-ai.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-25T08:48:31Z", "dateModified": "2026-12-31T08:42:08Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Build an AI that you own, without a GPU", "item": "https://ambujone.github.io/frugl/own-your-ai.html"}]}]}</script>
 </head>
 <body>
+<a class="skip" href="#text">Go to the text</a>
 <header>
-<nav class="wrap" aria-label="Page">
-  <a class="brand" href="https://ambujone.github.io/frugl/"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2.5" y="9" width="7.5" height="14" rx="1.6" fill="#3f8fe8"/><rect x="11" y="9" width="9" height="14" rx="1.6" fill="#f47230"/><rect x="21" y="9" width="4.5" height="14" rx="1.6" fill="#00b894"/><rect x="27.3" y="5" width="2.2" height="22" rx="1.1" fill="#ffffff"/></svg>frugl</a>
-  <a href="https://ambujone.github.io/frugl/#guides">Guides</a>
-  <a href="install.html">Install</a>
-  <a href="https://github.com/ambujone/frugl">GitHub</a>
-</nav>
+<div class="top">
+<a class="brand" href="https://ambujone.github.io/frugl/" aria-label="frugl, the front page"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2.5" y="9" width="7.5" height="14" rx="1.6" fill="#3f8fe8"/><rect x="11" y="9" width="9" height="14" rx="1.6" fill="#f47230"/><rect x="21" y="9" width="4.5" height="14" rx="1.6" fill="#00b894"/><rect x="27.3" y="5" width="2.2" height="22" rx="1.1" fill="#ffffff"/></svg><span>frugl</span></a>
+<button type="button" popovertarget="guides">Guides</button>
+<button type="button" popovertarget="contents">On this page</button>
+<button type="button" id="find" aria-label="Search the guides"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4.5 4.5"/></svg><span>Search the guides</span><kbd>/</kbd></button>
+<nav aria-label="Site"><a href="guide.html">Guides</a><a href="install.html">Install</a><a href="https://github.com/ambujone/frugl">GitHub</a></nav>
+</div>
 </header>
-<div class="wrap">
-<main>
+<div class="page">
+<nav id="guides" popover aria-label="Guides">
+<a class="all" href="guide.html">All guides in one list</a>
+<details open><summary>Start here</summary><ul><li><a href="install.html">Install frugl</a></li><li><a href="quick-start.html">Your first fine-tune</a></li><li><a href="own-your-ai.html" aria-current=page>Build an AI that you own</a></li><li><a href="frugl-app.html">Train without code</a></li><li><a href="commands.html">All commands</a></li></ul></details>
+<details><summary>Teach it your data</summary><ul><li><a href="train-on-your-spreadsheet.html">Excel and CSV files</a></li><li><a href="sort-into-labels.html">Sort texts into labels</a></li><li><a href="fine-tune-on-your-chats.html">Your chats</a></li><li><a href="run-your-model-in-ollama.html">A model in Ollama</a></li><li><a href="openai-fine-tuning-file.html">Your OpenAI file</a></li><li><a href="fine-tune-on-a-mac.html">On a Mac</a></li><li><a href="teach-your-data.html">Files, facts and scans</a></li><li><a href="train-on-numbers.html">Tables of numbers</a></li><li><a href="see-what-it-learns.html">See what it will learn</a></li><li><a href="did-it-learn.html">Test what it learned</a></li></ul></details>
+<details><summary>Ways to train</summary><ul><li><a href="lora.html">LoRA and QLoRA</a></li><li><a href="reward.html">Rewards (GRPO)</a></li><li><a href="preferences.html">Preferences (DPO)</a></li><li><a href="write-your-own-loss.html">Your own loss</a></li><li><a href="train-from-scratch.html">From scratch</a></li><li><a href="stop-and-go-on.html">Resume and fix NaN</a></li></ul></details>
+<details><summary>Fit your memory</summary><ul><li><a href="will-it-fit.html">Will it fit your GPU?</a></li><li><a href="check-the-memory.html">Memory to fine-tune</a></li><li><a href="memory-planning.html">Plan the memory</a></li><li><a href="more-than-your-card-holds.html">Larger than your GPU</a></li><li><a href="run-in-4-bits.html">8 and 4 bits</a></li><li><a href="memory-measured.html">Planned and measured</a></li><li><a href="how-the-planner-works.html">How the planner works</a></li></ul></details>
+<details><summary>Pick a model</summary><ul><li><a href="newest-models.html">The newest LLMs</a></li><li><a href="run-qwen.html">Qwen</a></li><li><a href="run-gemma-llama-and-more.html">Gemma, Llama and more</a></li><li><a href="use-a-model-from-hugging-face.html">Any model of Hugging Face</a></li><li><a href="add-a-model.html">Add a new model</a></li></ul></details>
+<details><summary>Use your model</summary><ul><li><a href="chat.html">Chat in the terminal</a></li><li><a href="chat-templates.html">Chat templates</a></li><li><a href="use-your-llm-in-your-app.html">Call it from your app</a></li><li><a href="serve.html">Serve it as an API</a></li><li><a href="serve-in-detail.html">Server settings</a></li><li><a href="connect-your-tools.html">Open WebUI and LangChain</a></li><li><a href="export.html">GGUF, Ollama and PyTorch</a></li></ul></details>
+<details><summary>Pick where it runs</summary><ul><li><a href="use-your-graphics-card.html">Your graphics card</a></li><li><a href="nvidia-in-detail.html">NVIDIA in detail</a></li><li><a href="use-your-processor.html">Your processor</a></li><li><a href="train-on-two-gpus.html">Two GPUs</a></li><li><a href="train-on-two-computers.html">Two computers</a></li><li><a href="train-here-finish-there.html">Move a run</a></li><li><a href="train-in-a-web-page.html">In a web page</a></li><li><a href="your-ai-on-a-chip.html">On a microcontroller</a></li><li><a href="add-a-backend.html">Add a new chip</a></li></ul></details>
+<p class="site"><a href="install.html">Install</a><a href="https://github.com/ambujone/frugl">GitHub</a></p>
+</nav>
+<nav id="contents" popover aria-labelledby="contents-title">
+<p id="contents-title">On this page</p>
+<ul>
+<li><a href="#text">Top of the page</a></li>
+<li><a href="#teach-it-and-let-it-sort-your-own-list">Teach it and let it sort your own list</a></li>
+<li><a href="#test-it-on-500-reviews-that-it-never-saw">Test it on 500 reviews that it never saw</a></li>
+<li><a href="#use-your-ai-in-a-chat-in-your-app-or-in-ollama">Use your AI in a chat, in your app or in Ollama</a></li>
+<li><a href="#fine-tune-an-llm-on-your-own-file">Fine-tune an LLM on your own file</a></li>
+</ul>
+</nav>
+<main id="text">
+<nav class="crumbs" aria-label="Where you are"><ol><li><a href="https://ambujone.github.io/frugl/">frugl</a></li><li><a href="guide.html">Guides</a></li></ol></nav>
 <h1 id="build-an-ai-that-you-own-without-a-gpu">Build an AI that you own, without a GPU</h1>
 <p><strong>From 60 examples a small AI learned to sort customer reviews on a computer without a
-GPU: 467 of 500 new ones right.</strong> You train it on the processor that your computer has. Make it yourself:</p>
-<pre tabindex="0"><code>brew install ambujone/tap/frugl
-curl -fLO https://ambujone.github.io/frugl/own-your-ai/reviews.csv
-frugl new reviews.csv --job labels -o reviews</code></pre>
+GPU: 467 of 500 new ones right.</strong> You can fine-tune an LLM without a GPU, on the processor that your computer
+has. Make it yourself:</p>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy 3 commands</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">brew</i> install ambujone/tap/frugl
+</b><b><i class="k">curl</i> <i class="o">-fLO</i> https://ambujone.github.io/frugl/own-your-ai/reviews.csv
+</b><b><i class="k">frugl</i> new reviews.csv <i class="o">--job</i> labels <i class="o">-o</i> reviews
+</b></code></pre></div>
 <p>The last line gets a small open model (269 MB) and writes the folder <code>reviews</code>. frugl is
 free and open source. Your data stays on your computer.</p>
 <p>On Linux and Windows and in a free <a href="https://colab.research.google.com">Colab</a> this takes the place
 of the first line (<a href="install.html#install">more ways</a>). In Colab start each line with <code>!</code>.</p>
-<pre tabindex="0"><code>pip install frugl</code></pre>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy command</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">pip</i> install frugl
+</b></code></pre></div>
 <p>It trains faster with a C compiler. On a Mac run <code>xcode-select --install</code> once. On Ubuntu, Debian
 or Colab run this:</p>
-<pre tabindex="0"><code>sudo apt-get update &amp;&amp; sudo apt-get install -y build-essential libopenblas-dev</code></pre>
-<h2 id="teach-it-and-let-it-sort-your-own-list">Teach it and let it sort your own list</h2>
-<pre tabindex="0"><code>frugl train reviews
-echo "The food was cold and nobody said sorry." &gt; new.txt
-frugl predict reviews new.txt</code></pre>
-<pre tabindex="0"><code>text,predicted
-The food was cold and nobody said sorry.,unhappy</code></pre>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy command</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">sudo</i> apt-get update &amp;&amp; sudo apt-get install <i class="o">-y</i> build-essential libopenblas-dev
+</b></code></pre></div>
+<h2 id="teach-it-and-let-it-sort-your-own-list">Teach it and let it sort your own list <a class="at" href="#teach-it-and-let-it-sort-your-own-list" aria-label="Link to this part"></a></h2>
+<p><code>frugl train</code> teaches your AI and <code>frugl predict</code> writes a label next to each new text:</p>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy 3 commands</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> train reviews
+</b><b><i class="k">echo</i> <i class="s">"The food was cold and nobody said sorry."</i> &gt; new.txt
+</b><b><i class="k">frugl</i> predict reviews new.txt
+</b></code></pre></div>
+<div class="code"><div class="bar"><span>File</span><button type="button" class="copy">Copy</button></div><pre tabindex="0" class="file"><code>text,predicted
+The food was cold and nobody said sorry.,unhappy
+</code></pre></div>
 <p>Put your own texts in <code>new.txt</code>, one on each line. A table works too: you get the same table back
 with one more column. Here it goes to the file <code>answers.csv</code>:</p>
-<pre tabindex="0"><code>frugl predict reviews mail.csv --text message -o answers.csv</code></pre>
-<h2 id="test-it-on-500-reviews-that-it-never-saw">Test it on 500 reviews that it never saw</h2>
-<pre tabindex="0"><code>curl -fLO https://ambujone.github.io/frugl/own-your-ai/new-reviews.csv
-frugl score reviews --test new-reviews.csv</code></pre>
-<pre tabindex="0"><code>467 of 500 right
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy command</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> predict reviews mail.csv <i class="o">--text</i> message <i class="o">-o</i> answers.csv
+</b></code></pre></div>
+<h2 id="test-it-on-500-reviews-that-it-never-saw">Test it on 500 reviews that it never saw <a class="at" href="#test-it-on-500-reviews-that-it-never-saw" aria-label="Link to this part"></a></h2>
+<p><code>frugl score</code> counts the right answers. SmolLM2-135M-Instruct got 467 of 500 new reviews right:</p>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy 2 commands</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">curl</i> <i class="o">-fLO</i> https://ambujone.github.io/frugl/own-your-ai/new-reviews.csv
+</b><b><i class="k">frugl</i> score reviews <i class="o">--test</i> new-reviews.csv
+</b></code></pre></div>
+<div class="code"><div class="bar"><span>Output</span></div><pre tabindex="0" class="output"><code>467 of 500 right
 always "happy": 257 of 500
 before training: 0 of 500. It had not learned your answers yet: 500 of the 500 are other words, such as "The text is: "SWEETEST PH ...".
-counting words: 281 of 500, your model: 467 of 500, +37.2 points</code></pre>
+counting words: 281 of 500, your model: 467 of 500, +37.2 points
+</code></pre></div>
 <p>Your AI has to beat the last three lines: one label for all, the same AI before you taught
 it and a program that only counts words. Your count can differ by some rows, because each kind of
 computer rounds in its own way. Your AI is the folder <code>reviews</code>. Copy it anywhere.</p>
-<h2 id="use-it">Use it</h2>
+<a id="use-it"></a>
+<h2 id="use-your-ai-in-a-chat-in-your-app-or-in-ollama">Use your AI in a chat, in your app or in Ollama <a class="at" href="#use-your-ai-in-a-chat-in-your-app-or-in-ollama" aria-label="Link to this part"></a></h2>
 <p><strong>Ask it.</strong> Type a review and press Enter. <code>/exit</code> ends the chat.</p>
-<pre tabindex="0"><code>frugl chat reviews</code></pre>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy command</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> chat reviews
+</b></code></pre></div>
 <p><strong>Give your app an address.</strong> This answers like OpenAI's API at <code>http://127.0.0.1:8080/v1</code>.
 It prints a line that you can paste to try it and the system message that your app sends.</p>
-<pre tabindex="0"><code>frugl serve reviews</code></pre>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy command</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> serve reviews
+</b></code></pre></div>
 <p><strong>Put it in <a href="https://ollama.com/download">Ollama</a>.</strong> It got 466 of the 500 right there.
 If Ollama runs, the export gives it the model. If not, it prints the line that does.</p>
-<pre tabindex="0"><code>frugl export reviews --merge-lora --ollama -o reviews.gguf
-ollama run reviews "The battery died after two days."</code></pre>
-<h2 id="now-with-your-own-file">Now with your own file</h2>
-<p>Save your spreadsheet as CSV with the names of the columns in the first line. Run the command
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy 2 commands</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> export reviews <i class="o">--merge-lora</i> <i class="o">--ollama</i> <i class="o">-o</i> reviews.gguf
+</b><b><i class="k">ollama</i> run reviews <i class="s">"The battery died after two days."</i>
+</b></code></pre></div>
+<a id="now-with-your-own-file"></a>
+<h2 id="fine-tune-an-llm-on-your-own-file">Fine-tune an LLM on your own file <a class="at" href="#fine-tune-an-llm-on-your-own-file" aria-label="Link to this part"></a></h2>
+<p>Save your spreadsheet as CSV with the names of the columns in the top line. Run the command
 for your job and then the lines that it prints, which have the names of your files. If it
 asks which column is which, paste the command that it shows.</p>
-<div class="table"><table>
+<div class="table" tabindex="0" role="region" aria-label="Table"><table>
 <thead><tr><th>Your AI has to</th><th>Columns</th><th>Command</th></tr></thead>
 <tbody>
-<tr><td>sort texts, such as mail or tickets</td><td>the text and its label</td><td><code>frugl new mail.csv --job labels -o mail</code></td></tr>
-<tr><td>pull fields out of texts, such as orders</td><td>the text and one column for each field</td><td><code>frugl new orders.csv --job fields -o orders</code></td></tr>
-<tr><td>pull fields out of scans and photos</td><td>the name of the picture and one column for each field</td><td><code>frugl new receipts --job fields -o my-receipts</code></td></tr>
-<tr><td>give short answers</td><td>the question and its answer</td><td><code>frugl new faq.csv --job answers -o faq</code></td></tr>
+<tr><td>sort texts, such as mail or tickets</td><td>the text and its label</td><td><code class=long>frugl new mail.csv --job labels -o mail</code></td></tr>
+<tr><td>pull fields out of texts, such as orders</td><td>the text and one column for each field</td><td><code class=long>frugl new orders.csv --job fields -o orders</code></td></tr>
+<tr><td>pull fields out of scans and photos</td><td>the name of the picture and one column for each field</td><td><code class=long>frugl new receipts --job fields -o my-receipts</code></td></tr>
+<tr><td>give short answers</td><td>the question and its answer</td><td><code class=long>frugl new faq.csv --job answers -o faq</code></td></tr>
 </tbody></table></div>
 <p><strong>How many examples?</strong> Start with 60 if you have two clear labels. Take 20 or more for each
 label if you have several and a few hundred for fields and answers. If your AI should
@@ -134,14 +141,18 @@ with at most 5 of 100 wrong, take about 900.</p>
 <li>Your file has the same case filled in two ways: make those rows alike or join the labels.</li>
 <li>You have few examples: add rows like those that come in. <a href="train-on-your-spreadsheet.html#make-the-next-version-and-see-if-it-is-better">Compare the two
 versions</a>.</li>
-<li>Take a bigger model: <code>--model HuggingFaceTB/SmolLM2-360M-Instruct</code> after <code>frugl new</code>.</li>
+<li>Take a bigger model: <code class=long>--model HuggingFaceTB/SmolLM2-360M-Instruct</code> after <code>frugl new</code>.</li>
 </ol>
 <p><sub>The reviews are from <a href="https://doi.org/10.24432/C57604">Sentiment Labelled Sentences</a> by Kotzias and others (2015), <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. The open model is SmolLM2-135M-Instruct, under Apache 2.0.</sub></p>
-</main>
+<nav class="ends" aria-label="Other guides">
+<a href="frugl-app.html"><span>Next guide</span><strong>Train without code</strong></a>
+<a href="quick-start.html"><span>Guide before</span><strong>Your first fine-tune</strong></a>
+</nav>
 <footer>
-<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer.</p>
-<p><a href="https://ambujone.github.io/frugl/#guides">More guides</a> &middot; <a href="guide.html">The whole guide</a> &middot; <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+<p>Last change on <time datetime="2026-12-31T08:42:08Z">31 December 2026</time>. <a href="own-your-ai.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/own-your-ai.md">correct it on GitHub</a>.</p>
+<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
+</main>
 </div>
 </body>
 </html>
