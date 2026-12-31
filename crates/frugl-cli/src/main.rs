@@ -35,6 +35,7 @@ mod export;
 mod fit;
 mod fmt;
 mod folder;
+mod from_disk;
 mod graph;
 mod help;
 mod http;

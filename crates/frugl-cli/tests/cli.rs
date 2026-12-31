@@ -12645,6 +12645,68 @@ fn a_run_brings_the_files_of_its_model_one_at_a_time() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A run with weights on the disk says how long a step takes and what it needs of
+/// the disk before it gets the weights.
+#[cfg(unix)]
+#[test]
+fn a_run_says_what_it_takes_before_it_gets_the_weights() {
+    if !have_curl() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("frugl-cli-cached-{}", std::process::id()));
+    let config = include_str!("../../frugl-train/tests/qwen3_5_moe_config.json");
+    let config = config.replace(r#""vocab_size": 32"#, r#""vocab_size": 259"#);
+    tiny_chat_model_of(&dir, &config);
+    split_weights(&dir.join("model"));
+    let (url, log) = fake_hub(&dir.join("model"));
+    let run = |args: &[&str]| {
+        log.lock().unwrap().clear();
+        let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
+            .args(args)
+            .env("XDG_CACHE_HOME", dir.join("cache"))
+            .env("HF_ENDPOINT", &url)
+            .env_remove("HF_TOKEN")
+            .env_remove("HF_HOME")
+            .env_remove("HF_HUB_CACHE")
+            .output()
+            .unwrap();
+        let text = |b| String::from_utf8(b).unwrap();
+        assert!(out.status.success(), "{}", text(out.stderr));
+        let asked = log.lock().unwrap().join(" ");
+        (text(out.stdout), text(out.stderr), asked)
+    };
+    let (kept, _, asked) = run(&["download", "owner/tiny", "--no-weights"]);
+    assert!(!asked.contains("-of-00003"), "{asked}");
+    let kept = Path::new(kept.trim_end());
+    for f in ["train.jsonl", "val.jsonl"] {
+        std::fs::copy(dir.join(f), kept.join(f)).unwrap();
+    }
+    let path = |f: &str| kept.join(f).display().to_string();
+    let (program, tokenizer, save) = (path("my.frugl"), path("tokenizer.json"), path("my.ck"));
+    let new = ["new", "owner/tiny", "-o", &program, "--batch", "2"];
+    let lora = ["--chat", "--lora", "2", "--weights", "q4"];
+    run(&[&new[..], &lora, &["--context", "64"]].concat());
+    let train = [
+        "train",
+        &program,
+        "--tokenizer",
+        &tokenizer,
+        "--save",
+        &save,
+    ];
+    let small = ["--backend", "c", "--host-memory", "800KiB", "--steps", "2"];
+    let quick = ["--sample", "0", "--no-check"];
+    let (out, _, asked) = run(&[&train[..], &small, &quick].concat());
+    assert!(PARTS.iter().all(|f| asked.contains(f)), "{asked}");
+    let at = |what: &str| {
+        out.find(what)
+            .unwrap_or_else(|| panic!("no {what:?} in {out}"))
+    };
+    assert!(at("the run takes ") < at("a step takes "));
+    assert!(at("a step takes ") < at("the weights download one file at a time"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `frugl download --weights q4` keeps only the rounded weights, beside the
 /// original model, and a LoRA learns the same bits from both.
 // Slow: a whole training run from the original files and one from the rounded ones.
