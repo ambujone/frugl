@@ -6729,7 +6729,7 @@ impl Arena {
             unsafe { sys::lay_on_disk(self.ptr.add(at), bytes, &file?) }
         };
         match stored {
-            Some(stored) => stored.lay(lay),
+            Some(stored) => stored.lay(bytes as u64, lay),
             None => {
                 let path = dir.join(format!("weights-{}-{:p}", std::process::id(), self.ptr));
                 let mut new = std::fs::OpenOptions::new();
