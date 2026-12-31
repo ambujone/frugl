@@ -206,8 +206,8 @@ You get one JSON line for each reply, in order:
 | `end` | `stop` if the reply ended by itself, `length` if it reached `--tokens` or the end of the context |
 | `text`, `tokens` | the reply, without the token that ends a message |
 
-- **Put what your prompts share first.** Your tables, a long document or the rules of a task are then read once for all
-  prompts and not again for each. A file with several such texts is fastest with the prompts of each one together.
+- **Put what your prompts share first.** With [the newest code](install.md#the-newest-code) your tables, a long document or the rules of a task
+  are read once for all prompts and not again for each. A file with several such texts is fastest with the prompts of each one together.
 - **You can stop it.** frugl draws up to 16 replies at a time and writes them as soon as they are done. stderr says how
   many are done.
 - **Cut replies** are counted at the end on stderr.
