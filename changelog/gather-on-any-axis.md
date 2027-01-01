@@ -1,0 +1,1 @@
+- A tensor index may gather along any one axis, as in `x[:, idx]`.
