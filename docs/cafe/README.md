@@ -9,6 +9,12 @@ newer.
 curl -fLO https://ambujone.github.io/frugl/cafe/cafe.csv
 ```
 
+On Windows, in PowerShell:
+
+```
+curl.exe -fLO https://ambujone.github.io/frugl/cafe/cafe.csv
+```
+
 ```sh
 frugl new cafe.csv --job answers --model ollama:qwen3:0.6b
 frugl train cafe
@@ -21,6 +27,14 @@ that are not in the table and count the right answers:
 ```sh
 curl -fLO --create-dirs --output-dir cafe-test "https://ambujone.github.io/frugl/cafe/{val.jsonl,ask.py}"
 python3 cafe-test/ask.py cafe
+```
+
+On Windows, in PowerShell:
+
+```
+curl.exe -fLO --create-dirs --output-dir cafe-test https://ambujone.github.io/frugl/cafe/val.jsonl
+curl.exe -fLO --output-dir cafe-test https://ambujone.github.io/frugl/cafe/ask.py
+python cafe-test/ask.py cafe
 ```
 
 These are the right answers:
@@ -46,7 +60,8 @@ reading receipts see [the receipts test](../../examples/jobs/README.md#in-your-o
 
 These commands write the training as a program that you can read and change. On a virtual M1 Mac it also got
 10 of 10 right after 49 seconds of training. The questions of the table are in [train.jsonl](train.jsonl). On
-Linux with an NVIDIA card write `--backend cuda` in place of `--backend metal`.
+Linux with an NVIDIA card write `--backend cuda` in place of `--backend metal`. On Windows leave out
+`--backend metal`.
 
 ```sh
 frugl new ollama:qwen3:0.6b --chat --lora 16 -o lumo/lumo.frugl
@@ -54,4 +69,16 @@ curl -fLO --output-dir lumo "https://ambujone.github.io/frugl/cafe/{train.jsonl,
 frugl train lumo/lumo.frugl --tokenizer lumo/tokenizer.json --steps 100 --save lumo/lumo.ck --backend metal
 frugl export lumo/lumo.frugl --load lumo/lumo.ck --merge-lora --ollama --weights q8 -o lumo.gguf
 python3 lumo/ask.py lumo
+```
+
+On Windows, in PowerShell:
+
+```
+frugl new ollama:qwen3:0.6b --chat --lora 16 -o lumo/lumo.frugl
+curl.exe -fLO --create-dirs --output-dir lumo https://ambujone.github.io/frugl/cafe/train.jsonl
+curl.exe -fLO --output-dir lumo https://ambujone.github.io/frugl/cafe/val.jsonl
+curl.exe -fLO --output-dir lumo https://ambujone.github.io/frugl/cafe/ask.py
+frugl train lumo/lumo.frugl --tokenizer lumo/tokenizer.json --steps 100 --save lumo/lumo.ck
+frugl export lumo/lumo.frugl --load lumo/lumo.ck --merge-lora --ollama --weights q8 -o lumo.gguf
+python lumo/ask.py lumo
 ```
