@@ -492,6 +492,29 @@ fn pool_arguments() {
         "padding = -1 must be at least 0",
     );
     fails(
+        &f("max_pool2d(x, 2, padding = 2)"),
+        "2)",
+        "padding = 2 is more than half of the window of 2 x 2, use at most 1",
+    );
+    fails(
+        &f("avg_pool2d(x, 3, stride = 1, padding = 2)"),
+        "2)",
+        "padding = 2 is more than half of the window of 3 x 3, use at most 1",
+    );
+    let large = |body: &str| format!("fn f(x: f32[1, 1, 80, 80]) -> f32 {{ return sum({body}); }}");
+    compile(&large("max_pool2d(x, 32)")).unwrap();
+    compile(&large("avg_pool2d(x, 40)")).unwrap();
+    fails(
+        &large("max_pool2d(x, 33)"),
+        "33)",
+        "a window of 33 x 33 is too large for `max_pool2d`, use at most 32 x 32",
+    );
+    fails(
+        &large("avg_pool2d(x, 33, stride = 1)"),
+        "33,",
+        "a window of 33 x 33 is too large for `avg_pool2d`, use at most 32 x 32 or leave out `stride` and `padding`",
+    );
+    fails(
         &f("max_pool2d(x[:, :, :1], 3)"),
         "max_pool2d(x[:, :, :1], 3)",
         "the window of 3 x 3 is larger than the image of 1 x 6 with padding = 0: use a smaller window or padding = 1",
