@@ -1511,7 +1511,7 @@ impl<'a> Lowerer<'a> {
         }
         match name {
             "dropout" | "shift" | "decay_mul" | "decay_solve" | "conv2d" | "concat" | "rand"
-            | "randn" | "max_pool" | "avg_pool"
+            | "randn" | "max_pool2d" | "avg_pool2d"
                 if self.phase == Phase::Update =>
             {
                 let msg = format!("`{name}` cannot be used in {}", self.update());
@@ -1900,8 +1900,8 @@ impl<'a> Lowerer<'a> {
                 self.op(op, &xs, span)
             }
             "conv2d" => self.conv2d(f, args, span),
-            "max_pool" => self.pool(f, args, span, true),
-            "avg_pool" => self.pool(f, args, span, false),
+            "max_pool2d" => self.pool(f, args, span, true),
+            "avg_pool2d" => self.pool(f, args, span, false),
             "arange" => {
                 if let [from, to] = pos[..]
                     && args.len() == 2

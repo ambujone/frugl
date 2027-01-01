@@ -126,9 +126,9 @@ fn forward(m: Model, x: f32[B, 3, 12, 12], idx: i32[B, T], mask: i32[B, T]) -> f
     let back = conv2d(relu(each), m.back[l], m.back_bias[l]); // [B, 8, 6, 6]
     x_2 = x_2 + back;
   }
-  let up = conv_up(max_pool(x_2, 3, stride = 2, padding = 1), m.up) + m.up_bias.reshape(8, 1, 1); // [B, 8, 6, 6]
+  let up = conv_up(max_pool2d(x_2, 3, stride = 2, padding = 1), m.up) + m.up_bias.reshape(8, 1, 1); // [B, 8, 6, 6]
   let average = mean(mean(mean(x, axis = -1, keep), axis = 2, keep), axis = 1, keep); // [B, 1, 1, 1]
-  let y_3 = max_pool(relu(up), 2) + mean(mean(x_2, -1, keep), 2, keep) + average; // [B, 8, 3, 3]
+  let y_3 = max_pool2d(relu(up), 2) + mean(mean(x_2, -1, keep), 2, keep) + average; // [B, 8, 3, 3]
   let image = mean(mean(y_3, axis = -1), axis = 2); // [B, 8]
   let image_2 = image / at_least(sqrt(sum(image * image, axis = -1, keep)), 1e-12); // [B, 8]
   let y_4 = m.tokens[idx] + m.kinds[0]; // [B, T, 8]

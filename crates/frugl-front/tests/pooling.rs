@@ -1,4 +1,4 @@
-//! `max_pool` and `avg_pool` give the numbers of the windows, including the
+//! `max_pool2d` and `avg_pool2d` give the numbers of the windows, including the
 //! padding and the stride of the PyTorch bridge.
 
 use frugl_front::{compile_fn, render_all};
@@ -45,13 +45,13 @@ fn max_pool_bridge[N, C, H, W](x: f32[N, C, H, W], k: int, s: int, h: int, w: in
 fn max_pool_and_avg_pool_of_a_small_image() {
     let x: Vec<f64> = (1..=16).map(|v| v as f64).collect();
     let maxed = run(
-        "fn f(x: f32[1, 1, 4, 4]) -> f32[1, 1, 2, 2] { return max_pool(x, 2); }",
+        "fn f(x: f32[1, 1, 4, 4]) -> f32[1, 1, 2, 2] { return max_pool2d(x, 2); }",
         &[1, 1, 4, 4],
         &x,
     );
     assert_eq!(maxed, [6.0, 8.0, 14.0, 16.0]);
     let avg = run(
-        "fn f(x: f32[1, 1, 4, 4]) -> f32[1, 1, 2, 2] { return avg_pool(x, 2); }",
+        "fn f(x: f32[1, 1, 4, 4]) -> f32[1, 1, 2, 2] { return avg_pool2d(x, 2); }",
         &[1, 1, 4, 4],
         &x,
     );
@@ -67,7 +67,7 @@ fn max_pool_matches_the_bridge() {
     let (oh, ow) = ((h + 2 - 3) / 2 + 1, (w + 2 - 3) / 2 + 1);
     let ours = format!(
         "fn f(x: f32[{n}, {c}, {h}, {w}]) -> f32[{n}, {c}, {oh}, {ow}] {{\n  \
-           return max_pool(x, 3, stride = 2, padding = 1);\n}}"
+           return max_pool2d(x, 3, stride = 2, padding = 1);\n}}"
     );
     let theirs = format!(
         "{BRIDGE}\nfn f(x: f32[{n}, {c}, {h}, {w}]) -> f32[{n}, {c}, {oh}, {ow}] {{\n  \
@@ -84,7 +84,7 @@ fn max_pool_matches_the_bridge() {
 fn avg_pool_counts_the_padding() {
     let x = [1.0, 2.0, 3.0, 4.0];
     let y = run(
-        "fn f(x: f32[1, 1, 2, 2]) -> f32[1, 1, 3, 3] { return avg_pool(x, 2, stride = 1, padding = 1); }",
+        "fn f(x: f32[1, 1, 2, 2]) -> f32[1, 1, 3, 3] { return avg_pool2d(x, 2, stride = 1, padding = 1); }",
         &[1, 1, 2, 2],
         &x,
     );
@@ -97,7 +97,7 @@ fn avg_pool_counts_the_padding() {
 fn max_pool_padding_does_not_win_over_a_negative() {
     let x = [-1.0, -2.0, -3.0, -4.0];
     let y = run(
-        "fn f(x: f32[1, 1, 2, 2]) -> f32[1, 1, 3, 3] { return max_pool(x, 2, stride = 1, padding = 1); }",
+        "fn f(x: f32[1, 1, 2, 2]) -> f32[1, 1, 3, 3] { return max_pool2d(x, 2, stride = 1, padding = 1); }",
         &[1, 1, 2, 2],
         &x,
     );
