@@ -1,0 +1,1 @@
+- `softmax(x, axis)` now takes any axis of `x`. Without `axis` it is still the last axis.
