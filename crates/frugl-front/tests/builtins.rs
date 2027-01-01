@@ -222,6 +222,39 @@ fn topk_errors() {
     );
 }
 
+/// `groups = 1` is the convolution without groups. More groups are one
+/// convolution of each slice of the channels, joined on that axis.
+#[test]
+fn conv2d_groups_are_a_convolution_of_each_group() {
+    same(
+        "fn f(x: f32[2, 3, 6, 5], w: f32[4, 3, 3, 2]) -> f32[2, 4, 4, 4] { return conv2d(x, w, groups = 1); }",
+        "fn f(x: f32[2, 3, 6, 5], w: f32[4, 3, 3, 2]) -> f32[2, 4, 4, 4] { return conv2d(x, w); }",
+    );
+    let grouped = "\
+fn f(x: f32[1, 4, 5, 5], w: f32[6, 2, 3, 3], b: f32[6]) -> f32[1, 6, 5, 5] {
+  return conv2d(x, w, b, padding = 1, groups = 2);
+}";
+    let split = "\
+fn f(x: f32[1, 4, 5, 5], w: f32[6, 2, 3, 3], b: f32[6]) -> f32[1, 6, 5, 5] {
+  let y = concat(conv2d(x[:, :2], w[:3], padding = 1), conv2d(x[:, 2:], w[3:], padding = 1), axis = 1);
+  return y + b.reshape(6, 1, 1);
+}";
+    let run = |src: &str| {
+        let f = compile_fn(src, "f").unwrap_or_else(|e| panic!("{}", render_all(&e, "t", src)));
+        let g = &f.graph;
+        let mut env = Env::<f64>::new(g, 0);
+        let fill = |n: usize, s: f64| (0..n).map(|i| ((i as f64) * s).sin()).collect::<Vec<_>>();
+        env.set(g, "x", Tensor::from_f64([1, 4, 5, 5], &fill(100, 0.3)))
+            .unwrap();
+        env.set(g, "w", Tensor::from_f64([6, 2, 3, 3], &fill(108, 0.2)))
+            .unwrap();
+        env.set(g, "b", Tensor::from_f64([6], &fill(6, 0.5)))
+            .unwrap();
+        eval_graph(g, &mut env).unwrap()[0].data.clone()
+    };
+    assert_eq!(run(grouped), run(split));
+}
+
 #[test]
 fn ones_errors() {
     let f = |body: &str| format!("fn f(x: f32[2, 3]) -> f32[2, 3] {{ {body} }}");
