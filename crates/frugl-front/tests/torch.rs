@@ -329,6 +329,17 @@ fn two_models_keep_their_params_apart() {
 }
 
 #[test]
+fn softmax_keeps_the_axis_it_was_given() {
+    let text = written(&tiny_with(
+        "fn along(x: f32[B, T, C]) -> f32[B, T, C] { return softmax(x, 1); }\n",
+        "  let y = along(m.wte[idx]);",
+    ));
+    assert!(text.contains("torch.softmax(x, 1)"), "{text}");
+    let last = written(&tiny_with("", "  let y = softmax(m.wte[idx]);"));
+    assert!(last.contains("torch.softmax(self.wte[idx], -1)"), "{last}");
+}
+
+#[test]
 fn a_number_without_an_end_is_written() {
     let text = written(&tiny_with("", "  let y = min(m.wte[idx], 1e999);"));
     assert!(text.contains("minimum(self.wte[idx], math.inf)"), "{text}");
