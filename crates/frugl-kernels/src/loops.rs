@@ -154,7 +154,7 @@ enum Code {
     Number(usize, Steps),
     Load(Place),
     Unary(UnaryOp),
-    /// An operation on f32, or a comparison of i32 with `int`.
+    /// An operation on f32, or on i32 when `int` is true.
     Binary(BinaryOp, bool),
     Select,
     Cast(DType, DType),
@@ -1379,9 +1379,17 @@ impl Op {
                         };
                     }
                     match op {
+                        BinaryOp::Add if *int => {
+                            map2(x, y, to, n, |x, y| (x as i32).wrapping_add(y as i32) as u32)
+                        }
                         BinaryOp::Add => map2(x, y, to, n, float!(|x, y| x + y)),
-                        BinaryOp::Sub if *int => map2(x, y, to, n, u32::wrapping_sub),
+                        BinaryOp::Sub if *int => {
+                            map2(x, y, to, n, |x, y| (x as i32).wrapping_sub(y as i32) as u32)
+                        }
                         BinaryOp::Sub => map2(x, y, to, n, float!(|x, y| x - y)),
+                        BinaryOp::Mul if *int => {
+                            map2(x, y, to, n, |x, y| (x as i32).wrapping_mul(y as i32) as u32)
+                        }
                         BinaryOp::Mul => map2(x, y, to, n, float!(|x, y| x * y)),
                         BinaryOp::Div => map2(x, y, to, n, float!(|x, y| x / y)),
                         BinaryOp::Max => map2(x, y, to, n, float!(|x, y| max(x, y))),
