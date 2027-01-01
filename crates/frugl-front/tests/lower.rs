@@ -1199,3 +1199,75 @@ train run {
     );
     assert_eq!(m.train.unwrap().eos, Some(0));
 }
+
+/// One i32 tensor index gathers along its axis. The other axes stay whole.
+#[test]
+fn a_tensor_index_gathers_along_any_one_axis() {
+    let compiled = |src: &str| {
+        compile_fn(src, "f")
+            .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "t.frugl", src)))
+    };
+    let axes = |src: &str| {
+        compiled(src)
+            .graph
+            .nodes
+            .iter()
+            .filter_map(|n| match n.op {
+                Op::Gather { axis } => Some(axis),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        axes("fn f(x: f32[2, 3], idx: i32[2]) -> f32[2, 3] { return x[idx]; }\n"),
+        [0]
+    );
+    assert_eq!(
+        axes("fn f(x: f32[2, 3], idx: i32[2]) -> f32[2, 2] { return x[:, idx]; }\n"),
+        [1]
+    );
+    assert_eq!(
+        axes("fn f(x: f32[2, 3, 4], idx: i32[2]) -> f32[2, 3, 2] { return x[:, :, idx]; }\n"),
+        [2]
+    );
+    assert_eq!(
+        axes("fn f(x: f32[2, 3], idx: i32[2]) -> f32[2, 3] { return x[idx, :]; }\n"),
+        [0]
+    );
+
+    let src = "fn f(x: f32[2, 3], idx: i32[2]) -> f32[2, 2] { return x[:, idx]; }\n";
+    let g = compiled(src).graph;
+    assert_eq!(g.ty(g.outputs[0].node).shape, [2, 2]);
+    let mut env = Env::<f64>::new(&g, 0);
+    env.set(
+        &g,
+        "x",
+        Tensor::from_f64([2, 3], &[10.0, 11.0, 12.0, 20.0, 21.0, 22.0]),
+    )
+    .unwrap();
+    env.set(&g, "idx", Tensor::from_f64([2], &[2.0, 0.0]))
+        .unwrap();
+    assert_eq!(
+        eval_graph(&g, &mut env).unwrap()[0].data,
+        [12.0, 10.0, 22.0, 20.0]
+    );
+
+    let src = "\
+model M { param w: f32[3, 4] = zeros; }
+optimizer SGD(lr: f32) { step(p, g, t) { p = p - lr * g; } }
+train run {
+  model M;
+  data d = tokens(\"d.bin\", 1, 2);
+  loss mean(model.w[:, batch.idx]);
+  optimizer SGD(lr = 0.1);
+}
+";
+    let m = compile(src).unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "t", src)));
+    let step = m.step.unwrap().graph;
+    assert!(
+        step.nodes
+            .iter()
+            .any(|n| matches!(n.op, Op::ScatterAdd { axis: 1, .. })),
+        "the gradient of a gather on axis 1 is a scatter_add on axis 1"
+    );
+}
