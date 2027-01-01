@@ -16694,7 +16694,26 @@ fn the_cafe_commands_name_the_next_step() {
         err.contains("frugl new cafe.csv --job answers --model ollama:qwen3:0.6b"),
         "{err}"
     );
-    std::fs::remove_dir(dir.join("cafe")).unwrap();
+    // The slash that a shell adds to the name of a folder changes nothing.
+    let (ok, err) = run(&["train", "cafe/"], None);
+    assert!(!ok, "{err}");
+    assert!(
+        err.contains("frugl new cafe.csv --job answers --model ollama:qwen3:0.6b")
+            && !err.contains("curl"),
+        "{err}"
+    );
+    // A folder with one program of another name can train that one.
+    std::fs::write(dir.join("cafe").join("chat.frugl"), "").unwrap();
+    let (ok, err) = run(&["train", "cafe"], None);
+    assert!(!ok, "{err}");
+    let program = Path::new("cafe").join("chat.frugl");
+    assert!(
+        err.contains("Train the program in it:\n  frugl train ")
+            && err.contains(program.to_str().unwrap())
+            && !err.contains("frugl new"),
+        "{err}"
+    );
+    std::fs::remove_dir_all(dir.join("cafe")).unwrap();
     let empty = dir.join("no-bin");
     std::fs::create_dir(&empty).unwrap();
     let (ok, err) = run(
@@ -16717,6 +16736,13 @@ fn the_cafe_commands_name_the_next_step() {
     assert!(!ok, "{err}");
     assert!(
         err.contains("Put gone.csv in this folder, or run this in the folder that has it"),
+        "{err}"
+    );
+    let gone = dir.join("no-such").join("gone.csv");
+    let (ok, err) = run(&["new", gone.to_str().unwrap(), "--job", "answers"], None);
+    assert!(!ok, "{err}");
+    assert!(
+        err.contains("gone.csv") && !err.contains("in this folder"),
         "{err}"
     );
     let bom = format!("\u{feff}{csv}");
