@@ -314,6 +314,11 @@ fn where_and_cast() {
     let src = "input i: i32[2]\ninput x: f32[2]\n%i = input(i) : i32[2]\n%x = input(x) : f32[2]\n\
                %f = cast(%i) : f32[2]\n%y = mul(%f, %x) : f32[2]\noutput y = %y\n";
     check("cast from i32", src, &[("i", -3.0, 3.0)]);
+    // Integer add, sub and mul pass no gradient.
+    let src = "input i: i32[2]\ninput x: f32[2]\n%i = input(i) : i32[2]\n%x = input(x) : f32[2]\n\
+               %a = add(%i, %i) : i32[2]\n%s = sub(%a, %i) : i32[2]\n%m = mul(%s, %i) : i32[2]\n\
+               %f = cast(%m) : f32[2]\n%y = mul(%f, %x) : f32[2]\noutput y = %y\n";
+    check("i32 arithmetic", src, &[("i", -3.0, 3.0)]);
 }
 
 #[test]
