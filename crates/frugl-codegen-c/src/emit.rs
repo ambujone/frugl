@@ -1093,9 +1093,11 @@ impl<'a> Model<'a> {
     fn masked(&self, w: &mut String, at: &mut Offsets, a: &Masked) {
         let names: &[&str] = match a.part {
             Part::Values => &["mask", "any", "q", "k", "v", "to", "logs"],
-            Part::Queries => &["mask", "any", "q", "k", "v", "logs", "o", "g", "dq", "sums"],
+            Part::Queries => &[
+                "mask", "any", "q", "k", "v", "logs", "out", "grad", "dq", "sums",
+            ],
             Part::Keys => &[
-                "mask", "any", "q", "k", "v", "logs", "sums", "g", "dk", "dv",
+                "mask", "any", "q", "k", "v", "logs", "sums", "grad", "dk", "dv",
             ],
         };
         let matrices: Vec<&Matrix> = a
@@ -1253,8 +1255,8 @@ impl<'a> Model<'a> {
                 dqv[j] = 0.0f;
             }}
             for (j = 0; j < {n}; j++) {{
-                gv[j] = g_[{g_at}];
-                go = go + gv[j] * o_[{o_at}];
+                gv[j] = grad_[{g_at}];
+                go = go + gv[j] * out_[{o_at}];
             }}
             for (tile = 0; tile < {tiles}; tile++) {{
                 if (any_[(w_ * {high} + i_ / {SIDE}) * {wide} + tile] == 0.0f)
@@ -1332,13 +1334,13 @@ impl<'a> Model<'a> {
                     for (j = 0; j < {k}; j++)
                         s = s + {q_load} * kv[j];
                     for (j = 0; j < {n}; j++)
-                        gvdot = gvdot + g_[{g_at}] * vv[j];
+                        gvdot = gvdot + grad_[{g_at}] * vv[j];
                     float L = logs_[{log}];
                     float go = sums_[{sum}];
                     float p = frugl_expf(s * {scale} - L);
                     float ds = p * (gvdot - go) * {scale};
                     for (j = 0; j < {n}; j++)
-                        dvv[j] = dvv[j] + p * g_[{g_at}];
+                        dvv[j] = dvv[j] + p * grad_[{g_at}];
                     for (j = 0; j < {k}; j++)
                         dkv[j] = dkv[j] + ds * {q_load};
                 }}
