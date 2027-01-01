@@ -399,7 +399,7 @@ note: in this call to `nudge` with I = 2
 ```frugl
 const L = 3;  const C = 8;
 
-fn stack(x: f32[4, C], w: f32[L, C, C]) -> f32[4, C] {
+fn layers(x: f32[4, C], w: f32[L, C, C]) -> f32[4, C] {
   var h = x;                        // mutable
   for l in 0..L {                   // l = 0, 1, 2
     let y = tanh(h @ w[l].T);       // immutable, local to this iteration
@@ -607,6 +607,21 @@ written `axis = n`. An elementwise value that only `concat` reads is
 computed straight into its part of the result, so the two halves above
 take no memory of their own.
 
+### Stacking tensors with `stack`
+
+```frugl
+fn pair(x: f32[8, 6], y: f32[8, 6]) -> f32[2, 8, 6] {
+  return stack(x, y, axis = 0);
+}
+```
+
+`stack(a, b, ..., axis)` joins two or more tensors of one shape and dtype
+along a new axis, like `numpy.stack`. The new axis has as many places as
+there are tensors. `axis = 0` puts it first and `axis = -1` last. The
+axis is required and it may be written `axis = n`. The result is the same
+as reshaping each tensor with a size of 1 on that axis and joining them
+with `concat`.
+
 ### Recurrences with `decay_mul` and `decay_solve`
 
 ```frugl
@@ -758,6 +773,7 @@ This is the full list, taken from `BUILTINS` in
 | `cross_entropy(logits, targets, classes = V)` | `logits` is float `[..N, V]` and `targets` is `i32` `[..N]`. Gives the loss of each position, shape `[..N]`, from raw logits. With `classes = K` only the first `K` logit columns take part, for a vocabulary padded to a round size. |
 | `where(c, a, b)` | Elementwise choice. |
 | `concat(a, b, ..., axis)` | Joins tensors along an axis. The axis may be written `axis = n`. |
+| `stack(a, b, ..., axis)` | Joins tensors of one shape along a new axis. The axis may be written `axis = n`. Not allowed in `step`. |
 | `shift(x, n, axis)` | Moves `x` by `n` places toward the end of an axis and fills the first `n` places with 0. `n` is a compile-time integer of at least 0. The axis may be written `axis = k`. Use it for a causal convolution. Not allowed in `step`. |
 | `decay_mul(a, b, x, g)` `decay_solve(a, b, x, g)` | Sums over earlier steps with a decay, see [above](#recurrences-with-decay_mul-and-decay_solve). |
 | `conv2d(x, w, b, stride = S, padding = P)` | 2D convolution of images `[N, C, H, W]` with filters `[O, C, KH, KW]`, see [below](#convolutions-with-conv2d). `b`, `stride` and `padding` are optional. Not allowed in `step`. |
@@ -1644,8 +1660,6 @@ Language:
 - No integer arithmetic on tensors.
 - `conv2d` has no dilation and no groups. There is no pooling and no transposed
   convolution.
-- No `stack`. Reshape each tensor to have a new axis of size 1 and
-  `concat` them.
 - Reductions take one axis or all axes. `softmax` takes the last axis only.
 - No strides or `-1` in `reshape`. A tensor index
   gathers along axis 0 only.
