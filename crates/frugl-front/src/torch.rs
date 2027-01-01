@@ -2010,6 +2010,14 @@ impl<'a> Writer<'a> {
                 let xs: Vec<String> = xs.iter().map(|e| self.expr(e)).collect();
                 format!("torch.cat(({}), {})", xs.join(", "), self.expr(axis))
             }
+            "stack" => {
+                let (axis, xs) = match named("axis") {
+                    Some(a) => (a, &pos[..]),
+                    None => (pos[pos.len() - 1], &pos[..pos.len() - 1]),
+                };
+                let xs: Vec<String> = xs.iter().map(|e| self.expr(e)).collect();
+                format!("torch.stack(({}), {})", xs.join(", "), self.expr(axis))
+            }
             "conv2d" => {
                 let mut given: Vec<String> = pos.iter().map(|e| self.expr(e)).collect();
                 for option in ["stride", "padding"] {
