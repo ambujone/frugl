@@ -278,6 +278,21 @@ fn a_parameter_hides_only_the_constant_of_its_name() {
     assert!(text.contains("def own(lambda_):"), "{text}");
 }
 
+#[test]
+fn pools_are_those_of_pytorch() {
+    let text = written(&tiny_with(
+        "",
+        "  let i = reshape(m.wte[idx], B, 1, T, C);\n  let y = max_pool2d(i, 3, stride = 1, padding = 1);\n  \
+         let z = avg_pool2d(i, 2);",
+    ));
+    for line in [
+        "y = nn.functional.max_pool2d(i, kernel_size=3, stride=1, padding=1)",
+        "z = nn.functional.avg_pool2d(i, kernel_size=2)",
+    ] {
+        assert!(text.contains(line), "{line}: {text}");
+    }
+}
+
 /// Python stops at 20 loops in each other.
 #[test]
 fn too_many_loops_are_an_error() {
