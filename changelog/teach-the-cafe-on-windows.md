@@ -1,1 +1,1 @@
-- Teach the cafe model on Windows: PowerShell has pip or the zip and the same cafe train steps.
+- Teach the cafe model on Windows: paste the PowerShell commands of the README.
