@@ -1,0 +1,1 @@
+- Training on a Mac runs attention with a mask of its own in tiles and stores no scores.

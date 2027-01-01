@@ -396,7 +396,9 @@ are then those of the library. `--portable-gemm` keeps to frugl's own product.
 ### On a GPU
 
 `crates/frugl-codegen-metal` is the Metal backend. It takes a program
-scheduled for `Target::Gpu`. `order.rs` sorts kernels by dependency level,
+scheduled for `Target::Gpu` or `Target::Metal`. A training step for
+`Target::Metal` runs attention with a mask of its own in tiles of 64 and
+stores no scores. `order.rs` sorts kernels by dependency level,
 `merge.rs` merges elementwise kernels over the same loops, such as those
 that update a weight and its optimizer state, and joins kernels over the
 same rows, such as the three of a norm and the four of its gradient, into

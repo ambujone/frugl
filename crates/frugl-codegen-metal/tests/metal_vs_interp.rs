@@ -17,7 +17,7 @@ use frugl_codegen_metal::{
 use frugl_ir::{DType, Graph, text};
 use frugl_sched::{
     Access, BufKind, Buffer, BufferId, Gemm, Inst, Kernel, KernelBody, KernelProgram, Layout,
-    LoopNest, Matrix, Pass, Reg, Store, Target, schedule_for,
+    LoopNest, Matrix, Part, Pass, Reg, Store, Target, schedule_for,
 };
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -124,7 +124,7 @@ impl Counts {
 /// The kernels of `src` as scheduled for a GPU and as a step dispatches
 /// them.
 fn kernels(src: &str) -> (usize, usize) {
-    let p = schedule_for(&text::parse(src).unwrap(), Target::Gpu).unwrap();
+    let p = schedule_for(&text::parse(src).unwrap(), Target::Metal).unwrap();
     let opts = Options::named("t");
     let src = emit(&p, &Layout::no_reuse(&p), &opts).unwrap();
     let host = &src.files.iter().find(|f| f.0.ends_with(".m")).unwrap().1;
@@ -137,7 +137,7 @@ fn kernels(src: &str) -> (usize, usize) {
 
 /// Checks `case` scheduled for a GPU.
 fn check(case: Case) -> Counts {
-    check_for(case, Target::Gpu)
+    check_for(case, Target::Metal)
 }
 
 /// Checks `case` scheduled for `target` with the tiled GEMM.
@@ -307,7 +307,7 @@ fn pad_sums_train_like_the_interpreter() {
     ))
     .unwrap();
     let step = build_step(&fwd, "loss", Optimizer::Sgd).unwrap();
-    let p = schedule_for(&step.graph, Target::Gpu).unwrap();
+    let p = schedule_for(&step.graph, Target::Metal).unwrap();
     assert!(p.kernels.iter().all(|k| !k.label.starts_with("pad ")));
     let src: &'static str = Box::leak(text::print(&step.graph).into_boxed_str());
     let n = check(Case {
@@ -514,7 +514,7 @@ fn bad_index_fails_the_step() {
          output s = %s\n";
     for (n, src) in [("badgather", gather), ("badscatter", scatter)] {
         let g = text::parse(src).unwrap();
-        let p = schedule_for(&g, Target::Gpu).unwrap();
+        let p = schedule_for(&g, Target::Metal).unwrap();
         let layout = Layout::no_reuse(&p);
         assert!(placement(&p, &layout).iter().all(|&p| p == Place::Gpu));
         let opts = support::options(n);
@@ -763,7 +763,7 @@ fn f16_weights() {
                 int_bounds: &[("idx", 7)],
                 scalars: &[],
             },
-            Target::Gpu,
+            Target::Metal,
             gemm,
         );
         assert_eq!(n.gpu, n.all());
@@ -785,7 +785,7 @@ fn quantized_weights() {
                 int_bounds: &[("idx", 7)],
                 scalars: &[],
             },
-            Target::Gpu,
+            Target::Metal,
             gemm,
         );
         assert_eq!(n.gpu, n.all());
@@ -807,7 +807,7 @@ fn quantized_weights_in_tiles() {
                 int_bounds: &[],
                 scalars: &[],
             },
-            Target::Gpu,
+            Target::Metal,
             gemm,
         );
         assert_eq!(n.gpu, n.all());
@@ -824,7 +824,7 @@ fn planned_matches_no_reuse(
     int_bound: u64,
     scalars: &[(&str, f64)],
 ) {
-    let p = schedule_for(g, Target::Gpu).unwrap();
+    let p = schedule_for(g, Target::Metal).unwrap();
     let mut in_place = p.clone();
     frugl_plan::update_in_place(&mut in_place);
     let planned = frugl_plan::plan(&in_place).layout;
@@ -892,7 +892,7 @@ fn planned_layout_is_bit_identical_to_no_reuse() {
 /// from both on `steps` steps with `pos` below `bound`.
 fn limits_keep_the_bits(name: &str, src: &str, steps: usize, bound: u64, gemm: GemmKernel) {
     let g = text::parse(src).unwrap();
-    let mut p = schedule_for(&g, Target::Gpu).unwrap();
+    let mut p = schedule_for(&g, Target::Metal).unwrap();
     frugl_plan::update_in_place(&mut p);
     let layout = frugl_plan::plan(&p).layout;
     let mut full = p.clone();
@@ -950,7 +950,7 @@ fn kv_cache_attention_stops_at_the_filled_positions() {
                 int_bounds: &[("pos", 8)],
                 scalars: &[],
             },
-            Target::Gpu,
+            Target::Metal,
             gemm,
         );
         assert_eq!(n.gpu, n.all());
@@ -980,7 +980,7 @@ fn kv_cache_chunks_stop_at_the_filled_positions() {
             int_bounds: &[("pos", 200)],
             scalars: &[],
         },
-        Target::Gpu,
+        Target::Metal,
         GemmKernel::Tiled,
     );
     assert_eq!(n.gpu, n.all());
@@ -1001,7 +1001,7 @@ fn kv_cache_chunks_stop_at_the_filled_positions() {
 fn f16_kv_cache_is_read_as_it_is() {
     let src = include_str!("graphs/kv_attention_f16.fgir");
     let g = text::parse(src).unwrap();
-    let p = schedule_for(&g, Target::Gpu).unwrap();
+    let p = schedule_for(&g, Target::Metal).unwrap();
     let gemms: Vec<&Gemm> = (p.kernels.iter())
         .filter_map(|k| match &k.body {
             KernelBody::Gemm(g) => Some(g),
@@ -1021,7 +1021,7 @@ fn f16_kv_cache_is_read_as_it_is() {
             int_bounds: &[("pos", 8)],
             scalars: &[],
         };
-        let n = check_with(case, Target::Gpu, gemm);
+        let n = check_with(case, Target::Metal, gemm);
         assert_eq!(n.gpu, n.all());
     }
     let n = check_with(
@@ -1033,7 +1033,7 @@ fn f16_kv_cache_is_read_as_it_is() {
             int_bounds: &[("pos", 200)],
             scalars: &[],
         },
-        Target::Gpu,
+        Target::Metal,
         GemmKernel::Tiled,
     );
     assert_eq!(n.gpu, n.all());
@@ -1055,7 +1055,7 @@ fn max_and_min_of_nan_zeros_and_infinities() {
     }
     let (src, feed) = max_min_pairs();
     let g = text::parse(&src).unwrap();
-    let p = schedule_for(&g, Target::Gpu).unwrap();
+    let p = schedule_for(&g, Target::Metal).unwrap();
     let layout = frugl_plan::plan(&p).layout;
     assert!(placement(&p, &layout).iter().all(|&p| p == Place::Gpu));
     let case = Case {
@@ -1105,7 +1105,7 @@ fn bf16_f16_and_i8_round_trip_exactly() {
     }
     let (src, bits) = round_trip();
     let g = text::parse(&src).unwrap();
-    let p = schedule_for(&g, Target::Gpu).unwrap();
+    let p = schedule_for(&g, Target::Metal).unwrap();
     let layout = frugl_plan::plan(&p).layout;
     assert!(placement(&p, &layout).iter().all(|&p| p == Place::Gpu));
     let feed: Vec<f64> = bits.iter().map(|&b| f32::from_bits(b) as f64).collect();
@@ -1650,7 +1650,7 @@ fn mps_gemm_matches_the_interpreter() {
             int_bounds: &[],
             scalars,
         };
-        let n = check_with(case, Target::Gpu, GemmKernel::Mps);
+        let n = check_with(case, Target::Metal, GemmKernel::Mps);
         assert_eq!(n.gpu, n.all());
     }
 }
@@ -1660,7 +1660,7 @@ fn gemms_of(graphs: &[&Graph]) -> Vec<Sweep> {
     let mut seen = Vec::new();
     let mut cases = Vec::new();
     for g in graphs {
-        let p = schedule_for(g, Target::Gpu).unwrap();
+        let p = schedule_for(g, Target::Metal).unwrap();
         for k in &p.kernels {
             let KernelBody::Gemm(g) = &k.body else {
                 continue;
@@ -1762,7 +1762,7 @@ fn mps_gemm_trains_gpts_like_the_tiled_gemm() {
         ("gpt_3m_mps", gpt_3m_step(), 6, 1e-3),
     ] {
         let scalars = [("lr", lr), ("t", 1.0)];
-        let (p, _, plan) = frugl_plan::prepare(&g, Target::Gpu).unwrap();
+        let (p, _, plan) = frugl_plan::prepare(&g, Target::Metal).unwrap();
         let dir = scratch(name);
         // One batch for every step, so that the loss falls.
         let feed = random_feed(&g, 1, classes, &scalars);
@@ -1806,4 +1806,107 @@ fn mps_gemm_trains_gpts_like_the_tiled_gemm() {
         );
         std::fs::remove_dir_all(&dir).unwrap();
     }
+}
+
+/// Two attentions of `t` tokens in 2 batches of 2 heads, whose loss trains
+/// their weights. They share the keys and the values. A token of the first
+/// sees those whose tiles of 64 have the same `tile` as its own, and one of
+/// the second itself and those with the same `id`.
+fn masked_train(t: usize, k: usize, n: usize) -> String {
+    let all = format!("2,2,{t},{t}");
+    let one = format!("2,1,{t},{t}");
+    let c = 2 * (2 * k + k + n);
+    let heads = |name: &str, first: usize, k: usize| {
+        let to = first + 2 * k;
+        format!(
+            "%{name}0 = slice(%y, start=[0,0,{first}], end=[2,{t},{to}]) : f32[2,{t},{}]\n\
+             %{name}1 = reshape(%{name}0) : f32[2,{t},2,{k}]\n\
+             %{name} = permute(%{name}1, perm=[0,2,1,3]) : f32[2,2,{t},{k}]\n",
+            2 * k
+        )
+    };
+    let look = |i: usize, q: &str, mask: &str| {
+        format!(
+            "%s{i} = matmul(%{q}, %k, tb) : f32[{all}]\n\
+             %z{i} = mul(%s{i}, %by) : f32[{all}]\n\
+             %w{i} = where({mask}, %z{i}, %low) : f32[{all}]\n\
+             %p{i} = softmax(%w{i}) : f32[{all}]\n\
+             %o{i} = matmul(%p{i}, %v) : f32[2,2,{t},{n}]\n"
+        )
+    };
+    let same = |name: &str, len: usize| {
+        format!(
+            "%{name} = input({name}) : i32[2,{len}]\n\
+             %{name}q = reshape(%{name}) : i32[2,1,{len},1]\n\
+             %{name}k = reshape(%{name}) : i32[2,1,1,{len}]\n\
+             %{name}r = broadcast(%{name}q) : i32[2,1,{len},{len}]\n\
+             %{name}c = broadcast(%{name}k) : i32[2,1,{len},{len}]\n\
+             %{name}s = eq(%{name}r, %{name}c) : bool[2,1,{len},{len}]\n"
+        )
+    };
+    let tiles = t / 64;
+    format!(
+        "param w: f32[{c},32] = normal(0.2)\ninput x: f32[2,{t},32]\n\
+         input tile: i32[2,{tiles}]\ninput id: i32[2,{t}]\n\
+         %x = input(x) : f32[2,{t},32]\n%w = param(w) : f32[{c},32]\n\
+         %y = matmul(%x, %w, tb) : f32[2,{t},{c}]\n{}{}{}{}{}{}\
+         %tile5 = reshape(%tiles) : bool[2,1,{tiles},1,{tiles},1]\n\
+         %tile6 = broadcast(%tile5) : bool[2,1,{tiles},64,{tiles},64]\n\
+         %one = reshape(%tile6) : bool[{one}]\n\
+         %row = iota(axis=2) : i32[{one}]\n%col = iota(axis=3) : i32[{one}]\n\
+         %self = eq(%row, %col) : bool[{one}]\n%yes = const(1) : bool[{one}]\n\
+         %two = where(%self, %yes, %ids) : bool[{one}]\n\
+         %ones = broadcast(%one) : bool[{all}]\n%twos = broadcast(%two) : bool[{all}]\n\
+         %by = const(0.2) : f32[{all}]\n%low = const(-inf) : f32[{all}]\n{}{}\
+         %o = add(%o0, %o1) : f32[2,2,{t},{n}]\n%sq = mul(%o, %o0) : f32[2,2,{t},{n}]\n\
+         %loss = reduce_sum(%sq, axes=[0,1,2,3]) : f32[]\noutput loss = %loss\n",
+        heads("q", 0, k),
+        heads("r", 2 * k, k),
+        heads("k", 4 * k, k),
+        heads("v", 6 * k, n),
+        same("tile", tiles),
+        same("id", t),
+        look(0, "q", "%ones"),
+        look(1, "r", "%twos"),
+    )
+}
+
+/// A step that trains two attentions with masks of their own runs each as
+/// one kernel forward and two backward on the GPU. Its loss and its new
+/// weights stay within the usual Metal tolerance of the interpreter.
+#[test]
+fn masked_attention_learns_by_tiles() {
+    let t = 128;
+    let g = text::parse(&masked_train(t, 24, 16)).unwrap();
+    g.validate().unwrap();
+    let step = build_step(&g, "loss", Optimizer::Sgd).unwrap();
+    let p = schedule_for(&step.graph, Target::Metal).unwrap();
+    let parts: Vec<Part> = (p.kernels.iter())
+        .filter_map(|k| match &k.body {
+            KernelBody::Masked(a) => Some(a.part),
+            _ => None,
+        })
+        .collect();
+    let count = |part| parts.iter().filter(|&&x| x == part).count();
+    assert_eq!([Part::Values, Part::Queries, Part::Keys].map(count), [2; 3]);
+    let pairs = 2 * 2 * t * t;
+    assert!((p.buffers.iter()).all(|b| b.dtype != DType::F32 || b.elems != pairs));
+    let layout = Layout::no_reuse(&p);
+    let place = placement(&p, &layout);
+    for (k, at) in p.kernels.iter().zip(&place) {
+        if matches!(k.body, KernelBody::Masked(_)) {
+            assert_eq!(*at, Place::Gpu, "{}", k.label);
+        }
+    }
+    let src: &'static str = Box::leak(text::print(&step.graph).into_boxed_str());
+    let n = check(Case {
+        name: "masked_train",
+        src,
+        steps: 1,
+        seed: 23,
+        int_bounds: &[("tile", 2), ("id", 9)],
+        scalars: &[("lr", 1.0)],
+    });
+    assert_eq!(n.c, 0);
+    assert_eq!(n.gpu + n.serial, n.all());
 }
