@@ -341,7 +341,7 @@ fn stack_arguments() {
     fails(
         "fn f(x: f32[], y: f32[]) -> f32[2] { return stack(x, y, 1); }",
         "1)",
-        "axis 1 is out of range for f32, a scalar takes axis 0 or -1",
+        "axis 1 is out of range for f32[], a scalar takes axis 0 or -1",
     );
     fails(
         "fn f(x: f32[2, 3], y: f32[2, 1]) -> f32[2, 2, 3] { return stack(x, y, axis = 1); }",
