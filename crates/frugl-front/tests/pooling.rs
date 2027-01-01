@@ -180,7 +180,8 @@ fn windows_side_by_side_are_one_reduction() {
 #[test]
 fn an_imported_program_keeps_its_own_max_pool() {
     let src = format!(
-        "{}\nfn f(x: f32[1, 1, 4, 4]) -> f32[1, 1, 2, 2] {{ return max_pool(x, 2, 2, 2, 2); }}",
+        "{}\nfn f(x: f32[1, 1, 4, 4]) -> f32[1, 1, 2, 2] {{\n  \
+         return max_pool(pad_after(x, 1, -3.4028234e38), 2, 2, 2, 2);\n}}",
         BRIDGE.replace("max_pool_bridge", "max_pool")
     );
     let x: Vec<f64> = (1..=16).map(f64::from).collect();
