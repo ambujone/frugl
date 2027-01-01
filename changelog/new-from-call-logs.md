@@ -1,1 +1,1 @@
-- `frugl new` reads a live call log and writes a job folder that trains, scores and serves.
+- `frugl new` and `frugl app` read a live call log and write a job that trains, scores and serves.
