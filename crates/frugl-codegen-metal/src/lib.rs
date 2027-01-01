@@ -321,13 +321,12 @@ fn launch(p: &KernelProgram, addr: &[u64], k: &Kernel, gemm: GemmKernel) -> Opti
         | KernelBody::Attention(_)
         | KernelBody::Masked(_) => return None,
         KernelBody::Gemm(g @ Gemm { batch, m, n, .. }) => {
-            // A GEMM that picks its B from a table has no kernel yet.
-            if batch.checked_mul(*m)?.checked_mul(*n)? > max || g.pick.is_some() {
+            if batch.checked_mul(*m)?.checked_mul(*n)? > max {
                 return None;
             }
             // MPS multiplies f32 matrices only, so a bf16 B runs in a
-            // kernel of frugl's own.
-            if gemm == GemmKernel::Mps && g.b.dtype == DType::F32 {
+            // kernel of frugl's own. A table of experts is not one matrix.
+            if gemm == GemmKernel::Mps && g.b.dtype == DType::F32 && g.pick.is_none() {
                 return Some(Launch::MpsGemm);
             }
             // One thread per element of C would walk a row of B alone,

@@ -904,6 +904,30 @@ fn gemm_offsets(p: &KernelProgram, addr: &[u64], g: &Gemm) -> Vec<i64> {
     v
 }
 
+/// Declares `x_`, the matrix of B that batch `p` picks from its table, and
+/// adds the offset of the indices. A bad index sets the step status and
+/// picks matrix 0. Returns the batch that B uses: `x_`, or `p` if B is not
+/// picked.
+fn picked(w: &mut String, offsets: &mut Vec<i64>, addr: &[u64], g: &Gemm, p: &str) -> String {
+    let Some(i) = &g.pick else {
+        return p.to_string();
+    };
+    writeln!(w, "    device int *status_ = (device int *)A_;").unwrap();
+    let o = offsets.len();
+    let at = match (i.stride, p) {
+        (0, _) | (_, "0") => "0".to_string(),
+        (s, p) => format!("{p} * {s}"),
+    };
+    writeln!(
+        w,
+        "    long x_ = frugl_index(status_, ((device const int32_t *)(A_ + o_[{o}]))[{at}], {});",
+        i.bound
+    )
+    .unwrap();
+    offsets.push(addr[i.buf.index()] as i64 + 4 * i.offset as i64);
+    "x_".into()
+}
+
 /// Declares `{name}`, a pointer to the operand `m` in batch `{batch}` of
 /// its storage type, from offset `k` of the kernel's arguments. A quantized
 /// operand points to its codes, and `{name}s` to its scales from offset 3.
@@ -1070,8 +1094,9 @@ fn tiled_gemm(p: &KernelProgram, addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
         Some(l) => limit(&mut w, &mut offsets, addr, "k_", g.k, l),
         None => g.k.to_string(),
     };
+    let b = picked(&mut w, &mut offsets, addr, g, "p_");
     operand(&mut w, 0, "a", &g.a, false, "p_");
-    operand(&mut w, 1, "b", &g.b, false, "p_");
+    operand(&mut w, 1, "b", &g.b, false, &b);
     operand(&mut w, 2, "c", &g.c, true, "p_");
     // Simdgroup s_ computes rows 32 * (s_ / 4) and columns 16 * (s_ % 4)
     // of the tile, as 4x2 8x8 matrices.
@@ -1275,6 +1300,7 @@ pub fn tensor_gemm(p: &KernelProgram, g: &Gemm) -> bool {
         && g.limits().next().is_none()
         && (g.alpha, g.beta) == (1.0, 0.0)
         && index_ty(p, g) == "uint"
+        && g.pick.is_none()
 }
 
 /// The body of a tile of the tiled GEMM on macOS 26 or later, where the
@@ -1600,10 +1626,11 @@ fn gemv_out(g: &Gemm, at: &str, v: &str) -> String {
 
 /// Declares A, B and C of `g` in batch `p_`, which only a GEMM of more
 /// than one batch defines.
-fn operands(w: &mut String, g: &Gemm) {
+fn operands(w: &mut String, offsets: &mut Vec<i64>, addr: &[u64], g: &Gemm) {
     let p = if g.batch > 1 { "p_" } else { "0" };
+    let b = picked(w, offsets, addr, g, p);
     operand(w, 0, "a", &g.a, false, p);
-    operand(w, 1, "b", &g.b, false, p);
+    operand(w, 1, "b", &g.b, false, &b);
     operand(w, 2, "c", &g.c, true, p);
 }
 
@@ -1670,7 +1697,7 @@ fn gemv(p: &KernelProgram, addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
             let n_ = limit(&mut w, &mut offsets, addr, "n_", n, l);
             writeln!(w, "    if ((int)j_ >= {n_})\n        return;").unwrap();
         }
-        operands(&mut w, g);
+        operands(&mut w, &mut offsets, addr, g);
         match g.b.dtype {
             d if d.is_quantized() => {
                 let (codes, scales) = (d.code_bytes(ldb), ldb / QBLOCK);
@@ -1884,7 +1911,7 @@ fn gemv(p: &KernelProgram, addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
             VEC * cols
         )
         .unwrap();
-        operands(&mut w, g);
+        operands(&mut w, &mut offsets, addr, g);
         let k = match &g.k_limit {
             Some(l) => limit(&mut w, &mut offsets, addr, "k_", k, l),
             None => k.to_string(),
@@ -2020,8 +2047,9 @@ fn gemm(p: &KernelProgram, addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
         Some(l) => limit(&mut w, &mut offsets, addr, "k_", g.k, l),
         None => g.k.to_string(),
     };
+    let b = picked(&mut w, &mut offsets, addr, g, "i0");
     operand(&mut w, 0, "a", &g.a, false, "i0");
-    operand(&mut w, 1, "b", &g.b, false, "i0");
+    operand(&mut w, 1, "b", &g.b, false, &b);
     operand(&mut w, 2, "c", &g.c, true, "i0");
     let (lda, ldb, ldc) = (g.a.ld, g.b.ld, g.c.ld);
     let ix = index_ty(p, g);

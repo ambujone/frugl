@@ -421,8 +421,8 @@ fn softmax_xent_long_rows() {
     assert_eq!(n.gpu, n.all());
 }
 
-/// Matmuls that read matrices gathered from a table as B run as C
-/// functions on the arena, between the GPU's kernels.
+/// Matmuls that read matrices gathered from a table as B run on the GPU.
+/// Each batch reads the matrix that its index picks.
 #[test]
 fn matmuls_pick_their_b_from_a_table() {
     let n = check(Case {
@@ -433,7 +433,7 @@ fn matmuls_pick_their_b_from_a_table() {
         int_bounds: &[("idx", 5), ("idxp", 5), ("one", 5), ("idxw", 3)],
         scalars: &[],
     });
-    assert!(n.c == 16 || n.all() == 0);
+    assert_eq!(n.gpu, n.all());
 }
 
 #[test]

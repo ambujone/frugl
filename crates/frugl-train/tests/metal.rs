@@ -313,8 +313,7 @@ fn quantized_weights_sample_as_f32_on_rounded_params() {
 /// A mixture of experts, the model of `frugl new` for the config of
 /// qwen3_moe.rs with a context of 16, gives C's logits on Metal with bf16
 /// and q4 weights, after a prefill of the first tokens and after each
-/// token fed alone. The matmuls of the experts run as C
-/// functions between the GPU's kernels.
+/// token fed alone. The matmuls of the experts run on the GPU.
 #[test]
 fn mixture_of_experts_decodes_with_the_logits_of_c() {
     if !can_run() {
