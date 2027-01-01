@@ -22,6 +22,7 @@ A command that names `examples/` runs in the folder that [holds it](install.md#g
 
 - from a spreadsheet, a CSV file or sorted texts: [Fine-tune an LLM on your Excel or CSV file](train-on-your-spreadsheet.md)
 - from your OpenAI fine-tuning file: [Use your OpenAI fine-tuning file](openai-fine-tuning-file.md)
+- from a live call log: [You have a live call log](teach-your-data.md#you-have-a-live-call-log)
 - the facts in a handbook: [Teach a model facts](teach-your-data.md#teach-a-model-facts-from-your-own-text)
 - toward a score, with a reward: [Training with a reward](reward.md#training-with-a-reward-grpo)
 - from nothing: [Train a small language model from scratch](train-from-scratch.md)
@@ -88,6 +89,7 @@ A command that names `examples/` runs in the folder that [holds it](install.md#g
 
 - <a id="from-a-data-file-to-a-model"></a>[From a data file to a model](teach-your-data.md#from-a-data-file-to-a-model)
 - <a id="you-have-an-openai-fine-tuning-file"></a>[You have an OpenAI fine-tuning file](teach-your-data.md#you-have-an-openai-fine-tuning-file)
+- <a id="you-have-a-live-call-log"></a>[You have a live call log](teach-your-data.md#you-have-a-live-call-log)
 - <a id="fine-tuning-on-conversations"></a>[Fine-tuning on conversations](teach-your-data.md#fine-tuning-on-conversations)
 - <a id="teach-a-model-facts-from-your-own-text"></a>[Teach a model facts from your own text](teach-your-data.md#teach-a-model-facts-from-your-own-text)
 - <a id="train-on-your-scanned-pages"></a>[Train on your scanned pages](teach-your-data.md#train-on-your-scanned-pages)

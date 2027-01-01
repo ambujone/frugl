@@ -32,11 +32,12 @@ a driver. Say the size or the time. Do the rest without asking.
 | texts sorted into labels | a text and its label in each row | `frugl new tickets.csv --job labels -o tickets` |
 | fields pulled out of texts | a text and a column for each field | `frugl new receipts.csv --job fields -o receipts` |
 | the same from files, scans or photos | a table with the name of each `.txt`, PNG or JPEG file and a column for each field, next to them | `frugl new receipts.csv --job fields -o receipts`, or the folder in place of the table if they are pictures |
-| questions answered in any words or a style of talking | a question and its answer in each row or whole conversations | `frugl new faq.csv --job answers -o faq` |
+| questions answered in any words or a style of talking | a question and its answer in each row, whole conversations or a live call log | `frugl new faq.csv --job answers -o faq` |
 | a tiny model from nothing that knows only its file | questions typed as they are in the file, or a text to continue | `frugl new questions.txt --job tiny -o quiz` |
 
 - The file is CSV with names in the first line or JSONL. `--text COLUMN --label COLUMN` names the columns if frugl picks
   the wrong ones, `--label` once for each field. `--text` takes one column, so join a subject and a body first. 10 rows are the least and a few hundred work better.
+- A JSONL of live calls works too: OpenAI chat completions, a stored request and response or a LiteLLM log.
 - If the file has a fault frugl names the line and what to write. Repair that line and keep the row.
 - It teaches SmolLM2-135M-Instruct, a download of 269 MB. Start with it. It shows in minutes what the examples teach.
 - **No file and none named?** Do not ask first and do not write examples yourself: they teach it your guesses and not
