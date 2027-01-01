@@ -30,7 +30,7 @@ try { look(localStorage.getItem("guides-look")); } catch {}</script>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="guides.css">
 <script src="guides.js" defer></script>
-<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Test your fine-tuned LLM on questions it never saw", "description": "Test your fine-tuned LLM on questions that it never saw. One command counts the right answers, compares with the model before training and lists the mistakes.", "url": "https://ambujone.github.io/frugl/did-it-learn.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/did-it-learn.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T15:45:37+07:00", "dateModified": "2027-01-01T01:04:50+07:00", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Test your fine-tuned LLM on questions it never saw", "item": "https://ambujone.github.io/frugl/did-it-learn.html"}]}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Test your fine-tuned LLM on questions it never saw", "description": "Test your fine-tuned LLM on questions that it never saw. One command counts the right answers, compares with the model before training and lists the mistakes.", "url": "https://ambujone.github.io/frugl/did-it-learn.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/did-it-learn.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T15:45:37+07:00", "dateModified": "2027-01-01T22:41:59+07:00", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Test your fine-tuned LLM on questions it never saw", "item": "https://ambujone.github.io/frugl/did-it-learn.html"}]}]}</script>
 </head>
 <body>
 <a class="skip" href="#text">Go to the text</a>
@@ -115,6 +115,11 @@ normal. <code>--no-untrained</code> leaves it out and takes about half the time.
 <li>An answer is right if it is the same as in the file but for capitals, the
 spaces around it and a period at its end. JSON objects are compared by their
 values and each field also gets a count of its own.</li>
+<li>A tool call is right if it has the same tool and the same arguments. The
+order of the members of the arguments does not count. If the last learned
+reply is text after a tool result, that text is compared as any other answer.
+The most common tool call is no baseline, so the count stands next to the
+model before training.</li>
 <li>Questions that are also in the training file get a warning and a count without
 them. A question that is too long for the model counts as wrong and is named
 with its line.</li>
@@ -263,7 +268,7 @@ with open("arc_easy.jsonl", "w") as f:
 <a href="see-what-it-learns.html"><span>Guide before</span><strong>See what it will learn</strong></a>
 </nav>
 <footer>
-<p>Last change on <time datetime="2027-01-01T01:04:50+07:00">1 January 2027</time>. <a href="did-it-learn.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/did-it-learn.md">correct it on GitHub</a>.</p>
+<p>Last change on <time datetime="2027-01-01T22:41:59+07:00">1 January 2027</time>. <a href="did-it-learn.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/did-it-learn.md">correct it on GitHub</a>.</p>
 <p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
 </main>
