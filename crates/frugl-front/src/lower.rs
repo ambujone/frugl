@@ -1597,13 +1597,19 @@ impl<'a> Lowerer<'a> {
                 self.floor(pos[0])
             }
             "max" | "min" if pos.get(1).is_some_and(|e| !self.is_keep(e)) => {
-                self.arity(f, args, 2, 3, &[])?;
+                self.arity(f, args, 2, usize::MAX, &[])?;
                 let (a, b) = (self.expr(pos[0])?, self.expr(pos[1])?);
                 let max = name == "max";
-                if let (Val::Tensor(_), Val::Num(Num::Int(n)), true) = (&a, &b, pos.len() == 3) {
-                    let write = format!("axis = {n}");
-                    let msg = format!("`{name}` takes its axis as `{write}`");
-                    return Err(Diagnostic::new(pos[1].span, msg).with_fix(pos[1].span, write));
+                if let (Val::Tensor(_), Val::Num(Num::Int(n))) = (&a, &b) {
+                    if pos.len() == 3 && self.is_keep(pos[2]) {
+                        let write = format!("axis = {n}");
+                        let msg = format!("`{name}` takes its axis as `{write}`");
+                        return Err(Diagnostic::new(pos[1].span, msg).with_fix(pos[1].span, write));
+                    }
+                    if pos.len() > 2 {
+                        let msg = format!("`{name}` reduces one axis, write `axis = {n}`");
+                        return err(pos[2].span, msg);
+                    }
                 }
                 self.arity(f, args, 2, 2, &[])?;
                 match (a, b) {
@@ -2407,10 +2413,11 @@ impl<'a> Lowerer<'a> {
             && self.constant_named("keep", e.span).is_none()
     }
 
-    /// `sum`, `mean`, `max` or `min` over every axis, or over one axis given
-    /// as `sum(x, 1)` or `sum(x, axis = 1)`. A final `keep` keeps the
-    /// reduced axes with size 1. `max` and `min` take the axis only by name,
-    /// since `max(x, 0)` reads as an elementwise max.
+    /// `sum` or `mean` over every axis, one axis or several, written
+    /// `sum(x, 1)`, `sum(x, 0, 1)` or `sum(x, axis = 1)`. `max` and `min`
+    /// take one axis only, as `axis = n`, since `max(x, 0)` reads as an
+    /// elementwise max. A final `keep` keeps the reduced axes with size 1.
+    /// Several axes become one `Reduce` with those axes in increasing order.
     fn reduce(&mut self, f: &Ident, args: &[CallArg], span: Span) -> R<Val> {
         let name = f.name.as_str();
         // An elementwise `step` is lowered on one element, so a reduction
@@ -2427,7 +2434,12 @@ impl<'a> Lowerer<'a> {
                 ),
             );
         }
-        self.arity(f, args, 1, 3, &["axis"])?;
+        let several = matches!(name, "sum" | "mean");
+        if several {
+            self.arity(f, args, 1, usize::MAX, &["axis"])?;
+        } else {
+            self.arity(f, args, 1, 2, &["axis"])?;
+        }
         let pos = positional(args);
         let x = self.float_tensor(pos[0], &format!("`{name}`"))?;
         let ty = self.ty(x).clone();
@@ -2437,20 +2449,28 @@ impl<'a> Lowerer<'a> {
             rest = &rest[..rest.len() - 1];
         }
         let named = args.iter().find(|a| a.name.is_some()).map(|a| a.value);
-        let axis = match (rest, named) {
-            ([], a) => a,
-            ([a], None) => Some(*a),
-            ([a], Some(_)) => return err(a.span, "the axis is given twice"),
-            ([_, extra, ..], _) => {
-                return err(
-                    extra.span,
-                    format!("`{name}` takes one axis, call it once for each axis to reduce"),
-                );
+        if named.is_some() && !rest.is_empty() {
+            return err(rest[0].span, "the axis is given twice");
+        }
+        if !several && rest.len() > 1 {
+            let msg = format!("`{name}` reduces one axis, write `axis = n`");
+            return err(rest[1].span, msg);
+        }
+        let axes: Vec<usize> = if let Some(a) = named {
+            vec![self.axis(a, &ty)?]
+        } else if rest.is_empty() {
+            (0..ty.rank()).collect()
+        } else {
+            let mut axes = Vec::new();
+            for a in rest {
+                let k = self.axis(a, &ty)?;
+                if axes.contains(&k) {
+                    return err(a.span, format!("axis {k} is given twice"));
+                }
+                axes.push(k);
             }
-        };
-        let axes: Vec<usize> = match axis {
-            None => (0..ty.rank()).collect(),
-            Some(a) => vec![self.axis(a, &ty)?],
+            axes.sort_unstable();
+            axes
         };
         if axes.is_empty() {
             return Ok(Val::Tensor(x));
