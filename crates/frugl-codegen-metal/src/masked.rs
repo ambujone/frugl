@@ -172,14 +172,6 @@ fn values(w: &mut String, a: &Masked, scale: &str, across: usize) {
             top = s > top ? s : top;
         }}
     }}
-    if (top == -INFINITY) {{
-        for (uint j = 0; j < {n}u; j++) {{
-            device float *d = to_ + {o_at};
-            *d = {o_add}0.0f;
-        }}
-        logs_[{logs}] = -INFINITY;
-        return;
-    }}
     for (uint tile = 0; tile < {tiles}u; tile++) {{
         if (any_[(w_ * {high}u + tile_) * {wide}u + tile] == 0.0f)
             continue;

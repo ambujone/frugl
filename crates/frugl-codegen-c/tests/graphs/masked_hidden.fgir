@@ -1,0 +1,30 @@
+// Attention of 128 tokens in 2 heads, each of which sees those with its `id`.
+// The mask hides every key from token 5, whose output is NaN.
+input x: f32[2,128,8]
+input id: i32[128]
+
+%x = input(x) : f32[2,128,8]
+%id = input(id) : i32[128]
+%q = tanh(%x) : f32[2,128,8]
+%k = sin(%x) : f32[2,128,8]
+%v = cos(%x) : f32[2,128,8]
+%idq = reshape(%id) : i32[1,128,1]
+%idk = reshape(%id) : i32[1,1,128]
+%idr = broadcast(%idq) : i32[1,128,128]
+%idc = broadcast(%idk) : i32[1,128,128]
+%same = eq(%idr, %idc) : bool[1,128,128]
+%row = iota(axis=1) : i32[1,128,128]
+%five = const(5) : i32[1,128,128]
+%open = ne(%row, %five) : bool[1,128,128]
+%none = const(0) : bool[1,128,128]
+%one = where(%open, %same, %none) : bool[1,128,128]
+%mask = broadcast(%one) : bool[2,128,128]
+%s = matmul(%q, %k, tb) : f32[2,128,128]
+%by = const(0.2) : f32[2,128,128]
+%z = mul(%s, %by) : f32[2,128,128]
+%low = const(-inf) : f32[2,128,128]
+%w = where(%mask, %z, %low) : f32[2,128,128]
+%p = softmax(%w) : f32[2,128,128]
+%o = matmul(%p, %v) : f32[2,128,8]
+
+output o = %o

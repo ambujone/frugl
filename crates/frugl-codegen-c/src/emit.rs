@@ -1189,22 +1189,6 @@ impl<'a> Model<'a> {
                 .unwrap();
                 writeln!(
                     w,
-                    "            if (top == -INFINITY) {{
-                for (j = 0; j < {n}; j++) {{
-                    float *d = to_ + {o_at};
-                    *d = {add}0.0f;
-                }}
-                logs_[{logs}] = -INFINITY;
-                continue;
-            }}",
-                    n = a.n,
-                    o_at = at_of(o, "p_", "i_", "j"),
-                    add = if a.writes[0].1 { "*d + " } else { "" },
-                    logs = at_of(logs, "p_", "i_", "0"),
-                )
-                .unwrap();
-                writeln!(
-                    w,
                     "            for (tile = 0; tile < {tiles}; tile++) {{
                 if (any_[(w_ * {high} + i_ / {SIDE}) * {wide} + tile] == 0.0f)
                     continue;

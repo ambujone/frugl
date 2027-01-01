@@ -1910,3 +1910,22 @@ fn masked_attention_learns_by_tiles() {
     assert_eq!(n.c, 0);
     assert_eq!(n.gpu + n.serial, n.all());
 }
+
+/// A query that the mask hides from every key gives NaN, as in the
+/// interpreter.
+#[test]
+fn a_query_without_keys_gives_nan() {
+    let src = include_str!("../../frugl-codegen-c/tests/graphs/masked_hidden.fgir");
+    let p = schedule_for(&text::parse(src).unwrap(), Target::Metal).unwrap();
+    let mut kernels = p.kernels.iter();
+    assert!(kernels.any(|k| matches!(k.body, KernelBody::Masked(_))));
+    let n = check(Case {
+        name: "masked_hidden",
+        src,
+        steps: 1,
+        seed: 5,
+        int_bounds: &[("id", 9)],
+        scalars: &[],
+    });
+    assert_eq!(n.c, 0);
+}

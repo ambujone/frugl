@@ -4448,7 +4448,7 @@ fn masked_attention_learns_by_tiles() {
     let fwd = text::parse(&masked_train(t, k, n)).unwrap();
     fwd.validate().unwrap();
     let g = build_step(&fwd, "loss", Optimizer::Sgd).unwrap().graph;
-    let mut p = schedule_for(&g, Target::Metal).unwrap();
+    let p = schedule_for(&g, Target::Metal).unwrap();
     let parts: Vec<Part> = (p.kernels.iter())
         .filter_map(|k| match &k.body {
             KernelBody::Masked(a) => Some(a.part),
@@ -4457,53 +4457,81 @@ fn masked_attention_learns_by_tiles() {
         .collect();
     let count = |part| parts.iter().filter(|&&x| x == part).count();
     assert_eq!([Part::Values, Part::Queries, Part::Keys].map(count), [2; 3]);
-    frugl_plan::update_in_place(&mut p);
-    let layout = frugl_plan::plan(&p).layout;
-    frugl_plan::verify(&p, &layout).unwrap();
     let src: &'static str = Box::leak(text::print(&g).into_boxed_str());
-    let case = Case {
+    masked_in_c(Case {
         name: "masked",
         src,
         steps: 1,
         seed: 23,
         int_bounds: &[("tile", 2), ("id", 9)],
         scalars: &[("lr", 1.0)],
-    };
-    let opts = support::options(case.name);
-    let emitted = emit(&p, &layout, &opts).unwrap();
+    });
+}
+
+/// A query that the mask hides from every key gives NaN, as in the
+/// interpreter.
+#[test]
+fn a_query_without_keys_gives_nan() {
+    if !have_cc() {
+        eprintln!("masked_hidden: skipped, no `cc` found");
+        return;
+    }
+    let src = include_str!("graphs/masked_hidden.fgir");
+    let p = schedule_for(&text::parse(src).unwrap(), Target::Metal).unwrap();
+    let mut kernels = p.kernels.iter();
+    assert!(kernels.any(|k| matches!(k.body, KernelBody::Masked(_))));
+    let out = masked_in_c(Case {
+        name: "masked_hidden",
+        src,
+        steps: 1,
+        seed: 5,
+        int_bounds: &[("id", 9)],
+        scalars: &[],
+    });
+    // Token 5 of each of the 2 heads has 8 values.
+    for (i, v) in out[0].iter().enumerate() {
+        assert_eq!(v.is_nan(), i / 8 % 128 == 5, "{i}: {v}");
+    }
+}
+
+/// Runs the C of `case` scheduled for Metal and compares it with the
+/// interpreter, relative to each tensor's largest value because the kernels
+/// by tiles add in another order. frugl's own kernels do not have these.
+fn masked_in_c(case: Case) -> Vec<Vec<f64>> {
+    let g = text::parse(case.src).unwrap();
+    let mut p = schedule_for(&g, Target::Metal).unwrap();
+    frugl_plan::update_in_place(&mut p);
+    let layout = frugl_plan::plan(&p).layout;
+    frugl_plan::verify(&p, &layout).unwrap();
+    let n = case.name;
+    let emitted = emit(&p, &layout, &support::options(n)).unwrap();
     let mut rng = Rng(0x9E37_79B9 ^ case.seed.wrapping_add(1));
     let feeds: Vec<Feed> = (0..case.steps)
         .map(|_| gen_feed(&g, &case, &mut rng))
         .collect();
-    let feed_bytes = feed_bytes(&g, &case, &feeds);
     let expect = reference(&g, &case, &feeds);
-    let dir: PathBuf =
-        std::env::temp_dir().join(format!("frugl-c-{}-{}", std::process::id(), case.name));
+    let dir: PathBuf = std::env::temp_dir().join(format!("frugl-c-{}-{n}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     for (file, text) in &emitted.files {
         std::fs::write(dir.join(file), text).unwrap();
     }
     let feed = dir.join("feed.bin");
-    std::fs::write(&feed, &feed_bytes).unwrap();
-    let dump = build_and_dump(
-        &dir,
-        case.name,
-        (&p, &layout),
-        case.steps,
-        case.seed,
-        case.scalars,
-        &feed,
-        GemmImpl::Portable,
-    );
+    std::fs::write(&feed, feed_bytes(&g, &case, &feeds)).unwrap();
+    let sources = [format!("{n}.c"), format!("{n}_main.c")];
+    let sources = sources.each_ref().map(String::as_str);
+    build_model(&dir, &STRICT, &sources, n, &GemmLib::Portable);
+    let dump = run_and_dump(&dir, n, case.steps, case.seed, case.scalars, &feed);
     let got = parse_dump(&p, &dump, case.steps);
     errors(&got, &expect, |what, i, cv, rv, e| {
         assert!(
-            e.elem <= TOL,
-            "masked {what}[{i}]: C {cv} vs interpreter {rv} (relative error {:e})",
-            e.elem
+            e.norm <= TOL,
+            "{n} {what}[{i}]: C {cv} vs interpreter {rv} (relative error {:e}, to tensor max {:e})",
+            e.elem,
+            e.norm
         );
     });
     std::fs::remove_dir_all(&dir).unwrap();
+    got
 }
 
 /// With [`frugl_codegen_c::emit_on_threads`] a small step runs on threads too.
