@@ -1774,7 +1774,11 @@ impl<'a> Lowerer<'a> {
             }
             "where" => {
                 self.arity(f, args, 3, 3, &[])?;
-                let c = self.tensor(pos[0])?;
+                // `l > 0 and x > 0.0` is a condition on numbers at `l = 0`.
+                let c = match self.expr(pos[0])? {
+                    Val::Bool(b) => self.truth(b, pos[0].span)?,
+                    v => self.want_tensor(v, pos[0].span)?,
+                };
                 if self.ty(c).dtype != DType::Bool {
                     let zero = if self.ty(c).dtype.is_float() {
                         "0.0"

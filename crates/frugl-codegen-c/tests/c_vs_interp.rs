@@ -858,6 +858,31 @@ fn decay_scans() {
     assert!(fade[last] >= frugl_ir::TINY.into());
 }
 
+/// Conditions joined with `and`, `or` and `not`, also with one on numbers,
+/// give the interpreter's bits.
+#[test]
+fn joined_conditions_have_the_interpreters_bits() {
+    for (name, condition) in [
+        ("joined_and", "x > 0.0 and x < 1.0"),
+        ("joined_or_not", "x < -1.0 or not (x > 0.0)"),
+        ("joined_with_a_number", "true and x > 0.0"),
+        ("only_on_numbers", "1 > 2"),
+    ] {
+        let src = format!(
+            "fn f(x: f32[3, 7]) -> f32 {{\n  return sum(where({condition}, x, x * x));\n}}"
+        );
+        let g = frugl_front::compile_fn(&src, "f").unwrap().graph;
+        check(Case {
+            name,
+            src: Box::leak(text::print(&g).into_boxed_str()),
+            steps: 2,
+            seed: 3,
+            int_bounds: &[],
+            scalars: &[],
+        });
+    }
+}
+
 /// A training step through convolutions, forward and backward, gives the
 /// interpreter's bits.
 #[test]

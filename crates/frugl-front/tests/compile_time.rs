@@ -462,6 +462,43 @@ fn tensor_and_reads_both_sides_and_broadcasts() {
     assert_eq!(got[0].data, [1.0, 2.0, 3.0, 4.0, 0.0, 0.0, 0.0, 0.0]);
 }
 
+/// The layer can decide the condition of a `where`. It does not matter which
+/// side it stands on.
+#[test]
+fn where_takes_a_condition_on_numbers() {
+    let f = |body: &str| format!("fn f(x: f32[4]) -> f32[4] {{\n  return {body};\n}}");
+    let run = |src: &str| {
+        let f = compile_fn(src, "f").unwrap_or_else(|d| panic!("{}", render_all(&d, "t", src)));
+        let mut env = frugl_interp::Env::<f32>::new(&f.graph, 0);
+        env.inputs[0] = Some(frugl_interp::Tensor::new(
+            vec![4],
+            vec![-1.0, 0.5, 1.5, 0.0],
+        ));
+        let out = frugl_interp::eval_graph(&f.graph, &mut env).unwrap();
+        out[0].data.clone()
+    };
+    assert_eq!(run(&f("where(1 > 2, x, 7.0)")), [7.0; 4]);
+    assert_eq!(run(&f("where(1 < 2, x, 7.0)")), [-1.0, 0.5, 1.5, 0.0]);
+    // Each layer takes 5 away where its condition is false.
+    for (body, want) in [
+        ("l > 0 and x > 0.0", [-11.0, -4.5, -3.5, -10.0]),
+        ("x > 0.0 and l > 0", [-11.0, -4.5, -3.5, -10.0]),
+        ("l > 0 or x > 0.0", [-6.0, 0.5, 1.5, -5.0]),
+        ("not (l > 0 and x > 0.0)", [-1.0, -4.5, -3.5, 0.0]),
+    ] {
+        let src = format!(
+            "fn f(x: f32[4]) -> f32[4] {{\n  var y = x;\n  for l in 0..2 {{\n    \
+             y = where({body}, y, y - 5.0);\n  }}\n  return y;\n}}"
+        );
+        assert_eq!(run(&src), want, "{body}");
+    }
+    fails(
+        &f("where(1, x, 7.0)"),
+        "1, x",
+        "expected a tensor, got the number 1",
+    );
+}
+
 /// `forward` of a model whose layers take turns, with `body` in the loop.
 fn turns(body: &str) -> String {
     format!(
