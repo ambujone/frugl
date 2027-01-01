@@ -2040,7 +2040,7 @@ impl<'a> Writer<'a> {
             }
             "conv2d" => {
                 let mut given: Vec<String> = pos.iter().map(|e| self.expr(e)).collect();
-                for option in ["stride", "padding"] {
+                for option in ["stride", "padding", "groups"] {
                     let value = named(option).map(|e| self.expr(e));
                     given.extend(value.map(|v| format!("{option}={v}")));
                 }

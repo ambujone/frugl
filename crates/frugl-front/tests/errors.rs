@@ -424,6 +424,38 @@ fn conv2d_arguments() {
         "dilation",
         "`conv2d` has no argument named `dilation`",
     );
+    compile(&f("conv2d(x, w, groups = 1)")).unwrap();
+    fails(
+        &f("conv2d(x, w, groups = 0)"),
+        "0); }",
+        "groups = 0 must be at least 1",
+    );
+    fails(
+        &f("conv2d(x, w, groups = 2)"),
+        "2); }",
+        "groups = 2 must divide the 3 channels of the images",
+    );
+    let g = |body: &str| {
+        format!(
+            "fn f(x: f32[2, 4, 8, 6], w: f32[6, 2, 3, 3], u: f32[5, 2, 3, 3], b: f32[6]) {{ return {body}; }}"
+        )
+    };
+    compile(&g("conv2d(x, w, groups = 2)")).unwrap();
+    compile(&g("conv2d(x, w, b, stride = 2, padding = 1, groups = 2)")).unwrap();
+    fails(
+        &g("conv2d(x, w[:, :1], groups = 2)"),
+        "w[:, :1]",
+        "the images f32[2,4,8,6] have 4 channels in 2 groups and the weight f32[6,1,3,3] reads 1: a weight for these images with groups = 2 is [6, 2, 3, 3]",
+    );
+    fails(
+        &g("conv2d(x, u, groups = 2)"),
+        "u, groups",
+        "groups = 2 must divide the 5 output channels",
+    );
+    compile(
+        "fn f(x: f32[1, 4, 5, 5], w: f32[4, 1, 3, 3]) -> f32[1, 4, 3, 3] { return conv2d(x, w, groups = 4); }",
+    )
+    .unwrap();
     fails(
         "optimizer O(lr: f32) { step(p, g, t) { p = conv2d(p, g); } }",
         "conv2d",
