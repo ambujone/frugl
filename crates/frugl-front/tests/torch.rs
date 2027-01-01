@@ -388,3 +388,24 @@ fn named_arguments_keep_the_parameter_order() {
         "{method}"
     );
 }
+
+/// A default means what it says at the function, also where the caller has
+/// another value of that name.
+#[test]
+fn a_default_reads_the_constants_of_the_program() {
+    let items = "const K = 0.5;\n\
+         fn moved(x: f32[B, T, C], by: f32 = K, n: int = T, s: f32 = 2) -> f32[B, T, C] { return x * by * s + n; }\n\
+         fn own(y: f32[B, T, C], K: f32) -> f32[B, T, C] { return moved(y) * K + moved(y, s = K); }";
+    let text = written(&tiny_with(items, "  let y = own(m.wte[idx], 3.0);"));
+    for line in [
+        "\nK = 0.5\n",
+        "def moved(x, by, n, s):\n",
+        "def own(y, K_):\n",
+        "    T = y.shape[1]\n",
+        "moved(y, torch.tensor(K), T, torch.tensor(2.0)) * K_",
+        "moved(y, torch.tensor(K), T, K_)",
+        "own(self.wte[idx], torch.tensor(3.0))",
+    ] {
+        assert!(text.contains(line), "{line}: {text}");
+    }
+}
