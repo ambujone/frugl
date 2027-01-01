@@ -227,6 +227,20 @@ fn elementwise_broadcast_cast_iota() {
     assert_eq!(n.gpu, n.all());
 }
 
+/// i32 `add`, `sub` and `mul` wrap at 32 bits on the GPU too.
+#[test]
+fn i32_add_sub_and_mul_wrap() {
+    let n = check(Case {
+        name: "i32_wrap",
+        src: include_str!("../../frugl-codegen-c/tests/graphs/i32_wrap.fgir"),
+        steps: 2,
+        seed: 4,
+        int_bounds: &[("a", 4)],
+        scalars: &[],
+    });
+    assert_eq!(n.gpu, n.all());
+}
+
 /// tanh of inputs up to 200 is finite and close to the CPU's.
 #[test]
 fn tanh_of_large_inputs() {
