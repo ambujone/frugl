@@ -138,6 +138,7 @@ fn bounds(name: &str) -> &'static [(&'static str, u64)] {
         "copies" => &[("i", 3)],
         "f16_weights" | "quant" => &[("idx", 7)],
         "gather" | "scatter_acc" => &[("idx", 5), ("idx1", 4)],
+        "i32_wrap" => &[("a", 4)],
         "kv_attention" | "kv_softmax" | "kv_attention_f16" | "kv_write" => &[("pos", 8)],
         "kv_chunk" | "kv_chunk_f16" => &[("pos", 200)],
         "losses" => &[("tgt", 5), ("alt", 5)],
