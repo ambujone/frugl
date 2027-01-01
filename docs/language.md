@@ -519,7 +519,7 @@ Operators, from loosest to tightest:
 ### `@` and `.T`
 
 `a @ b` multiplies `[.., M, K]` by `[.., K, N]`. Both sides must be float
-tensors of rank 2 or more. Leading dims broadcast and a rank 2 operand is
+tensors of rank 1 or more. Leading dims broadcast and a rank 2 operand is
 shared across the other side's batch. `x.T` swaps the last two axes, at any
 rank. As an operand of `@` it costs nothing: the compiler sets a flag on
 the matmul and makes no transposed copy.
@@ -534,8 +534,18 @@ fn scores(q: f32[8, 4, 16, 8], k: f32[8, 4, 16, 8]) -> f32[8, 4, 16, 16] {
 }
 ```
 
-A vector is not a matrix here. Reshape `f32[K]` to `[1, K]` or `[K, 1]`
-before `@`.
+A vector on the left is a row and a vector on the right is a column, as in
+NumPy. `f32[K] @ f32[K]` is a scalar, `f32[K] @ f32[K, M]` is `f32[M]` and
+`f32[M, K] @ f32[K]` is `f32[M]`. With batch axes the extra axis of size 1
+drops the same way, so `f32[K] @ f32[B, K, M]` is `f32[B, M]`. A scalar
+still needs a reshape first.
+
+```frugl
+fn dots(v: f32[4], w: f32[4, 3], x: f32[2, 5, 3]) -> f32[2, 5] {
+  let row = v @ w;
+  return x @ row;
+}
+```
 
 ### Indexing and slicing
 
@@ -1664,7 +1674,7 @@ Language:
   convolution.
 - Reductions take one axis or all axes.
 - No strides in `reshape`. An index takes one tensor.
-- `@` needs rank 2 or more on both sides. A vector must be reshaped first.
+- `@` needs rank 1 or more on both sides. A scalar must be reshaped first.
 - No dynamic shapes. Batch size and context length are fixed at compile
   time.
 - No default arguments.
