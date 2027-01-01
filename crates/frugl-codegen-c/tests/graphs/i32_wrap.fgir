@@ -1,0 +1,16 @@
+// i32 mul, add and sub whose results leave 32 bits for some elements, whatever
+// `a` is. Each result is a multiple of 2^27, so the interpreter holds it in f32.
+input a: i32[32]
+
+%a = input(a) : i32[32]
+%i = iota(axis=0) : i32[32]
+%x = sub(%i, %a) : i32[32]
+%big = const(134217728) : i32[32]
+%half = const(1073741824) : i32[32]
+%p = mul(%x, %big) : i32[32]
+%s = add(%p, %p) : i32[32]
+%d = sub(%p, %half) : i32[32]
+
+output p = %p
+output s = %s
+output d = %d
