@@ -764,7 +764,7 @@ This is the full list, taken from `BUILTINS` in
 | `sum(x, axis, keep)` `mean(x, axis, keep)` | Reductions. `axis` and `keep` are optional and the axis may be written `axis = n`. |
 | `max(x, axis = n, keep)` `min(x, axis = n, keep)` | Reductions, with `axis` and `keep` optional. |
 | `max(a, b)` `min(a, b)` | Elementwise, where `b` is a float or a tensor. Both broadcast. |
-| `softmax(x)` | Softmax over the last axis. `softmax(x, -1)` means the same. No other axis is supported. |
+| `softmax(x)` `softmax(x, axis)` | Softmax over `axis`. Without `axis` it is the last axis. `softmax(x, -1)` means the same. The axis may be negative. |
 | `topk(x, k).values` `topk(x, k).indices` | The `k` largest values of the last axis of a float `x`, largest first, and their places as `i32`, see [below](#picking-the-largest-with-topk). |
 | `causal_mask(x, window = W)` | For `x` of shape `[.., T, T]`: sets every entry whose column is greater than its row to negative infinity. Use it on attention scores before `softmax`. Without it your model sees the tokens it has to guess and `frugl train` and `frugl check` [warn you](#the-train-block). With `window = W`, a compile-time integer of at least 1, it also sets the entries `W` or more columns left of the diagonal, so each query sees only the last `W` keys up to its own: a sliding window. `window` is optional. A window of `T` or more changes nothing. |
 | `rand(d0, d1, ...)` `randn(d0, d1, ...)` | An `f32` tensor of that shape with random numbers: uniform from 0 to below 1, and normal with mean 0 and standard deviation 1. Each size is a compile-time integer. Each call and each step gives other numbers, as `dropout` does. Evaluation draws them as in the step it follows and sampling as in step 0. Not allowed in `step`. |
@@ -1660,7 +1660,7 @@ Language:
 - No integer arithmetic on tensors.
 - `conv2d` has no dilation and no groups. There is no pooling and no transposed
   convolution.
-- Reductions take one axis or all axes. `softmax` takes the last axis only.
+- Reductions take one axis or all axes.
 - No strides or `-1` in `reshape`. A tensor index
   gathers along axis 0 only.
 - `@` needs rank 2 or more on both sides. A vector must be reshaped first.
