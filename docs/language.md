@@ -563,6 +563,7 @@ fn pick(x: f32[4, 6, 8], table: f32[10, 3], idx: i32[2, 5]) -> f32[2, 5, 3] {
 fn stats(x: f32[4, 6]) -> f32[4, 1] {
   let total = sum(x);               // f32: every axis
   let rows  = sum(x, 1);            // f32[4]
+  let flat  = sum(x, 0, 1);         // f32: axes 0 and 1
   let top   = max(x, axis = 0);     // f32[6]
   let all   = mean(x, keep);        // f32[1, 1]
   return mean(x, -1, keep);         // f32[4, 1]
@@ -570,17 +571,17 @@ fn stats(x: f32[4, 6]) -> f32[4, 1] {
 ```
 
 `sum`, `mean`, `max` and `min` take a float tensor. With no axis they
-reduce every axis. With one axis, written `sum(x, 1)` or `sum(x, axis = 1)`,
-they reduce that axis and a negative axis counts from the end. The word
-`keep` as the last argument keeps each reduced axis with size 1, like
-`keepdim=True` in PyTorch. A local or constant named `keep` is a value
-instead. A reduction takes one axis or all of them: to reduce two axes of
-three, reduce twice.
+reduce every axis. `sum` and `mean` take one axis or several, written
+`sum(x, 1)`, `sum(x, 0, 1)` or `sum(x, axis = 1)`. A negative axis counts
+from the end. The axes may come in any order. The word `keep` as the last
+argument keeps each reduced axis with size 1, like `keepdim=True` in
+PyTorch. A local or constant named `keep` is a value instead. `mean`
+divides by the product of the sizes of the axes it reduces.
 
-`max` and `min` take the axis only as `axis = n`. With a float or a tensor
-as the second argument they are elementwise: `max(x, 0.0)` is a ReLU and
-`max(a, b)` broadcasts like `+`. `max(x, 0)` is an error, since it could
-mean either.
+`max` and `min` take the axis only as `axis = n`. They reduce one axis or
+every axis. With a float or a tensor as the second argument they are
+elementwise: `max(x, 0.0)` is a ReLU and `max(a, b)` broadcasts like `+`.
+`max(x, 0)` is an error, since it could mean either.
 
 If one operand of `max` or `min` is NaN, the result is the other one, and
 -0 counts as less than +0. Every backend gives the same bits. Where the
@@ -745,8 +746,8 @@ This is the full list, taken from `BUILTINS` in
 | --- | --- |
 | `exp(x)` `log(x)` `sqrt(x)` `tanh(x)` `abs(x)` `sin(x)` `cos(x)` | Elementwise, on a float tensor or a compile-time number. `log` is the natural logarithm. |
 | `rsqrt(x)` `recip(x)` | `1 / sqrt(x)` and `1 / x`, elementwise. |
-| `sum(x, axis, keep)` `mean(x, axis, keep)` | Reductions. `axis` and `keep` are optional and the axis may be written `axis = n`. |
-| `max(x, axis = n, keep)` `min(x, axis = n, keep)` | Reductions, with `axis` and `keep` optional. |
+| `sum(x, axes, keep)` `mean(x, axes, keep)` | Reductions. The axes and `keep` are optional. One axis may be written `axis = n`. Several axes are written `sum(x, 0, 1)`. |
+| `max(x, axis = n, keep)` `min(x, axis = n, keep)` | Reductions, with `axis` and `keep` optional. They take one axis. |
 | `max(a, b)` `min(a, b)` | Elementwise, where `b` is a float or a tensor. Both broadcast. |
 | `softmax(x)` | Softmax over the last axis. `softmax(x, -1)` means the same. No other axis is supported. |
 | `topk(x, k).values` `topk(x, k).indices` | The `k` largest values of the last axis of a float `x`, largest first, and their places as `i32`, see [below](#picking-the-largest-with-topk). |
@@ -1645,7 +1646,7 @@ Language:
   convolution.
 - No `stack`. Reshape each tensor to have a new axis of size 1 and
   `concat` them.
-- Reductions take one axis or all axes. `softmax` takes the last axis only.
+- `max` and `min` take one axis or all axes. `softmax` takes the last axis only.
 - No strides or `-1` in `reshape`. A tensor index
   gathers along axis 0 only.
 - `@` needs rank 2 or more on both sides. A vector must be reshaped first.
