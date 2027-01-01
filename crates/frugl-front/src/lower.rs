@@ -947,12 +947,19 @@ impl<'a> Lowerer<'a> {
             return err(span, format!("`{sym}` cannot compare bool tensors"));
         }
         if !op.is_comparison() && !tx.dtype.is_float() {
-            return err(
-                span,
-                format!(
-                    "`{sym}` needs float tensors, got {tx}, there is no integer arithmetic on tensors, convert with `as f32`"
-                ),
-            );
+            let i32_arith = tx.dtype == DType::I32
+                && matches!(op, BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul);
+            if !i32_arith {
+                let need = if tx.dtype == DType::I32 {
+                    "float tensors"
+                } else {
+                    "float or i32 tensors"
+                };
+                return err(
+                    span,
+                    format!("`{sym}` needs {need}, got {tx}, convert with `as f32`"),
+                );
+            }
         }
         let shape = broadcast_shapes(&tx.shape, &ty.shape).map_err(|(axis, ..)| {
             let differ = self.differ(x, y, axis);

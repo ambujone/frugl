@@ -39,9 +39,9 @@ const NOT_IN_FRUGL: &[(&str, &str, &str, &str)] = &[
     ),
     (
         LANGUAGE,
-        "`idx + 1` is an error.",
-        "let n = idx + 1;",
-        "let n = idx as f32 + 1;",
+        "`idx / 2` is an error.",
+        "let n = idx / 2;",
+        "let n = idx as f32 / 2;",
     ),
     (
         LANGUAGE,

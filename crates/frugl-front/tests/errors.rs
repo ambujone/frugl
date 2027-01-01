@@ -854,9 +854,9 @@ fn constants() {
 #[test]
 fn operators_name_themselves() {
     fails(
-        "fn f(i: i32[2]) -> i32[2] { return i + 1; }",
-        "i + 1",
-        "`+` needs float tensors, got i32[2], there is no integer arithmetic on tensors",
+        "fn f(i: i32[2]) -> i32[2] { return i / 2; }",
+        "i / 2",
+        "`/` needs float tensors, got i32[2], convert with `as f32`",
     );
     fails(
         "fn f(a: f32[2]) -> f32[2] { return where((a > 0.0) == (a < 1.0), a, a); }",
@@ -2411,9 +2411,9 @@ fn dtypes_and_axes_say_what_to_write() {
             "a tensor index keeps the other axes whole, write `:` for each of them",
         ),
         (
-            "i + 1",
-            "i + 1",
-            "`+` needs float tensors, got i32[2], there is no integer arithmetic on tensors, convert with `as f32`",
+            "i / 1",
+            "i / 1",
+            "`/` needs float tensors, got i32[2], convert with `as f32`",
         ),
         (
             "sum(i == 0)",
