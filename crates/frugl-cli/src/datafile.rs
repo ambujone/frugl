@@ -641,11 +641,11 @@ mod tests {
     #[test]
     fn a_tool_call_with_null_content_is_kept() {
         let call = r#"{"messages": [{"role": "user", "content": "a"}], "tools": [{"type": "function"}], "choices": [{"message": {"role": "assistant", "content": null, "tool_calls": [{"type": "function", "function": {"name": "f", "arguments": "{}"}}]}}]}"#;
-        let chat = from_call(&json(call)).unwrap();
-        let written = chat.tojson();
+        let got = from_call(&json(call)).unwrap();
+        let written = got.tojson();
         assert!(!written.contains("null"), "{written}");
         assert!(written.contains("tool_calls"), "{written}");
-        let messages = chat(&chat).unwrap();
+        let messages = chat(&got).unwrap();
         assert_eq!(messages.last().unwrap().tool_calls.len(), 1);
         assert!(messages.last().unwrap().content.is_empty());
     }
@@ -654,14 +654,14 @@ mod tests {
     #[test]
     fn a_request_with_an_earlier_tool_call_is_kept() {
         let call = r#"{"messages": [{"role": "user", "content": "a", "name": "n"}, {"role": "assistant", "content": null, "refusal": null, "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "f", "arguments": "{}"}}]}, {"role": "tool", "tool_call_id": "c1", "name": "f", "content": "ok"}], "tools": [{"type": "function"}], "choices": [{"message": {"role": "assistant", "content": "b"}}]}"#;
-        let chat = from_call(&json(call)).unwrap();
-        let written = chat.tojson();
+        let got = from_call(&json(call)).unwrap();
+        let written = got.tojson();
         assert!(!written.contains("null"), "{written}");
         assert!(!written.contains("refusal"), "{written}");
         assert!(!written.contains(r#""name": "n""#), "{written}");
         assert!(written.contains("tool_calls"), "{written}");
         assert!(written.contains("tool_call_id"), "{written}");
-        let messages = chat(&chat).unwrap();
+        let messages = chat(&got).unwrap();
         assert_eq!(messages.len(), 4);
         assert_eq!(messages[1].tool_calls.len(), 1);
         assert!(messages[1].content.is_empty());
