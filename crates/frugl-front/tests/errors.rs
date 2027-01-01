@@ -706,9 +706,9 @@ fn views_and_axes() {
         "`sum` takes one axis, call it once for each axis to reduce",
     );
     fails(
-        "fn f(x: f32[2, 6]) -> f32[2, 3, 2] { return x.reshape(2, -1, 2); }",
-        "-1, 2",
-        "`reshape` does not infer -1, write 3 here",
+        "fn f(x: f32[2, 6]) -> f32[2, 3, 2] { return x.reshape(2, -1, -1); }",
+        "-1); }",
+        "`reshape` takes at most one -1",
     );
     fails(
         "fn f(x: f32[2, 3]) -> f32[2, 2] { return x[:, 2:4]; }",
@@ -730,7 +730,11 @@ fn views_and_axes() {
     let msg = format!("f32[{n},{n}] is too large: a tensor has at most 2^60 elements");
     fails(&product, "x.reshape", &msg);
     let product = format!("fn f(x: f32[2, 3]) -> f32[6] {{ return x.reshape({n}, {n}, -1); }}");
-    fails(&product, "-1)", "`reshape` does not infer -1");
+    fails(
+        &product,
+        "-1)",
+        "cannot infer -1 in `reshape`: the other dims overflow",
+    );
     fails(
         "fn f(x: f32[2, 3]) -> f32[3, 2] { return x.permute(0, 0); }",
         "x.permute",
@@ -2872,12 +2876,12 @@ fn the_place_and_the_advice_are_right() {
         (
             "fn f(x: f32[4, 6]) -> f32[5, 4] { return reshape(x, 5, -1); }",
             (1, 56),
-            "`reshape` does not infer -1",
+            "cannot infer -1 in `reshape`: 24 is not a multiple of 5",
         ),
         (
-            "fn f(x: f32[4, 6]) -> f32[8, 3] { return reshape(x, 8, -1); }",
+            "fn f(x: f32[4, 6]) -> f32[8, 3] { return reshape(x, 8, -2); }",
             (1, 56),
-            "`reshape` does not infer -1, write 3 here",
+            "dimension `-2` is -2, must be at least 1",
         ),
         (
             "fn f(x: f32[1, 3, 2, 2], w: f32[8, 3, 3, 3]) -> f32 { return sum(conv2d(x, w)); }",
@@ -3330,4 +3334,45 @@ fn loops_have_a_most_of_rounds() {
         "the loops of this program write out more than 1048576 operations",
     );
     compile(&program("for l in 0..1000 { y = y + 1.0; }")).unwrap();
+}
+
+/// One `-1` in `reshape` is the missing size. Two of them, a size below
+/// `-1` and a size that does not divide the elements are errors.
+#[test]
+fn reshape_infers_one_minus_one() {
+    for src in [
+        "fn f(x: f32[2, 6]) -> f32[2, 3, 2] { return x.reshape(2, -1, 2); }",
+        "fn f(x: f32[4, 6]) -> f32[8, 3] { return reshape(x, 8, -1); }",
+        "fn f(x: f32[2, 6]) -> f32[12] { return reshape(x, -1); }",
+        "fn f(x: f32[2, 6]) -> f32[2, 6] { return reshape(x, 2, -1); }",
+        "const C = 1;\nfn f(x: f32[2, 6]) -> f32[2, 6] { return reshape(x, 2, -C); }",
+    ] {
+        compile(src).unwrap_or_else(|e| panic!("{}", render_all(&e, "t.frugl", src)));
+    }
+    fails(
+        "fn f(x: f32[4, 6]) -> f32[4, 6] { return reshape(x, -1, -1); }",
+        "-1); }",
+        "`reshape` takes at most one -1",
+    );
+    fails(
+        "fn f(x: f32[4, 6]) -> f32[4, 6] { return reshape(x, 5, -1); }",
+        "-1); }",
+        "cannot infer -1 in `reshape`: 24 is not a multiple of 5",
+    );
+    fails(
+        "fn f(x: f32[4, 6]) -> f32[4, 6] { return reshape(x, 4, -2); }",
+        "-2); }",
+        "dimension `-2` is -2, must be at least 1",
+    );
+    fails(
+        "const C = 8;\nfn f(x: f32[4, 6]) -> f32[4, 3] { return reshape(x, C, -1); }",
+        "reshape(x, C, -1)",
+        "`f` returns f32[8,3] but its signature says f32[4, 3], axis 0 is C = 8",
+    );
+    let src = "const C = 1;\nfn f(x: f32[4, 6]) -> f32[2, 11] { return reshape(x, 2, -C); }";
+    let e = &compile(src).unwrap_err()[0];
+    assert_eq!(
+        e.message,
+        "`f` returns f32[2,12] but its signature says f32[2, 11]"
+    );
 }
