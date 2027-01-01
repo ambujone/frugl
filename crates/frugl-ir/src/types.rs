@@ -6,9 +6,9 @@ use std::fmt;
 /// formats: a load converts to f32 (or to i32 for `I8`). A store to `BF16`
 /// or `F16` rounds to nearest, ties to even, and a store to `I8` truncates
 /// toward zero and saturates, with NaN becoming 0, as Rust's `as` does.
-/// `I32` is used for gather indices, cross-entropy targets, `iota` and
-/// comparisons. `Bool` is only produced by comparisons and consumed by
-/// `where` and `cast`.
+/// `I32` is used for gather indices, cross-entropy targets, `iota`,
+/// comparisons and `add`, `sub` and `mul`. `Bool` is only produced by
+/// comparisons and consumed by `where` and `cast`.
 ///
 /// `Q8` and `Q4` store weights quantized in blocks of [`QBLOCK`] values
 /// that follow each other in row-major order, so the last dim of a

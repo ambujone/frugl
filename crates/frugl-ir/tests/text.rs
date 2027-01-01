@@ -1,4 +1,6 @@
-use frugl_ir::{DType, Graph, Init, Op, Origin, Phase, Span, TensorType, sum_bytes, text};
+use frugl_ir::{
+    BinaryOp, DType, Graph, Init, Op, Origin, Phase, Span, TensorType, sum_bytes, text,
+};
 
 const ALL_OPS: &str = include_str!("all_ops.fgir");
 const MLP: &str = include_str!("../../../docs/compiler/mlp.fgir");
@@ -146,7 +148,7 @@ fn rejects_bad_graphs() {
             "where condition",
         ),
         (
-            "input x: i32[2]\n%a = input(x) : i32[2]\n%b = add(%a, %a) : i32[2]\n",
+            "input x: i32[2]\n%a = input(x) : i32[2]\n%b = div(%a, %a) : i32[2]\n",
             "needs a float operand",
         ),
         (
@@ -284,6 +286,11 @@ fn shape_rules() {
         infer_type(&op, &[&f(&[2, 3]), &f(&[4, 3]), &f(acc)], None)
     };
     assert_eq!(add(&[2, 4]), Ok(f(&[2, 4])));
+    assert_eq!(
+        infer_type(&Op::Binary(BinaryOp::Add), &[&i(&[2]), &i(&[2])], None),
+        Ok(i(&[2]))
+    );
+    assert!(infer_type(&Op::Binary(BinaryOp::Div), &[&i(&[2]), &i(&[2])], None).is_err());
     assert_eq!(
         add(&[4, 2]).unwrap_err().to_string(),
         "matmul_add accumulator f32[4,2] does not match the product f32[2,4]"

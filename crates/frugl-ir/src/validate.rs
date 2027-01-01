@@ -1,6 +1,6 @@
 //! Type rules for every op and whole-graph validation.
 
-use crate::graph::{Graph, Init, Leaf, NodeId, Op, ParamSource, Persistent};
+use crate::graph::{BinaryOp, Graph, Init, Leaf, NodeId, Op, ParamSource, Persistent};
 use crate::types::{DType, TensorType};
 use std::collections::HashSet;
 use std::fmt;
@@ -153,6 +153,10 @@ pub fn infer_type(
                     return Err(format!("{} does not compare bool", op.name()));
                 }
                 args[0].with_dtype(DType::Bool)
+            } else if args[0].dtype == DType::I32
+                && matches!(b, BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul)
+            {
+                args[0].clone()
             } else {
                 float(op, args[0])?;
                 args[0].clone()
