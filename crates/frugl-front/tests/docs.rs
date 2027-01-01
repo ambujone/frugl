@@ -45,12 +45,6 @@ const NOT_IN_FRUGL: &[(&str, &str, &str, &str)] = &[
     ),
     (
         LANGUAGE,
-        "No `stack`.",
-        "let s = stack(x, y, axis = 0);",
-        "let s = concat(reshape(x, 1, 2, 4), reshape(y, 1, 2, 4), axis = 0);",
-    ),
-    (
-        LANGUAGE,
         "`idx + 1` is an error.",
         "let n = idx + 1;",
         "let n = idx as f32 + 1;",

@@ -1,0 +1,1 @@
+- Join tensors of one shape along a new axis with `stack(a, b, axis = n)`, as NumPy does.
