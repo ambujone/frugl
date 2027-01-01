@@ -1,11 +1,15 @@
 //! Lowering the example programs to Graph IR.
 
+#[path = "common/graphs.rs"]
+mod graphs;
+
 use frugl_front::{Module, compile, compile_fn, parse_size};
 use frugl_interp::{Env, Tensor, eval_graph};
 use frugl_ir::{
     BinaryOp, DType, Graph, Init, Leaf, NodeId, Op, ParamSource, Persistent, Phase, ReduceOp,
     TensorType, UnaryOp, text,
 };
+use graphs::same;
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
 const GPT2: &str = include_str!("../../../examples/gpt2-124m/gpt2.frugl");
@@ -1198,4 +1202,43 @@ train run {
         ("grams", &[2, 3, 4][..])
     );
     assert_eq!(m.train.unwrap().eos, Some(0));
+}
+
+/// Rank-1 `@` is the graph of the same reshapes, so it has the same bits.
+#[test]
+fn vector_matmul_is_the_reshapes_numpy_writes() {
+    same(
+        "fn f(a: f32[3], b: f32[3]) -> f32[] { return a @ b; }",
+        "fn f(a: f32[3], b: f32[3]) -> f32[] { return reshape(reshape(a, 1, 3) @ reshape(b, 3, 1)); }",
+    );
+    same(
+        "fn f(a: f32[3], b: f32[3, 4]) -> f32[4] { return a @ b; }",
+        "fn f(a: f32[3], b: f32[3, 4]) -> f32[4] { return reshape(reshape(a, 1, 3) @ b, 4); }",
+    );
+    same(
+        "fn f(a: f32[4, 3], b: f32[3]) -> f32[4] { return a @ b; }",
+        "fn f(a: f32[4, 3], b: f32[3]) -> f32[4] { return reshape(a @ reshape(b, 3, 1), 4); }",
+    );
+    same(
+        "fn f(a: f32[3], b: f32[2, 3, 4]) -> f32[2, 4] { return a @ b; }",
+        "fn f(a: f32[3], b: f32[2, 3, 4]) -> f32[2, 4] { return reshape(reshape(a, 1, 3) @ b, 2, 4); }",
+    );
+    same(
+        "fn f(a: f32[2, 4, 3], b: f32[3]) -> f32[2, 4] { return a @ b; }",
+        "fn f(a: f32[2, 4, 3], b: f32[3]) -> f32[2, 4] { return reshape(a @ reshape(b, 3, 1), 2, 4); }",
+    );
+    same(
+        "fn f(a: f32[3], w: f32[4, 3]) -> f32[4] { return a @ w.T; }",
+        "fn f(a: f32[3], w: f32[4, 3]) -> f32[4] { return reshape(reshape(a, 1, 3) @ w.T, 4); }",
+    );
+}
+
+/// Rank 2 `@` still sets the `.T` flags and makes no reshape.
+#[test]
+fn matrix_matmul_keeps_its_transpose_flags() {
+    let src = "fn f(a: f32[2, 3], b: f32[4, 3]) -> f32[2, 4] { return a @ b.T; }";
+    let g = text::print(&compile_fn(src, "f").unwrap().graph);
+    assert!(g.contains("matmul("), "{g}");
+    assert!(g.contains("tb"), "{g}");
+    assert!(!g.contains("reshape"), "{g}");
 }
