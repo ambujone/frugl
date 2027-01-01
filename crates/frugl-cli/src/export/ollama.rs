@@ -137,6 +137,10 @@ fn file_in(homes: &[PathBuf], name: &str) -> Result<PathBuf, String> {
         own.sort_unstable();
         own.dedup();
         match own.is_empty() {
+            true if matches!(models(), Err("missing")) => format!(
+                "Ollama is not installed. Get it from https://ollama.com/download. Then run \
+                 `ollama pull {name}`"
+            ),
             true => format!(
                 "Ollama has no model {name} in {}. Get it with `ollama pull {name}`, or take a \
                  name that `ollama list` shows. If the models are in another folder, set \
