@@ -384,6 +384,11 @@ fn new_of_table(data: &str) -> String {
     c
 }
 
+/// The curl of this system. In Windows PowerShell `curl` is another program.
+fn curl() -> &'static str {
+    if cfg!(windows) { "curl.exe" } else { "curl" }
+}
+
 /// The next command after `cmd` cannot find `path`. Empty if another hint
 /// already names it, or if `path` is a program or a model.
 fn first_run_hint(cmd: &str, path: &str) -> String {
@@ -393,9 +398,11 @@ fn first_run_hint(cmd: &str, path: &str) -> String {
         .unwrap_or_default();
     if cmd == "new" && job::is_data(path) {
         if name.eq_ignore_ascii_case("cafe.csv") {
-            return "\nGet the table with:\n  curl -fLO \
-                    https://ambujone.github.io/frugl/cafe/cafe.csv\nThen run this again."
-                .into();
+            return format!(
+                "\nGet the table with:\n  {} -fLO \
+                 https://ambujone.github.io/frugl/cafe/cafe.csv\nThen run this again.",
+                curl()
+            );
         }
         return format!("\nPut {path} in this folder, or run this in the folder that has it");
     }
@@ -415,10 +422,12 @@ fn folder_without_job(path: &str) -> String {
         .file_name()
         .is_some_and(|n| n.eq_ignore_ascii_case("cafe"));
     match cafe {
-        true => "Stay in the folder of the table and run:\n  curl -fLO \
-                 https://ambujone.github.io/frugl/cafe/cafe.csv\n  frugl new cafe.csv --job \
-                 answers --model ollama:qwen3:0.6b\n  frugl train cafe"
-            .into(),
+        true => format!(
+            "Stay in the folder of the table and run:\n  {} -fLO \
+             https://ambujone.github.io/frugl/cafe/cafe.csv\n  frugl new cafe.csv --job \
+             answers --model ollama:qwen3:0.6b\n  frugl train cafe",
+            curl()
+        ),
         false => format!("Stay in the folder where you ran `frugl new`. That writes {path}."),
     }
 }
