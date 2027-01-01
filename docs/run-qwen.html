@@ -30,7 +30,7 @@ try { look(localStorage.getItem("guides-look")); } catch {}</script>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="guides.css">
 <script src="guides.js" defer></script>
-<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Run and fine-tune Qwen3, Qwen 3.5 and Qwen4", "description": "Run and fine-tune Qwen2.5, Qwen3, Qwen 3.5, Qwen3.8 and Qwen4 on your own computer. Get the command and the memory for each, also for mixtures of experts.", "url": "https://ambujone.github.io/frugl/run-qwen.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/run-qwen.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T15:45:37+07:00", "dateModified": "2027-01-01T20:59:56+07:00", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Run and fine-tune Qwen3, Qwen 3.5 and Qwen4", "item": "https://ambujone.github.io/frugl/run-qwen.html"}]}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Run and fine-tune Qwen3, Qwen 3.5 and Qwen4", "description": "Run and fine-tune Qwen2.5, Qwen3, Qwen 3.5, Qwen3.8 and Qwen4 on your own computer. Get the command and the memory for each, also for mixtures of experts.", "url": "https://ambujone.github.io/frugl/run-qwen.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/run-qwen.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T15:45:37+07:00", "dateModified": "2027-01-01T21:09:35+07:00", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Run and fine-tune Qwen3, Qwen 3.5 and Qwen4", "item": "https://ambujone.github.io/frugl/run-qwen.html"}]}]}</script>
 </head>
 <body>
 <a class="skip" href="#text">Go to the text</a>
@@ -130,8 +130,8 @@ The weights are a download of 61 GB. The start took 203 seconds, most of it read
 the experts wait in the <a href="more-than-your-card-holds.html#experts-in-host-memory">computer's memory</a>.</p>
 <p><code>frugl new</code> takes <code>Qwen3MoeForCausalLM</code> models and <code>Qwen2MoeForCausalLM</code> models such as
 <a href="https://huggingface.co/Qwen/Qwen1.5-MoE-A2.7B">Qwen1.5-MoE-A2.7B</a>, which also have an expert that every
-token goes through. They run on the CPU, on CUDA and on Metal. A context longer
-than 4096 tokens was not tried.</p>
+token goes through. They run on the CPU and on CUDA. On a Mac they run on Metal
+with the newest code. A context longer than 4096 tokens was not tried.</p>
 <h3 id="lora-on-the-attention">LoRA on the attention <a class="at" href="#lora-on-the-attention" aria-label="Link to this part"></a></h3>
 <p>You fine-tune Qwen3-30B-A3B with LoRA on one 24 GB GPU. Start with this default. <code>frugl new --lora</code> adapts the
 attention of a mixture and leaves the experts as they are:</p>
@@ -352,7 +352,7 @@ reads images with it. <code>frugl export</code> writes the text model alone, as 
 <a href="newest-models.html"><span>Guide before</span><strong>The newest LLMs</strong></a>
 </nav>
 <footer>
-<p>Last change on <time datetime="2027-01-01T20:59:56+07:00">1 January 2027</time>. <a href="run-qwen.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/run-qwen.md">correct it on GitHub</a>.</p>
+<p>Last change on <time datetime="2027-01-01T21:09:35+07:00">1 January 2027</time>. <a href="run-qwen.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/run-qwen.md">correct it on GitHub</a>.</p>
 <p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
 </main>

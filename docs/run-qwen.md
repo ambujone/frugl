@@ -71,8 +71,8 @@ the experts wait in the [computer's memory](more-than-your-card-holds.md#experts
 
 `frugl new` takes `Qwen3MoeForCausalLM` models and `Qwen2MoeForCausalLM` models such as
 [Qwen1.5-MoE-A2.7B](https://huggingface.co/Qwen/Qwen1.5-MoE-A2.7B), which also have an expert that every
-token goes through. They run on the CPU, on CUDA and on Metal. A context longer
-than 4096 tokens was not tried.
+token goes through. They run on the CPU and on CUDA. On a Mac they run on Metal
+with the newest code. A context longer than 4096 tokens was not tried.
 
 ### LoRA on the attention
 
