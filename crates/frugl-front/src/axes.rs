@@ -76,10 +76,16 @@ fn follow(
             let k = b.iter().position(|&k| k == axis).filter(|_| same);
             k.map(|k| (0, a[k])).into_iter().collect()
         }
-        Op::Gather { axis: 0 } => match axis.checked_sub(of(1).len()) {
-            None => vec![(1, axis)],
-            Some(k) => vec![(0, k + 1)],
-        },
+        Op::Gather { axis: gathered } => {
+            let n = of(1).len();
+            if axis < *gathered {
+                vec![(0, axis)]
+            } else if axis < gathered + n {
+                vec![(1, axis - gathered)]
+            } else {
+                vec![(0, axis - n + 1)]
+            }
+        }
         Op::Concat { axis: joined } if axis != *joined => vec![(0, axis)],
         Op::MatMul { ta, tb } => {
             let r = shape.len();

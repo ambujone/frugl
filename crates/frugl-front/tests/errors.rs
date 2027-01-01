@@ -2357,9 +2357,24 @@ fn dtypes_and_axes_say_what_to_write() {
             "index tensor must be i32, got f32[2], convert it with `as i32`",
         ),
         (
-            "x[:, i]",
+            "x[:, j]",
+            "j];",
+            "index tensor must be i32, got f32[2], declare it as i32",
+        ),
+        (
+            "x[i, i]",
             "i];",
-            "a tensor index picks from axis 0 and must be the only index, bring the axis to the front with `permute`",
+            "an index takes one tensor, keep the other axes whole as in `x[:, idx]`",
+        ),
+        (
+            "x[0, i]",
+            "0,",
+            "a tensor index keeps the other axes whole, write `:` for each of them",
+        ),
+        (
+            "x[0:1, i]",
+            "0:1",
+            "a tensor index keeps the other axes whole, write `:` for each of them",
         ),
         (
             "i + 1",

@@ -1242,7 +1242,7 @@ impl<'a> Lowerer<'a> {
     }
 
     /// `x[i, a:b, :]` is a slice followed by a reshape that drops the
-    /// integer-indexed axes. A single i32 tensor index is a gather on axis 0.
+    /// integer-indexed axes. One i32 tensor index is a gather on that axis.
     fn index(&mut self, x: NodeId, items: &[IndexItem], span: Span) -> R<Val> {
         let mut at = Vec::new();
         for item in items {
@@ -1262,7 +1262,15 @@ impl<'a> Lowerer<'a> {
                 *v = Val::Num(Num::Int(c as i64));
             }
         }
-        if let [Some((Val::Tensor(idx), ispan))] = at[..] {
+        let tensors: Vec<(usize, NodeId, Span)> = at
+            .iter()
+            .enumerate()
+            .filter_map(|(k, v)| match v {
+                Some((Val::Tensor(t), s)) => Some((k, *t, *s)),
+                _ => None,
+            })
+            .collect();
+        if let [(axis, idx, ispan)] = tensors[..] {
             if self.ty(idx).dtype != DType::I32 {
                 let hint = match self.g.node(idx).op {
                     _ if self.ty(idx).dtype == DType::Bool => {
@@ -1276,7 +1284,34 @@ impl<'a> Lowerer<'a> {
                     format!("index tensor must be i32, got {}, {hint}", self.ty(idx)),
                 );
             }
-            return self.op(Op::Gather { axis: 0 }, &[x, idx], span);
+            // `x[idx]` still gathers axis 0, even when `x` is a scalar.
+            if items.len() > 1 && items.len() > self.ty(x).rank() {
+                return err(span, format!("{} indices for {}", items.len(), self.ty(x)));
+            }
+            if items.len() > 1 {
+                for (k, item) in items.iter().enumerate() {
+                    if k == axis {
+                        continue;
+                    }
+                    if !matches!(item, IndexItem::Range(None, None)) {
+                        let at = match item {
+                            IndexItem::Expr(e) => e.span,
+                            IndexItem::Range(..) => span,
+                        };
+                        return err(
+                            at,
+                            "a tensor index keeps the other axes whole, write `:` for each of them",
+                        );
+                    }
+                }
+            }
+            return self.op(Op::Gather { axis }, &[x, idx], span);
+        }
+        if let [.., (_, _, ispan)] = tensors[..] {
+            return err(
+                ispan,
+                "an index takes one tensor, keep the other axes whole as in `x[:, idx]`",
+            );
         }
         let shape = self.ty(x).shape.clone();
         if items.len() > shape.len() {
@@ -1292,12 +1327,6 @@ impl<'a> Lowerer<'a> {
                 (_, Some(Some((v, ispan)))) => {
                     let i = match v {
                         Val::Num(Num::Int(i)) => *i,
-                        Val::Tensor(_) => {
-                            return err(
-                                *ispan,
-                                "a tensor index picks from axis 0 and must be the only index, bring the axis to the front with `permute`",
-                            );
-                        }
                         v => {
                             return err(
                                 *ispan,
