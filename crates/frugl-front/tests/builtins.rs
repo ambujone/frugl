@@ -164,6 +164,66 @@ fn ones_and_zeros_with_sizes() {
     same(&f("+ zeros(2, 3)"), &f("+ 0.0"));
 }
 
+#[test]
+fn softmax_on_the_last_axis_adds_no_permute() {
+    let f = |e: &str| format!("fn f(x: f32[2, 3]) -> f32[2, 3] {{ return {e}; }}");
+    same(&f("softmax(x)"), &f("softmax(x, -1)"));
+    same(&f("softmax(x)"), &f("softmax(x, 1)"));
+    let g = graphs::graph(&f("softmax(x, -1)"));
+    assert!(!g.contains("permute"), "{g}");
+    let g = graphs::graph("fn f(x: f32[4]) -> f32[4] { return softmax(x, 0); }");
+    assert!(!g.contains("permute"), "{g}");
+}
+
+#[test]
+fn softmax_on_another_axis_is_permute_softmax_permute() {
+    let f3 = |e: &str| format!("fn f(x: f32[2, 3, 4]) -> f32[2, 3, 4] {{ return {e}; }}");
+    same(
+        &f3("softmax(x, 0)"),
+        &f3("permute(softmax(permute(x, 1, 2, 0)), 2, 0, 1)"),
+    );
+    same(
+        &f3("softmax(x, 1)"),
+        &f3("permute(softmax(permute(x, 0, 2, 1)), 0, 2, 1)"),
+    );
+    same(&f3("softmax(x, -2)"), &f3("softmax(x, 1)"));
+    same(&f3("x.softmax(0)"), &f3("softmax(x, 0)"));
+    let f2 = |e: &str| format!("fn f(x: f32[2, 3]) -> f32[2, 3] {{ return {e}; }}");
+    same(
+        &f2("softmax(x, 0)"),
+        &f2("permute(softmax(permute(x, 1, 0)), 1, 0)"),
+    );
+}
+
+#[test]
+fn softmax_on_another_axis_matches_the_values_of_those_permutes() {
+    let run = |src: &str, shape: &[usize], xs: &[f64]| {
+        let f = compile_fn(src, "f").unwrap_or_else(|e| panic!("{}", render_all(&e, "t", src)));
+        let g = &f.graph;
+        let mut env = Env::<f64>::new(g, 0);
+        env.set(g, "x", Tensor::from_f64(shape.to_vec(), xs))
+            .unwrap();
+        eval_graph(g, &mut env).unwrap()[0].data.clone()
+    };
+    let xs: Vec<f64> = (0..24).map(|i| ((i * 5) % 13) as f64 - 6.0).collect();
+    let along = "fn f(x: f32[2, 3, 4]) -> f32[2, 3, 4] { return softmax(x, 1); }";
+    let hand = "fn f(x: f32[2, 3, 4]) -> f32[2, 3, 4] { \
+                return permute(softmax(permute(x, 0, 2, 1)), 0, 2, 1); }";
+    let a = run(along, &[2, 3, 4], &xs);
+    let b = run(hand, &[2, 3, 4], &xs);
+    assert_eq!(a.len(), b.len());
+    for (x, y) in a.iter().zip(&b) {
+        assert_eq!(x.to_bits(), y.to_bits(), "{a:?} vs {b:?}");
+    }
+    // Each line over axis 1 sums to 1.
+    for i in 0..2 {
+        for k in 0..4 {
+            let s: f64 = (0..3).map(|j| a[(i * 3 + j) * 4 + k]).sum();
+            assert!((s - 1.0).abs() < 1e-12, "{s}");
+        }
+    }
+}
+
 const PRELUDE: &str = "const B = 2;  const E = 5;\nfn f(s: f32[B, E]) -> f32[B, 2] {\n";
 
 #[test]
