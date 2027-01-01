@@ -724,15 +724,20 @@ the window. Both give the same layout as `conv2d`.
 
 - `K`, `S` and `P` are compile-time integers. `S` is `K` if you leave it out
   and `P` is 0. Each is used for the rows and the columns.
-- The padding of `max_pool2d` is the most negative `f32`, so a pad never wins
-  over a value of the image. The padding of `avg_pool2d` is 0 and counts in
-  the mean, as `count_include_pad` does in PyTorch.
+- `P` is at most half of `K`, as in PyTorch. The padding of `max_pool2d` is
+  negative infinity, so a pad never wins over a larger value of the image.
+  The padding of `avg_pool2d` is 0 and counts in the mean, as
+  `count_include_pad` does in PyTorch.
+- `K` is at most 32. `avg_pool2d` without padding and with `S` equal to `K`
+  takes any size.
 - The result has `(H + 2 * P - K) / S + 1` rows, rounded down. The columns
   follow the same rule.
 - Of equal values `max_pool2d` keeps the first, as `where(z > y, z, y)` does.
+  It skips a NaN that is not the first value of its window, where PyTorch
+  gives NaN.
 
-There is no dilation and no `ceil_mode`. Pooling lowers to `pad`, `slice` and
-the windows, so it runs wherever those ops run.
+There is no dilation and no `ceil_mode`. Pooling lowers to slices,
+comparisons and sums, so it runs wherever those ops run.
 
 ### Comparisons, `where` and `as`
 

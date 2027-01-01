@@ -865,6 +865,7 @@ fn pooling_has_the_interpreters_bits() {
     for (name, body) in [
         ("max_pool2d", "max_pool2d(x, 2)"),
         ("avg_pool2d", "avg_pool2d(x, 3, stride = 2, padding = 1)"),
+        ("avg_pool_side_by_side", "avg_pool2d(x, 3)"),
         ("max_pool_pad", "max_pool2d(x, 3, stride = 2, padding = 1)"),
     ] {
         let src = format!("fn f(x: f32[2, 3, 7, 8]) -> f32 {{\n  return sum({body});\n}}");
