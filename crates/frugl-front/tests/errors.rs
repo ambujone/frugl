@@ -601,9 +601,24 @@ fn shape_and_dtype_mismatches() {
         "sizes do not match in `@`: f32[2,3] has 3 where f32[5,4].T has 4",
     );
     fails(
-        "fn f(a: f32[3], b: f32[3, 5]) -> f32[5] { return a @ b; }",
+        "fn f(a: f32[], b: f32[3, 5]) -> f32[5] { return a @ b; }",
         "a @",
-        "`@` needs float tensors of rank 2 or more, got f32[3]",
+        "`@` needs float tensors of rank 1 or more, got f32[]",
+    );
+    fails(
+        "fn f(a: i32[3], b: f32[3, 5]) -> f32[5] { return a @ b; }",
+        "a @",
+        "`@` needs float tensors of rank 1 or more, got i32[3]",
+    );
+    fails(
+        "fn f(a: f32[3], b: f32[3, 5]) -> f32[5] { return a.T @ b; }",
+        "a.T",
+        "`.T` needs rank 2 or more, got f32[3]",
+    );
+    fails(
+        "fn f(a: f32[3], b: f32[4, 5]) -> f32[5] { return a @ b; }",
+        "a @ b",
+        "sizes do not match in `@`: f32[1,3] has 3 where f32[4,5] has 4",
     );
     fails(
         "fn f(x: f32[2, 3]) -> f32[2] { return softmax(x, 0); }",

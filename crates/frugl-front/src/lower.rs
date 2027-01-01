@@ -976,6 +976,8 @@ impl<'a> Lowerer<'a> {
     }
 
     /// `a @ b`. A `.T` operand becomes a transpose flag instead of a permute.
+    /// A rank-1 left operand is a row and a rank-1 right operand is a column,
+    /// then the extra axis of size 1 drops, as in NumPy.
     fn matmul(&mut self, l: &Expr, r: &Expr, span: Span) -> R<Val> {
         let mut side = |e: &Expr| -> R<(NodeId, bool)> {
             let (inner, t) = match &e.kind {
@@ -999,16 +1001,31 @@ impl<'a> Lowerer<'a> {
                     "`@` cannot be used in this `step`: it runs once per element, give its param a type to see the whole matrix, as in `step[R, C](p: f32[R, C], g, t)`",
                 );
             }
-            if !ty.dtype.is_float() || ty.rank() < 2 {
+            if t && ty.rank() < 2 {
+                return err(e.span, format!("`.T` needs rank 2 or more, got {ty}"));
+            }
+            if !ty.dtype.is_float() || ty.rank() < 1 {
                 return err(
                     e.span,
-                    format!("`@` needs float tensors of rank 2 or more, got {ty}"),
+                    format!("`@` needs float tensors of rank 1 or more, got {ty}"),
                 );
             }
             Ok((n, t))
         };
-        let (a, ta) = side(l)?;
-        let (b, tb) = side(r)?;
+        let (mut a, ta) = side(l)?;
+        let (mut b, tb) = side(r)?;
+        let left_vec = self.ty(a).rank() == 1;
+        let right_vec = self.ty(b).rank() == 1;
+        if left_vec {
+            let n = self.ty(a).shape[0];
+            let ty = self.ty(a).with_shape(vec![1, n]);
+            a = self.emit(Op::Reshape, &[a], Some(ty), l.span)?;
+        }
+        if right_vec {
+            let n = self.ty(b).shape[0];
+            let ty = self.ty(b).with_shape(vec![n, 1]);
+            b = self.emit(Op::Reshape, &[b], Some(ty), r.span)?;
+        }
         let (sa, sb) = (self.ty(a).clone(), self.ty(b).clone());
         if sa.dtype != sb.dtype {
             return err(span, format!("dtype mismatch in `@`: {sa} and {sb}"));
@@ -1029,8 +1046,8 @@ impl<'a> Lowerer<'a> {
         if ka[0] != kb[0] {
             let t = |b: bool| if b { ".T" } else { "" };
             let fix = match () {
-                _ if ka[0] == kb[1] => format!(", write `{}`", flipped(r)),
-                _ if ka[1] == kb[0] => format!(", write `{}`", flipped(l)),
+                _ if ka[0] == kb[1] && !right_vec => format!(", write `{}`", flipped(r)),
+                _ if ka[1] == kb[0] && !left_vec => format!(", write `{}`", flipped(l)),
                 _ => String::new(),
             };
             return err(
@@ -1062,7 +1079,22 @@ impl<'a> Lowerer<'a> {
                 self.broadcast_to(b, &full(&sb.shape), span)?,
             )
         };
-        self.op(Op::MatMul { ta, tb }, &[a, b], span)
+        let Val::Tensor(y) = self.op(Op::MatMul { ta, tb }, &[a, b], span)? else {
+            unreachable!("`@` gives a tensor");
+        };
+        if !left_vec && !right_vec {
+            return Ok(Val::Tensor(y));
+        }
+        let mut shape = self.ty(y).shape.clone();
+        if left_vec {
+            shape.remove(shape.len() - 2);
+        }
+        if right_vec {
+            shape.pop();
+        }
+        let ty = self.ty(y).with_shape(shape);
+        self.emit(Op::Reshape, &[y], Some(ty), span)
+            .map(Val::Tensor)
     }
 
     /// Warns of a `.T` that is missing or too many in `l @ r` where a square
