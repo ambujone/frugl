@@ -16662,6 +16662,13 @@ fn new_job_reads_call_logs() {
             reply(i)
         )
     };
+    let litellm_text = |i: usize| {
+        format!(
+            r#"{{"messages": "[{{\"role\": \"user\", \"content\": \"{}\"}}]", "response": "{{\"choices\": [{{\"message\": {{\"role\": \"assistant\", \"content\": \"{}\"}}}}]}}"}}"#,
+            asked(i),
+            reply(i)
+        )
+    };
     let file = |row: &dyn Fn(usize) -> String| (0..12).map(|i| row(i) + "\n").collect::<String>();
     let e = {
         let rows = file(&openai)
@@ -16674,6 +16681,22 @@ fn new_job_reads_call_logs() {
     assert!(e.contains("Line 13: \"choices\" is empty."), "{e}");
     assert!(e.contains("--skip-bad"), "{e}");
     assert!(!dir.join("out").exists());
+    let only = (0..12)
+        .map(|i| {
+            format!(
+                r#"{{"choices": [{{"message": {{"role": "assistant", "content": "a{i:02}"}}}}]}}"#
+            ) + "\n"
+        })
+        .collect::<String>();
+    let e = {
+        let out = new_job(&dir, "choices.jsonl", only.as_bytes(), &answers);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        String::from_utf8(out.stderr).unwrap()
+    };
+    assert!(
+        e.contains("Line 1: there is no list called \"messages\"."),
+        "{e}"
+    );
 
     untrained_model(&dir);
     let new = |data: &str, text: &str, out: &str, extra: &[&str]| {
@@ -16695,6 +16718,7 @@ fn new_job_reads_call_logs() {
         ("openai.jsonl", file(&openai), "openai"),
         ("nested.jsonl", file(&nested), "nested"),
         ("lite.jsonl", file(&litellm), "lite"),
+        ("lite-text.jsonl", file(&litellm_text), "lite-text"),
         ("train.jsonl", file(&train), "train"),
     ] {
         let said = stdout(new(name, &rows, out, &[]));
@@ -16721,5 +16745,23 @@ fn new_job_reads_call_logs() {
         "{said}"
     );
     assert_eq!(all("skip"), want);
+    // A reply that only calls tools often has `"content": null`. A model
+    // whose template writes tools keeps that row.
+    let template = include_str!("../../frugl-train/tests/chat_templates/Qwen3-0.6B.jinja");
+    let template = Json::Obj(vec![("chat_template".into(), Json::Str(template.into()))]);
+    std::fs::write(dir.join("model/tokenizer_config.json"), template.tojson()).unwrap();
+    let tools = |i: usize| {
+        format!(
+            r#"{{"messages": [{{"role": "user", "content": "{}"}}], "tools": [{{"type": "function", "function": {{"name": "f"}}}}], "choices": [{{"message": {{"role": "assistant", "content": null, "tool_calls": [{{"type": "function", "function": {{"name": "f", "arguments": "{{}}"}}}}]}}}}]}}"#,
+            asked(i)
+        )
+    };
+    let said = stdout(new("tools.jsonl", &file(&tools), "tools", &[]));
+    assert!(said.contains("Wrote "), "{said}");
+    let written = std::fs::read_to_string(dir.join("tools/train.jsonl")).unwrap()
+        + &std::fs::read_to_string(dir.join("tools/val.jsonl")).unwrap();
+    assert!(written.contains("tool_calls"), "{written}");
+    assert!(!written.contains("null"), "{written}");
+    assert_eq!(all("tools").len(), 12);
     std::fs::remove_dir_all(&dir).unwrap();
 }
