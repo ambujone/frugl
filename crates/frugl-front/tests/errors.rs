@@ -1876,7 +1876,7 @@ fn calls_from_pytorch() {
         (
             "stack((x, x), 0)",
             "(x, x)",
-            "there are no tuples, write the values without the inner brackets",
+            "there are no lists, write `stack(x, x, axis = 0)`",
         ),
         (
             "x.permute([1, 0])",
