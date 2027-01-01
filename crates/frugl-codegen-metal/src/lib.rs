@@ -30,10 +30,11 @@
 //! each other runs on one thread. Programs for the GPU should be scheduled
 //! for [`frugl_sched::Target::Gpu`] or [`frugl_sched::Target::Metal`], so
 //! that few kernels need one thread.
-//! Attention with a mask of its own, of a training step scheduled for
-//! [`frugl_sched::Target::Metal`], runs as three kernels that keep the
-//! scores of a tile and store none of the others (see `masked.rs`). A
-//! shape that those kernels refuse runs as C.
+//! Attention with a mask of its own, scheduled for
+//! [`frugl_sched::Target::Metal`], runs as one kernel forward and two
+//! backward that store no scores (see `masked.rs`). A forward pass alone,
+//! as of a validation loss, has the first. A shape that those kernels
+//! refuse runs as C.
 //! A GEMM runs as 64x64 tiles of C, one threadgroup per tile, with the
 //! GPU's 8x8 matrix multiply units on tiles of A and B staged in
 //! threadgroup memory. Each element of C sums its products in a fixed order,

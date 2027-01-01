@@ -691,9 +691,9 @@ pub enum Target {
     /// (see `half.rs`). Sums, params, optimizer states and gradients stay
     /// in f32.
     CudaF16 { least: usize },
-    /// As [`Target::Gpu`], and a training step fuses attention with a mask
-    /// of its own into kernels that keep the scores in tiles (see
-    /// [`crate::Masked`]). The queries, keys and values stay in f32.
+    /// As [`Target::Gpu`], with attention that has a mask of its own fused
+    /// into kernels that store no scores (see [`crate::Masked`]), in a
+    /// training step and in a forward pass alone. The queries, keys and values stay in f32.
     /// [`Target::Gpu`] leaves that attention dense, so Vulkan keeps its
     /// plans.
     Metal,
