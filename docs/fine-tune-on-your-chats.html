@@ -30,7 +30,7 @@ try { look(localStorage.getItem("guides-look")); } catch {}</script>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="guides.css">
 <script src="guides.js" defer></script>
-<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Fine-tune an LLM on your chats", "description": "Fine-tune an LLM on your old chats and get an AI that answers like your team on your own computer. See the file format and four commands to copy.", "url": "https://ambujone.github.io/frugl/fine-tune-on-your-chats.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/fine-tune-on-your-chats.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-26T09:30:01Z", "dateModified": "2026-12-31T08:42:08Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Fine-tune an LLM on your chats", "item": "https://ambujone.github.io/frugl/fine-tune-on-your-chats.html"}]}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Fine-tune an LLM on your chats", "description": "Fine-tune an LLM on your old chats and get an AI that answers like your team on your own computer. See the file format and four commands to copy.", "url": "https://ambujone.github.io/frugl/fine-tune-on-your-chats.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/fine-tune-on-your-chats.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-26T09:30:01Z", "dateModified": "2027-01-01T22:41:59+07:00", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Fine-tune an LLM on your chats", "item": "https://ambujone.github.io/frugl/fine-tune-on-your-chats.html"}]}]}</script>
 </head>
 <body>
 <a class="skip" href="#text">Go to the text</a>
@@ -126,6 +126,8 @@ models</a> and see if it <a href="will-it-fit.html">fits on your card</a>.</p>
 <p>Take a model that can call tools: Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8, Qwen 4 or Nemotron 3.</p>
 <div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy command</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> new chats.jsonl <i class="o">--job</i> answers <i class="o">--model</i> Qwen/Qwen3-0.6B <i class="o">-o</i> my-tool-ai
 </b></code></pre></div>
+<p>Then <code>frugl score my-tool-ai</code> counts a call as right when it has the same tool
+and the same arguments.</p>
 <p><a href="teach-your-data.html#fine-tuning-on-conversations">How frugl reads your chats</a> lists every field that a chat can
 have.</p>
 <a id="you-come-from-unsloth-trl-or-peft"></a>
@@ -138,7 +140,7 @@ SmolLM2-135M-Instruct after 95 steps on a Linux computer with 4 processor cores.
 <a href="sort-into-labels.html"><span>Guide before</span><strong>Sort texts into labels</strong></a>
 </nav>
 <footer>
-<p>Last change on <time datetime="2026-12-31T08:42:08Z">31 December 2026</time>. <a href="fine-tune-on-your-chats.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/fine-tune-on-your-chats.md">correct it on GitHub</a>.</p>
+<p>Last change on <time datetime="2027-01-01T22:41:59+07:00">1 January 2027</time>. <a href="fine-tune-on-your-chats.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/fine-tune-on-your-chats.md">correct it on GitHub</a>.</p>
 <p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
 </main>
