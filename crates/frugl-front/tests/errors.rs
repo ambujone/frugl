@@ -149,12 +149,12 @@ fn syntax_from_other_languages() {
     fails(
         "fn f(x: f32[2]) -> f32[2] { return where(x > 0.0 && x < 1.0, x, 0.0); }",
         "&&",
-        "there is no `&&` or `||`, write `and` or `or` between conditions on numbers such as `l % 2 == 0`, or for tensors nest `where`, as in `where(a, where(b, p, q), q)`",
+        "there is no `&&` or `||`, write `and` or `or`, as in `l % 2 == 0 and l < L` or `a > 0.0 and b < 1.0`",
     );
     fails(
         "fn f(x: f32[2]) -> f32[2] { return where(0.0 < x < 1.0, x, 0.0); }",
         "< 1.0",
-        "comparisons cannot be chained, write `0.0 < x and x < 1.0` for compile-time numbers, or for tensors nest `where`, as in `where(0.0 < x, where(x < 1.0, p, q), q)`",
+        "comparisons cannot be chained, write `0.0 < x and x < 1.0`",
     );
     fails(
         "fn f(x: f64[2]) -> f32[2] { return x; }",
