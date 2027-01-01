@@ -779,6 +779,10 @@ shapes broadcast as `where` does. Both sides of a tensor `and` or `or`
 are evaluated. Compile-time `and` and `or` still read the right side only
 when the left side does not decide.
 
+One side can be a compile-time condition such as the number of the layer:
+`where(l > 0 and x > 0.0, x, y)` picks `y` everywhere for `l = 0`. A
+compile-time condition alone, as in `where(l > 0, x, y)`, works too.
+
 ```frugl
 fn inside(x: f32[2, 4]) -> f32[2, 4] {
   return where(x > 0.0 and x < 1.0, x, 0.0);
