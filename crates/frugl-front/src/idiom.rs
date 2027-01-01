@@ -69,6 +69,12 @@ pub(crate) fn concat(parts: impl Iterator<Item = String>, axis: &Expr) -> String
     format!("concat({}, axis = {})", parts.join(", "), expr(axis))
 }
 
+/// `stack` of `parts` along a new `axis`.
+pub(crate) fn stack(parts: impl Iterator<Item = String>, axis: &Expr) -> String {
+    let parts: Vec<String> = parts.collect();
+    format!("stack({}, axis = {})", parts.join(", "), expr(axis))
+}
+
 /// `e` as the receiver of a method or a field.
 pub(crate) fn receiver(e: &Expr) -> String {
     match level(e) < POSTFIX {

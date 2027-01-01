@@ -2178,7 +2178,10 @@ impl<'a> Parser<'a> {
         if parts.len() < 2 || !self.is(")") {
             return None;
         }
-        let write = crate::idiom::concat(parts.iter().map(crate::print::expr), &axis);
+        let write = match self.callee.as_deref() {
+            Some("stack") => crate::idiom::stack(parts.iter().map(crate::print::expr), &axis),
+            _ => crate::idiom::concat(parts.iter().map(crate::print::expr), &axis),
+        };
         let msg = format!("there are no lists, write `{write}`");
         let d = Diagnostic::new(span, msg);
         Some(match first {
@@ -2239,7 +2242,7 @@ impl<'a> Parser<'a> {
     fn no_tuples(&mut self, span: Span) -> Diagnostic {
         if matches!(
             self.callee.as_deref(),
-            Some("concat" | "cat" | "concatenate")
+            Some("concat" | "cat" | "concatenate" | "stack")
         ) {
             while self.span().lo > span.lo {
                 self.pos -= 1;
