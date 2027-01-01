@@ -363,3 +363,28 @@ fn a_number_that_python_refuses_is_written_as_its_value() {
         assert!(text.contains(line), "{line}: {text}");
     }
 }
+
+/// Named arguments of a call become positional arguments in parameter order.
+#[test]
+fn named_arguments_keep_the_parameter_order() {
+    let mix = "fn mix(x: f32[B, T, C], w: f32[C]) -> f32[B, T, C] { return x * w; }\n";
+    let start = "  var x = m.wte[idx] + m.wpe[0:T];                     // gather + broadcast\n";
+    let named_src = tiny_with(mix, "").replace(
+        start,
+        &format!("{start}  x = x + mix(w = m.ln1_b[0], x = m.wte[idx]) * 0.0;\n"),
+    );
+    let named = written(&named_src);
+    assert!(
+        named.contains("mix(self.wte[idx], self.ln1_b[0])"),
+        "{named}"
+    );
+    let method_src = tiny_with(mix, "").replace(
+        start,
+        &format!("{start}  x = x + m.wte[idx].mix(w = m.ln1_b[0]) * 0.0;\n"),
+    );
+    let method = written(&method_src);
+    assert!(
+        method.contains("mix(self.wte[idx], self.ln1_b[0])"),
+        "{method}"
+    );
+}
