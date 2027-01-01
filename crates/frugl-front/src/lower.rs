@@ -2119,11 +2119,12 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// `conv2d(x, w, b, stride = S, padding = P)`. The bias `b` and both
-    /// numbers are optional. The padding is a pad of its own, so the op
-    /// itself has none, and the bias is an add.
+    /// `conv2d(x, w, b, stride = S, padding = P, groups = G)`. The bias `b`
+    /// and the three numbers are optional. The padding is a pad of its own,
+    /// so the op itself has none, and the bias is an add. `groups = G` is
+    /// `G` convolutions of `C/G` channels, joined on the channel axis.
     fn conv2d(&mut self, f: &Ident, args: &[CallArg], span: Span) -> R<Val> {
-        self.arity(f, args, 2, 3, &["stride", "padding"])?;
+        self.arity(f, args, 2, 3, &["stride", "padding", "groups"])?;
         let pos = positional(args);
         let mut x = self.float_tensor(pos[0], "`conv2d`")?;
         let w = self.float_tensor(pos[1], "`conv2d`")?;
@@ -2150,31 +2151,56 @@ impl<'a> Lowerer<'a> {
                 format!("dtype mismatch in `conv2d`: {xt} and {wt}, convert one with `as`"),
             );
         }
-        if wc != c {
-            let hint = match xt.shape[3] == wc {
-                true => ". If the channels of the images come last, write `permute(x, 0, 3, 1, 2)`"
-                    .into(),
-                false => format!(": a weight for these images is [{o}, {c}, {kh}, {kw}]"),
-            };
-            return err(
-                pos[1].span,
-                format!("the images {xt} have {c} channels and the weight {wt} reads {wc}{hint}"),
-            );
-        }
         let mut number = |name: &str, least: i64| {
             let given = args.iter().find(|a| a.name.is_some_and(|n| n.name == name));
             let Some(a) = given else {
-                return Ok(least as usize);
+                return Ok((least as usize, None));
             };
             match self.int(a.value)? {
-                v if v >= least => Ok(v as usize),
+                v if v >= least => Ok((v as usize, Some(a.value.span))),
                 v => err(
                     a.value.span,
                     format!("{name} = {v} must be at least {least}"),
                 ),
             }
         };
-        let (stride, pad) = (number("stride", 1)?, number("padding", 0)?);
+        let (stride, _) = number("stride", 1)?;
+        let (pad, _) = number("padding", 0)?;
+        let (groups, gspan) = number("groups", 1)?;
+        let gspan = gspan.unwrap_or(span);
+        if c % groups != 0 {
+            return err(
+                gspan,
+                format!("groups = {groups} must divide the {c} channels of the images"),
+            );
+        }
+        if o % groups != 0 {
+            return err(
+                gspan,
+                format!("groups = {groups} must divide the {o} output channels"),
+            );
+        }
+        let cg = c / groups;
+        if wc != cg {
+            let hint = match (groups, xt.shape[3] == wc) {
+                (1, true) => {
+                    ". If the channels of the images come last, write `permute(x, 0, 3, 1, 2)`"
+                        .into()
+                }
+                (1, false) => format!(": a weight for these images is [{o}, {c}, {kh}, {kw}]"),
+                _ => format!(
+                    ": a weight for these images with groups = {groups} is [{o}, {cg}, {kh}, {kw}]"
+                ),
+            };
+            let of = match groups {
+                1 => format!("{c} channels"),
+                g => format!("{c} channels in {g} groups"),
+            };
+            return err(
+                pos[1].span,
+                format!("the images {xt} have {of} and the weight {wt} reads {wc}{hint}"),
+            );
+        }
         let both = pad.saturating_mul(2);
         let padded = [n, c, h.saturating_add(both), width.saturating_add(both)];
         let short = (kh.saturating_sub(h)).max(kw.saturating_sub(width));
@@ -2191,7 +2217,38 @@ impl<'a> Lowerer<'a> {
             let start = vec![0, 0, pad, pad];
             x = self.emit(Op::Pad { start }, &[x], Some(xt.with_shape(padded)), span)?;
         }
-        let y = self.emit(Op::Conv2d { stride }, &[x, w], None, span)?;
+        let y = match groups {
+            1 => self.emit(Op::Conv2d { stride }, &[x, w], None, span)?,
+            g => {
+                let og = o / g;
+                let [n, _, hp, wp] = self.ty(x).shape[..] else {
+                    unreachable!("padded images keep 4 axes")
+                };
+                let mut parts = Vec::with_capacity(g);
+                for i in 0..g {
+                    let xs = self.emit(
+                        Op::Slice {
+                            start: vec![0, i * cg, 0, 0],
+                            end: vec![n, (i + 1) * cg, hp, wp],
+                        },
+                        &[x],
+                        None,
+                        span,
+                    )?;
+                    let ws = self.emit(
+                        Op::Slice {
+                            start: vec![i * og, 0, 0, 0],
+                            end: vec![(i + 1) * og, cg, kh, kw],
+                        },
+                        &[w],
+                        None,
+                        span,
+                    )?;
+                    parts.push(self.emit(Op::Conv2d { stride }, &[xs, ws], None, span)?);
+                }
+                self.emit(Op::Concat { axis: 1 }, &parts, None, span)?
+            }
+        };
         let Some(e) = pos.get(2) else {
             return Ok(Val::Tensor(y));
         };
