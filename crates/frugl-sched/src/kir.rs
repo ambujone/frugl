@@ -515,7 +515,7 @@ pub enum KernelBody {
     Fetch(Fetch),
     /// Only after [`crate::fuse_attention`], which runs for CUDA.
     Attention(Attention),
-    /// Only for [`crate::Target::CudaF16`].
+    /// Only for [`crate::Target::CudaF16`] and [`crate::Target::Metal`].
     Masked(Masked),
 }
 

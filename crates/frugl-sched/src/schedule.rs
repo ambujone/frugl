@@ -691,6 +691,12 @@ pub enum Target {
     /// (see `half.rs`). Sums, params, optimizer states and gradients stay
     /// in f32.
     CudaF16 { least: usize },
+    /// As [`Target::Gpu`], and a training step fuses attention with a mask
+    /// of its own into kernels that keep the scores in tiles (see
+    /// [`crate::Masked`]). The queries, keys and values stay in f32.
+    /// [`Target::Gpu`] leaves that attention dense, so Vulkan keeps its
+    /// plans.
+    Metal,
     /// One slow core with little memory, such as a microcontroller. Its
     /// kernels are those of [`Target::Gpu`]: loops that add in registers and
     /// compute masks where they are read. A convolution reads its input
@@ -795,8 +801,11 @@ pub fn schedule(g: &Graph) -> Result<KernelProgram, SchedError> {
 pub fn schedule_for(g: &Graph, target: Target) -> Result<KernelProgram, SchedError> {
     let mut p = in_one(g, target)?;
     if let Target::CudaF16 { least } = target {
-        fuse_masked(&mut p);
+        fuse_masked(&mut p, true);
         halve(&mut p, least);
+    }
+    if target == Target::Metal {
+        fuse_masked(&mut p, false);
     }
     p.check_size().map_err(SchedError)?;
     Ok(p)
@@ -804,7 +813,13 @@ pub fn schedule_for(g: &Graph, target: Target) -> Result<KernelProgram, SchedErr
 
 /// The program before its large matmuls share operands in f16.
 fn in_one(g: &Graph, target: Target) -> Result<KernelProgram, SchedError> {
-    let target = if target.cuda() { Target::Cuda } else { target };
+    let target = if target.cuda() {
+        Target::Cuda
+    } else if target == Target::Metal {
+        Target::Gpu
+    } else {
+        target
+    };
     check_dtypes(g, target)?;
     if target == Target::Gpu && g.nodes.iter().any(|n| matches!(n.op, Op::Conv2d { .. })) {
         // Its kernels are plain loops, but no one has run them on Metal or Vulkan.

@@ -104,7 +104,7 @@ pub(crate) fn rewrite_mapped(
     }
     let groups = match target {
         Target::Cuda | Target::CudaF16 { .. } => b.joined(),
-        Target::Cpu | Target::Gpu | Target::Chip => Vec::new(),
+        Target::Cpu | Target::Gpu | Target::Metal | Target::Chip => Vec::new(),
     };
     let order = b.order(&groups);
     let (out, new) = finish(g, b.nodes, &order, |i| b.map[i].unwrap());

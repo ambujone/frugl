@@ -1702,7 +1702,7 @@ impl Trainer {
     }
 
     /// As [`Trainer::fit`], with the budget checked for the step scheduled
-    /// for `target`: [`Target::Gpu`] for [`Trainer::build_metal`] and
+    /// for `target`: [`Target::Metal`] for [`Trainer::build_metal`] and
     /// [`Target::Cuda`] for a CUDA step. Only a step built for the same
     /// target is then built. A CUDA step also takes GPU memory outside its
     /// arena, which the budget counts too.

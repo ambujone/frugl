@@ -66,7 +66,7 @@ fn trainer(adamw: &str, dir: &Path) -> Trainer {
     let m = frugl_front::compile(&src)
         .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "gpt2.frugl", &src)));
     let mut t = Trainer::new(&m, dir, None).unwrap();
-    let target = if metal() { Target::Gpu } else { Target::Cpu };
+    let target = if metal() { Target::Metal } else { Target::Cpu };
     t.fit_for(None, target).unwrap();
     t
 }

@@ -453,7 +453,8 @@ impl Device {
     pub fn target(self) -> Target {
         match self {
             Device::Cpu => Target::Cpu,
-            Device::Metal | Device::Vulkan => Target::Gpu,
+            Device::Metal => Target::Metal,
+            Device::Vulkan => Target::Gpu,
             Device::Cuda | Device::CudaEmulated => Target::Cuda,
         }
     }
@@ -978,7 +979,8 @@ impl Trainer {
         {
             let name = |t| match t {
                 Target::Cpu => "the C backend",
-                Target::Gpu => "Metal and Vulkan",
+                Target::Gpu => "Vulkan",
+                Target::Metal => "Metal",
                 Target::Cuda => "CUDA",
                 Target::CudaF16 { .. } => "CUDA with matmuls in f16",
                 Target::Chip => "a chip",

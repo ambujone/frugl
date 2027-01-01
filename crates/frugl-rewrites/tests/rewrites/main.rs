@@ -282,7 +282,7 @@ impl Rule {
 fn joined(p: &KernelProgram, layout: &Layout, target: Target) -> Option<KernelProgram> {
     let new = match target {
         Target::Cpu | Target::Chip => return None,
-        Target::Gpu => frugl_codegen_metal::joined_kernels(p, layout),
+        Target::Gpu | Target::Metal => frugl_codegen_metal::joined_kernels(p, layout),
         Target::Cuda | Target::CudaF16 { .. } => frugl_codegen_cuda::joined_kernels(p, layout),
     };
     (new.kernels != p.kernels).then_some(new)

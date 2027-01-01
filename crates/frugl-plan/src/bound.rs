@@ -153,7 +153,7 @@ impl Bound {
             *own &= n.origin.phase != Phase::Update;
         }
         let mut with: Vec<usize> = (0..g.nodes.len()).collect();
-        if matches!(target, Target::CudaF16 { .. }) {
+        if matches!(target, Target::CudaF16 { .. } | Target::Metal) {
             for (none, first) in by_tiles(&g) {
                 for i in none {
                     own[i] = false;

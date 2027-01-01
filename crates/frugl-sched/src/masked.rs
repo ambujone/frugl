@@ -1,5 +1,6 @@
 //! Attention with a mask of its own as kernels that skip what the mask
-//! hides, for [`Target::CudaF16`](crate::Target::CudaF16).
+//! hides, for [`Target::CudaF16`](crate::Target::CudaF16) and
+//! [`Target::Metal`](crate::Target::Metal).
 //!
 //! A step that trains on `softmax(where(see, q @ k.T * c, -1e39))` stores the
 //! scores, the weights and the gradients of both for each pair of a query and
@@ -15,10 +16,11 @@
 //! where `g` is the gradient of the output `o` of the query and `v` the value
 //! of the key: the sum of `g . v` over the weights is `g . o`.
 //!
-//! The queries, keys and values are stored in f16, as the operands of the
-//! large matmuls of this target are, so the results differ from those of the
-//! kernels before by about what f16 rounds. Which tiles the mask empties is
-//! found once for each mask, however many layers read it.
+//! On CUDA the queries, keys and values are stored in f16, as the operands
+//! of the large matmuls of that target are, so the results differ from those
+//! of the kernels before by about what f16 rounds. On Metal they stay in
+//! f32. Which tiles the mask empties is found once for each mask, however
+//! many layers read it.
 
 use crate::half::{Uses, temp};
 use crate::schedule::{Lb, access};
@@ -54,8 +56,8 @@ pub enum Part {
 
 /// One of the three kernels of an attention of `batch` times `m` queries of
 /// `k` values to `keys` keys. The values and outputs have `n`. The queries,
-/// keys and values are in f16 with their rows one after another, and all else
-/// but the mask is in f32.
+/// keys and values have their rows one after another, in f16 on CUDA and in
+/// f32 on Metal, and all else but the mask is in f32.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Masked {
     pub part: Part,
@@ -162,7 +164,8 @@ impl Uses {
 }
 
 /// Makes [`Masked`] kernels of each attention of `p` that can have them.
-pub(crate) fn fuse_masked(p: &mut KernelProgram) {
+/// With `halves`, the queries, keys and values are stored in f16.
+pub(crate) fn fuse_masked(p: &mut KernelProgram, halves: bool) {
     let uses = Uses::new(p);
     let mut all: Vec<Found> = (0..p.kernels.len())
         .filter_map(|i| found(p, &uses, i))
@@ -186,30 +189,32 @@ pub(crate) fn fuse_masked(p: &mut KernelProgram) {
         of.iter().chain(&f.copies).for_each(|&i| gone[i] = true);
     }
     let mut tiles: HashMap<(BufferId, usize, usize), BufferId> = HashMap::new();
-    let mut halves: Vec<(Matrix, Shape, Matrix)> = Vec::new();
+    let mut stored: Vec<(Matrix, Shape, Matrix)> = Vec::new();
     for mut f in all {
         f.gone.iter().for_each(|b| p.buffers[b.index()].elems = 0);
         let (shapes, _) = f.of.shapes();
-        for (m, &shape) in f.of.reads[1..].iter_mut().zip(&shapes[2..]) {
-            if let Some((.., half)) = halves.iter().find(|h| (&h.0, h.1) == (&*m, shape)) {
-                *m = half.clone();
-                continue;
+        if halves {
+            for (m, &shape) in f.of.reads[1..].iter_mut().zip(&shapes[2..]) {
+                if let Some((.., half)) = stored.iter().find(|h| (&h.0, h.1) == (&*m, shape)) {
+                    *m = half.clone();
+                    continue;
+                }
+                let maker = *uses.writers[m.buf.index()].last().expect("a temp");
+                let alone = uses.readers[m.buf.index()].iter().all(|&r| own[r]);
+                let half = match alone && dense(m, shape) && whole_in(p, m.buf, maker) {
+                    true => {
+                        store_half(p, m.buf, maker);
+                        m.buf
+                    }
+                    false => {
+                        let (half, k) = copy(p, m, shape);
+                        after.entry(Some(maker)).or_default().push(k);
+                        half
+                    }
+                };
+                let half = full(half, DType::F16, shape[1], shape[2]);
+                stored.push((std::mem::replace(m, half.clone()), shape, half));
             }
-            let maker = *uses.writers[m.buf.index()].last().expect("a temp");
-            let alone = uses.readers[m.buf.index()].iter().all(|&r| own[r]);
-            let half = match alone && dense(m, shape) && whole_in(p, m.buf, maker) {
-                true => {
-                    store_half(p, m.buf, maker);
-                    m.buf
-                }
-                false => {
-                    let (half, k) = copy(p, m, shape);
-                    after.entry(Some(maker)).or_default().push(k);
-                    half
-                }
-            };
-            let half = full(half, DType::F16, shape[1], shape[2]);
-            halves.push((std::mem::replace(m, half.clone()), shape, half));
         }
         let mask = f.of.reads[0].buf;
         let (m, keys) = (f.of.m, f.of.keys);

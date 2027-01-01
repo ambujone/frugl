@@ -383,7 +383,7 @@ fn steps_run_on_the_target_they_were_fitted_for() {
         return;
     }
     let mut t = trainer(TINY, Allow::default());
-    let gpu = Target::Gpu;
+    let gpu = Target::Metal;
     let f = t.fit_for(Some(smallest(&t, gpu)), gpu).unwrap();
     let opts = COptions {
         portable_gemm: false,
@@ -403,7 +403,7 @@ fn recomputed_steps_give_the_same_bits() {
     if !can_run() {
         return;
     }
-    let gpu = Target::Gpu;
+    let gpu = Target::Metal;
     let mut base = trainer(TINY, Allow::default());
     let plain = base.fit_for(None, gpu).unwrap();
     let mut first = trainer(TINY, Allow::default());
@@ -446,7 +446,7 @@ fn lower_precision_steps_are_close_to_c() {
         let fc = c.fit(Some(smallest(&c, Target::Cpu))).unwrap();
         let mut t = trainer(TINY, allow);
         let f = t
-            .fit_for(Some(smallest(&t, Target::Gpu)), Target::Gpu)
+            .fit_for(Some(smallest(&t, Target::Metal)), Target::Metal)
             .unwrap();
         assert!(f.lowered.is_some() || f.quantized.is_some(), "{name}");
         let lowered = |f: &frugl_plan::Fit| f.lowered.as_ref().map(|l| (l.dtype, l.values));

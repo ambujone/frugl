@@ -139,8 +139,8 @@ fn run(args: &[String]) -> Result<(), String> {
     let src = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
     let module = frugl_front::compile(&src).map_err(|e| format!("{file}: {e:?}"))?;
     let mut t = Trainer::for_plan(&module, Weights::of(&module))?;
-    t.fit_for(None, Target::Gpu).map_err(|e| e.to_string())?;
-    let (p, _, plan) = frugl_plan::prepare(&t.step, Target::Gpu).map_err(|e| e.to_string())?;
+    t.fit_for(None, Target::Metal).map_err(|e| e.to_string())?;
+    let (p, _, plan) = frugl_plan::prepare(&t.step, Target::Metal).map_err(|e| e.to_string())?;
     if p.inputs.iter().any(|&b| p.buffer(b).dtype != DType::I32) {
         return Err("the step has an input that is not i32 tokens".into());
     }

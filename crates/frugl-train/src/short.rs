@@ -79,7 +79,7 @@ fn compile_flops(target: Target, same: bool) -> f64 {
     match target {
         Target::Cpu if same && !cfg!(target_os = "macos") => 5e7,
         Target::Cpu | Target::Chip => 5e8,
-        Target::Gpu => 1e8,
+        Target::Gpu | Target::Metal => 1e8,
         Target::Cuda | Target::CudaF16 { .. } => 1e9,
     }
 }
