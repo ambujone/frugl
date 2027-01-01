@@ -1575,18 +1575,31 @@ impl<'a> Lowerer<'a> {
                 if ty.rank() == 0 {
                     return err(pos[0].span, "`softmax` needs rank 1 or more");
                 }
-                if let Some(a) = pos.get(1)
-                    && let k = self.axis(a, &ty)?
-                    && k != ty.rank() - 1
-                {
-                    return err(
-                        a.span,
-                        format!(
-                            "`softmax` supports only the last axis (-1), move axis {k} there with `permute`"
-                        ),
-                    );
+                let last = ty.rank() - 1;
+                let axis = match pos.get(1) {
+                    Some(a) => self.axis(a, &ty)?,
+                    None => last,
+                };
+                // Graph IR softmax is over the last axis. Any other axis moves
+                // there and back, as a program that writes those permutes.
+                if axis == last {
+                    return self.op(Op::Softmax, &[x], span);
                 }
-                self.op(Op::Softmax, &[x], span)
+                let rank = ty.rank();
+                let mut to_last: Vec<usize> = (0..rank).filter(|&a| a != axis).collect();
+                to_last.push(axis);
+                let mut back = vec![0; rank];
+                for (i, &a) in to_last.iter().enumerate() {
+                    back[a] = i;
+                }
+                let moved = self.emit(Op::Permute(to_last), &[x], None, span)?;
+                let soft = self.emit(Op::Softmax, &[moved], None, span)?;
+                Ok(Val::Tensor(self.emit(
+                    Op::Permute(back),
+                    &[soft],
+                    None,
+                    span,
+                )?))
             }
             "causal_mask" => {
                 self.arity(f, args, 1, 1, &["window"])?;
