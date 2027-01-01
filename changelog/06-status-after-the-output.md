@@ -1,1 +1,0 @@
-- Read the output of a run as soon as `frugl status` says that it is done: the commands for what to do next are always in it now.

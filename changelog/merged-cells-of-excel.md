@@ -1,1 +1,0 @@
-- Learn from an Excel file with merged cells: each row has the value that Excel shows over it.

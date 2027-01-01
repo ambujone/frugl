@@ -1,1 +1,0 @@
-- If you change `system.txt` in the folder of your model, frugl tells you which words the model learned and how to teach it yours.

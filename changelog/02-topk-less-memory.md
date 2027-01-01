@@ -1,1 +1,0 @@
-- Take the best token of a large vocabulary with `topk(x, 1)` in far less memory: a greedy search over 3,616 tokens plans 1.0 GiB in place of 15.6 GiB.

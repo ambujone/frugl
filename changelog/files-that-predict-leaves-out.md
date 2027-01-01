@@ -1,1 +1,0 @@
-- See which files of a folder `frugl predict` does not read: it names them if they are no `.txt` or `.md`, or in a folder inside.

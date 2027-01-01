@@ -1,1 +1,0 @@
-- Errors name the next command: `frugl score` of a folder that is not taught yet says how to teach it or to wait for it, `frugl run --set` lists the inputs of the graph and `frugl parts` prints several parts in one call.

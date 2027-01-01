@@ -1,1 +1,0 @@
-- See what the training changed: `frugl score` shows the first three questions of the test with the answers before and after.

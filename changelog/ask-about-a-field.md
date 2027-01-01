@@ -1,1 +1,0 @@
-- Train only on what your texts can tell: `frugl new --job fields` asks about a column whose values are not in the texts, such as a running number, and prints a command to leave it out and one to keep it.

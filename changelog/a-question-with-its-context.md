@@ -1,1 +1,0 @@
-- `frugl new --job answers` tells you if your table has a column `context`, `input` or `system` next to the question that the model would not read, and how to give it both.

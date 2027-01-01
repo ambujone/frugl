@@ -1,1 +1,0 @@
-- Choose how much of your disk the frozen weights take: `--disk 40GiB` beside `--backend c --host-memory SIZE` keeps the rest of them in the memory that `frugl plan` counts.

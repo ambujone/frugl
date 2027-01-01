@@ -1,1 +1,0 @@
-- Give `frugl predict` and `frugl score --test` a table that names text files and the model reads the files, as `frugl new` does.

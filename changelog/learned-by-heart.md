@@ -1,1 +1,0 @@
-- `frugl score` says when a model learned a part of its text by heart and what helps then, where it only said to train twice as long.

@@ -1,1 +1,0 @@
-- Go on with a stopped run on a disk that is nearly full: the weights that the run left there no longer count as missing room.

@@ -1,1 +1,0 @@
-- Learn the amounts of an Excel file with their last zeros: a cell that shows 1.50 is `1.50` for `frugl new`, as in the texts beside it and in a CSV file.

@@ -1,1 +1,0 @@
-- Teach an AI to read your receipts or letters as they are: `frugl new receipts.csv --job fields -o my-receipts` now reads a folder of text files if a column of the table has their names.

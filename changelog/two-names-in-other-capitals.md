@@ -1,1 +1,0 @@
-- Get asked by `frugl new` if a file has both `Text` and `text`.

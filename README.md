@@ -76,6 +76,17 @@ whole notebook takes 6 minutes and gets 138 of 187 new receipts fully right. You
 commands to start. With 16 GB of memory the plan to teach a model with 14.8 billion parameters fits. [Find
 the limit for your graphics card](docs/will-it-fit.md).
 
+**Teach a model with 35 billion parameters on a computer without a graphics card.** Held to 6 GiB of memory,
+Qwen3.5-35B-A3B learned from 1,920 requests to a home assistant. [How it
+works](docs/run-qwen.md#teach-a-35b-model-in-6-gib-of-memory).
+
+**Teach a model with 122 billion parameters without a graphics card.** Held to 12 GiB of memory,
+Qwen3.5-122B-A10B learned from 1,536 requests to a home assistant and its loss on 128 others went from 6.50
+to 0.28. [How it works](docs/run-qwen.md#teach-a-122b-model-in-12-gib-of-memory).
+
+**Check that a small AI was trained on the data they say.** `frugl train --record 20` records a training on
+the processor and `frugl audit` repeats parts drawn at random. [Check a training](docs/check-a-training.md).
+
 ## Built with frugl
 
 - [promptjit](https://github.com/ambujone/promptjit): an add-on that cuts the AI

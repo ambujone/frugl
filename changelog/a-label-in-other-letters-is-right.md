@@ -1,1 +1,0 @@
-- Score with a table that writes `Tech-Support` where the model learned `tech support`: `frugl score --test` takes both for one label, as `frugl new` does.

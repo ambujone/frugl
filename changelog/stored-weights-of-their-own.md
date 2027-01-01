@@ -1,1 +1,0 @@
-- Change your program or start from another file after a run stopped: a run goes on only with the weights that it would store itself, so two different runs of one model never share them.

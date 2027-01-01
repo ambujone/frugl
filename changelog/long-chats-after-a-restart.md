@@ -1,1 +1,0 @@
-- Go on with a long chat after you start `frugl serve` again: on the processor it takes what it has read from the disk and does not read the text again. `--disk none` turns it off. [How it works](../docs/serve.md#go-on-after-a-restart)
