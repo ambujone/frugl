@@ -556,8 +556,8 @@ fn pick(x: f32[4, 6, 8], table: f32[10, 3], idx: i32[2, 5], cols: i32[4]) -> f32
   are not supported and a slice cannot be empty.
 - An `i32` tensor index gathers along its axis. `table[idx]` gathers axis 0,
   as in PyTorch. `x[:, cols]` gathers axis 1. The result puts the shape of
-  the index in place of that axis. The other axes stay whole. One tensor
-  index. This is the embedding lookup for axis 0.
+  the index in place of that axis. The other axes stay whole. An index
+  takes one tensor. This is the embedding lookup for axis 0.
 
 ### Reductions and `keep`
 
