@@ -16625,3 +16625,99 @@ fn a_refused_budget_names_the_nearest_plans() {
         assert!(plan(&options[1]).status.success(), "{e}");
     }
 }
+
+/// The cafe commands of the README fail with the next command, so that a first
+/// run can go on after a missing file, a wrong folder, no `--job` or no Ollama.
+#[test]
+fn the_cafe_commands_name_the_next_step() {
+    let dir = std::env::temp_dir().join(format!("frugl-cafe-first-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let csv = include_str!("../../../docs/cafe/cafe.csv");
+    let run = |args: &[&str], path: Option<&str>| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_frugl"));
+        cmd.args(args).current_dir(&dir);
+        if let Some(path) = path {
+            cmd.env("PATH", path);
+        }
+        cmd.env("OLLAMA_MODELS", dir.join("no-ollama"));
+        let out = cmd.output().unwrap();
+        let err = String::from_utf8(out.stderr).unwrap().replace("\r\n", "\n");
+        (out.status.success(), err)
+    };
+    let (ok, err) = run(
+        &[
+            "new",
+            "cafe.csv",
+            "--job",
+            "answers",
+            "--model",
+            "ollama:qwen3:0.6b",
+        ],
+        None,
+    );
+    assert!(!ok, "{err}");
+    assert!(
+        err.contains("curl -fLO https://ambujone.github.io/frugl/cafe/cafe.csv"),
+        "{err}"
+    );
+    let (ok, err) = run(&["train", "cafe"], None);
+    assert!(!ok, "{err}");
+    assert!(
+        err.contains("frugl new cafe.csv --job answers --model ollama:qwen3:0.6b")
+            && err.contains("frugl train cafe"),
+        "{err}"
+    );
+    std::fs::write(dir.join("cafe.csv"), csv).unwrap();
+    let (ok, err) = run(&["new", "cafe.csv"], None);
+    assert!(!ok, "{err}");
+    assert!(
+        err.contains("frugl new cafe.csv --job answers -o my-answers"),
+        "{err}"
+    );
+    let (ok, err) = run(&["train", "cafe"], None);
+    assert!(!ok, "{err}");
+    assert!(
+        err.contains("frugl new cafe.csv --job answers --model ollama:qwen3:0.6b"),
+        "{err}"
+    );
+    let (ok, err) = run(&["train", "cafe.csv"], None);
+    assert!(!ok, "{err}");
+    assert!(
+        err.contains("frugl new cafe.csv --job answers --model ollama:qwen3:0.6b"),
+        "{err}"
+    );
+    std::fs::create_dir(dir.join("cafe")).unwrap();
+    let (ok, err) = run(&["train", "cafe"], None);
+    assert!(!ok, "{err}");
+    assert!(err.contains("folder without a job"), "{err}");
+    assert!(
+        err.contains("frugl new cafe.csv --job answers --model ollama:qwen3:0.6b"),
+        "{err}"
+    );
+    std::fs::remove_dir(dir.join("cafe")).unwrap();
+    let empty = dir.join("no-bin");
+    std::fs::create_dir(&empty).unwrap();
+    let (ok, err) = run(
+        &[
+            "new",
+            "cafe.csv",
+            "--job",
+            "answers",
+            "--model",
+            "ollama:qwen3:0.6b",
+        ],
+        Some(empty.to_str().unwrap()),
+    );
+    assert!(!ok, "{err}");
+    assert!(
+        err.contains("Ollama is not installed") && err.contains("ollama pull qwen3:0.6b"),
+        "{err}"
+    );
+    let (ok, err) = run(&["new", "gone.csv", "--job", "answers"], None);
+    assert!(!ok, "{err}");
+    assert!(
+        err.contains("Put gone.csv in this folder, or run this in the folder that has it"),
+        "{err}"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
