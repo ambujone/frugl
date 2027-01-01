@@ -101,6 +101,14 @@ pub fn name_for(dir: &Path, other: impl Fn(&Path, &Path) -> String) -> Result<St
     ))
 }
 
+/// Whether any of `homes` has a folder of Ollama models, also when `ollama`
+/// itself is not on PATH.
+fn has_manifests(homes: &[PathBuf]) -> bool {
+    homes
+        .iter()
+        .any(|h| h.join("manifests").is_dir() || h.join("manifests-v2").is_dir())
+}
+
 /// The folders that may have a manifest for each tag of `model`, with the one of
 /// `homes` that each is in. Ollama 0.40.26 keeps the models that `ollama create`
 /// makes only in the first kind and older ones know only the second.
@@ -137,7 +145,7 @@ fn file_in(homes: &[PathBuf], name: &str) -> Result<PathBuf, String> {
         own.sort_unstable();
         own.dedup();
         match own.is_empty() {
-            true if matches!(models(), Err("missing")) => format!(
+            true if matches!(models(), Err("missing")) && !has_manifests(homes) => format!(
                 "Ollama is not installed. Get it from https://ollama.com/download. Then run \
                  `ollama pull {name}`"
             ),
