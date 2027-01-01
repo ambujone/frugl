@@ -1886,9 +1886,7 @@ impl<'a> Parser<'a> {
             );
             return Err(Diagnostic::new(
                 at,
-                format!(
-                    "comparisons cannot be chained, write `{a} and {b}` for compile-time numbers, or for tensors nest `where`, as in `where({a}, where({b}, p, q), q)`"
-                ),
+                format!("comparisons cannot be chained, write `{a} and {b}`"),
             ));
         }
         Ok(binary(op, lhs, rhs))

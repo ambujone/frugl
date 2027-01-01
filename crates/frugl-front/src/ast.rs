@@ -349,7 +349,7 @@ pub enum BinOp {
     Le,
     Gt,
     Ge,
-    /// `and` and `or` join compile-time conditions.
+    /// `and` and `or` join compile-time conditions or bool tensors.
     And,
     Or,
 }
@@ -390,7 +390,7 @@ pub enum ExprKind {
     Str(String),
     Name(String),
     Neg(Box<Expr>),
-    /// `not c` of a compile-time condition.
+    /// `not c` of a compile-time condition or a bool tensor.
     Not(Box<Expr>),
     Binary(BinOp, Box<Expr>, Box<Expr>),
     /// `x as bf16`
