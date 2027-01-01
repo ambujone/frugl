@@ -354,6 +354,27 @@ fn examples_agree_with_pytorch() {
     check("examples", &cases);
 }
 
+/// The digits of `examples/cnn` with pools in place of strides.
+#[test]
+fn pools_agree_with_pytorch() {
+    let mut src = resized(&read("examples/cnn/cnn.frugl"), &[("B", 2)], true);
+    for (from, to) in [
+        (
+            "relu(conv2d(x, m.c1_w, m.c1_b, stride = 2, padding = 1));",
+            "avg_pool2d(relu(conv2d(x, m.c1_w, m.c1_b, padding = 1)), 2);\n  \
+             let h = max_pool2d(h, 3, stride = 1, padding = 1) + avg_pool2d(h, 3, stride = 1, padding = 1);",
+        ),
+        (
+            "relu(conv2d(h, m.c3_w, m.c3_b, stride = 2, padding = 1));",
+            "max_pool2d(relu(conv2d(h, m.c3_w, m.c3_b, padding = 1)), 2);",
+        ),
+    ] {
+        assert!(src.contains(from));
+        src = src.replace(from, to);
+    }
+    check("pools", &[("pools".into(), src)]);
+}
+
 #[test]
 fn new_programs_agree_with_pytorch() {
     let new = |(path, channels): (&str, Option<usize>), tune: Tune, lora: bool| {
