@@ -539,12 +539,13 @@ before `@`.
 ### Indexing and slicing
 
 ```frugl
-fn pick(x: f32[4, 6, 8], table: f32[10, 3], idx: i32[2, 5]) -> f32[2, 5, 3] {
+fn pick(x: f32[4, 6, 8], table: f32[10, 3], idx: i32[2, 5], cols: i32[4]) -> f32[2, 5, 3] {
   let row   = x[1];                 // f32[6, 8]: an integer drops the axis
   let part  = x[:, 2:4];            // f32[4, 2, 8]: a slice keeps it
   let tail  = x[1:, 5, :3];         // f32[3, 3]
   let first = x[0, 0, 0];           // f32, a scalar
-  return table[idx];                // gather: f32[2, 5, 3]
+  let along = x[:, cols];           // gather axis 1: f32[4, 4, 8]
+  return table[idx];                // gather axis 0: f32[2, 5, 3]
 }
 ```
 
@@ -553,9 +554,10 @@ fn pick(x: f32[4, 6, 8], table: f32[10, 3], idx: i32[2, 5]) -> f32[2, 5, 3] {
 - Indices and bounds are compile-time integers. A negative one counts from
   the end, as in Python: `x[:, -1]` is the last element of axis 1. Strides
   are not supported and a slice cannot be empty.
-- An `i32` tensor index gathers rows along axis 0, as `table[idx]` does in
-  PyTorch. The result has the shape of `idx` followed by the rest of
-  `table`. It must be the only index. This is the embedding lookup.
+- An `i32` tensor index gathers along its axis. `table[idx]` gathers axis 0,
+  as in PyTorch. `x[:, cols]` gathers axis 1. The result puts the shape of
+  the index in place of that axis. The other axes stay whole. One tensor
+  index. This is the embedding lookup for axis 0.
 
 ### Reductions and `keep`
 
@@ -1646,8 +1648,7 @@ Language:
 - No `stack`. Reshape each tensor to have a new axis of size 1 and
   `concat` them.
 - Reductions take one axis or all axes. `softmax` takes the last axis only.
-- No strides or `-1` in `reshape`. A tensor index
-  gathers along axis 0 only.
+- No strides or `-1` in `reshape`. An index takes one tensor.
 - `@` needs rank 2 or more on both sides. A vector must be reshaped first.
 - No dynamic shapes. Batch size and context length are fixed at compile
   time.
