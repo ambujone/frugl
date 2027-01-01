@@ -655,6 +655,25 @@ fn an_i32_that_f32_would_round_is_an_error() {
     assert_eq!(eval_graph(&g, &mut env).unwrap()[0].data, [16777216.0]);
 }
 
+/// i32 `add`, `sub` and `mul` wrap modulo 2^32.
+#[test]
+fn i32_add_sub_and_mul_wrap() {
+    let src = "input a: i32[4]\ninput b: i32[4]\n\
+               %a = input(a) : i32[4]\n%b = input(b) : i32[4]\n\
+               %s = add(%a, %b) : i32[4]\n%d = sub(%a, %b) : i32[4]\n\
+               %p = mul(%a, %b) : i32[4]\n\
+               output s = %s\noutput d = %d\noutput p = %p\n";
+    let g = text::parse(src).unwrap();
+    let mut env = Env::<f64>::new(&g, 0);
+    env.set_f64(&g, "a", [4], &[3.0, -4.0, 2147483647.0, -2147483648.0])
+        .unwrap();
+    env.set_f64(&g, "b", [4], &[5.0, 7.0, 1.0, 1.0]).unwrap();
+    let out = eval_graph(&g, &mut env).unwrap();
+    assert_eq!(out[0].to_f64(), [8.0, 3.0, -2147483648.0, -2147483647.0]);
+    assert_eq!(out[1].to_f64(), [-2.0, -11.0, 2147483646.0, 2147483647.0]);
+    assert_eq!(out[2].to_f64(), [15.0, -28.0, 2147483647.0, -2147483648.0]);
+}
+
 /// A step holds a value only until its last reader has it: 64 values of 8 MiB
 /// that follow from each other never lie in memory together.
 #[test]

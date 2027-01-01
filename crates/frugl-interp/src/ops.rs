@@ -2,7 +2,7 @@
 //! value-dependent conditions (index ranges) are checked here.
 
 use crate::{Float, Tensor, round_to};
-use frugl_ir::{BinaryOp, Op, ReduceOp, TensorType, UnaryOp, contiguous_strides, dropout};
+use frugl_ir::{BinaryOp, DType, Op, ReduceOp, TensorType, UnaryOp, contiguous_strides, dropout};
 
 type R<F> = Result<Tensor<F>, String>;
 
@@ -12,6 +12,27 @@ fn map<F: Float>(x: &Tensor<F>, f: impl Fn(F) -> F) -> Tensor<F> {
 
 fn bool_of<F: Float>(b: bool) -> F {
     if b { F::ONE } else { F::ZERO }
+}
+
+/// `add`, `sub` and `mul` of i32 wrap modulo 2^32. The result has to be
+/// exact in `F`, as every other i32 that the interpreter computes with.
+fn i32_arith<F: Float>(b: BinaryOp, x: F, y: F) -> Result<F, String> {
+    let (x, y) = (x.to_f64() as i32, y.to_f64() as i32);
+    let r = match b {
+        BinaryOp::Add => x.wrapping_add(y),
+        BinaryOp::Sub => x.wrapping_sub(y),
+        BinaryOp::Mul => x.wrapping_mul(y),
+        _ => unreachable!("i32 binary arithmetic is add, sub or mul"),
+    };
+    let v = r as f64;
+    let s = F::from_f64(v);
+    if s.to_f64() == v {
+        Ok(s)
+    } else {
+        Err(format!(
+            "{v}, which the interpreter in f32 would round: run it with `--f64`"
+        ))
+    }
 }
 
 fn ravel(idx: &[usize], strides: &[usize]) -> usize {
@@ -101,26 +122,33 @@ pub fn compute<F: Float>(op: &Op, a: &[&Tensor<F>], ty: &TensorType) -> R<F> {
             UnaryOp::Cos => x.cos(),
         }),
         Op::Binary(b) => {
-            let data = a[0]
-                .data
-                .iter()
-                .zip(&a[1].data)
-                .map(|(&x, &y)| match b {
-                    BinaryOp::Add => x + y,
-                    BinaryOp::Sub => x - y,
-                    BinaryOp::Mul => x * y,
-                    BinaryOp::Div => x / y,
-                    BinaryOp::Max => x.max(y),
-                    BinaryOp::Min => x.min(y),
-                    BinaryOp::Pow => x.powf(y),
-                    BinaryOp::Eq => bool_of(x == y),
-                    BinaryOp::Ne => bool_of(x != y),
-                    BinaryOp::Lt => bool_of(x < y),
-                    BinaryOp::Le => bool_of(x <= y),
-                    BinaryOp::Gt => bool_of(x > y),
-                    BinaryOp::Ge => bool_of(x >= y),
-                })
-                .collect();
+            let data = if ty.dtype == DType::I32 {
+                a[0].data
+                    .iter()
+                    .zip(&a[1].data)
+                    .map(|(&x, &y)| i32_arith(*b, x, y))
+                    .collect::<Result<Vec<_>, _>>()?
+            } else {
+                a[0].data
+                    .iter()
+                    .zip(&a[1].data)
+                    .map(|(&x, &y)| match b {
+                        BinaryOp::Add => x + y,
+                        BinaryOp::Sub => x - y,
+                        BinaryOp::Mul => x * y,
+                        BinaryOp::Div => x / y,
+                        BinaryOp::Max => x.max(y),
+                        BinaryOp::Min => x.min(y),
+                        BinaryOp::Pow => x.powf(y),
+                        BinaryOp::Eq => bool_of(x == y),
+                        BinaryOp::Ne => bool_of(x != y),
+                        BinaryOp::Lt => bool_of(x < y),
+                        BinaryOp::Le => bool_of(x <= y),
+                        BinaryOp::Gt => bool_of(x > y),
+                        BinaryOp::Ge => bool_of(x >= y),
+                    })
+                    .collect()
+            };
             Tensor::new(shape, data)
         }
         Op::Where => {
