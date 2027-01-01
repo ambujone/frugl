@@ -300,12 +300,14 @@ attention-text close open
   test: crates/frugl-codegen-cuda/tests/cuda_vs_interp.rs attention_over_an_f16_kv_cache
 
 masked-attention-by-tiles close shapes
-  if: on CUDA with matmuls in f16, queries and keys in multiples of 64 and nothing else that reads the scores or the weights. It rounds the queries, keys and values to f16 and adds in another order
+  if: on CUDA with matmuls in f16 or on Metal, queries and keys in multiples of 64 and nothing else that reads the scores or the weights. CUDA rounds the queries, keys and values to f16. Metal keeps them in f32. Both add in another order
   code: crates/frugl-sched/src/masked.rs adds batches copy dense fits found full fuse_masked gradient
   code: crates/frugl-sched/src/masked.rs kernel loads maker masked of owns plain set shapes store_half
   code: crates/frugl-sched/src/masked.rs tiles_of times unscaled whole whole_in
   code: crates/frugl-plan/src/bound.rs by_tiles
+  code: crates/frugl-codegen-c/src/emit.rs masked
   test: crates/frugl-rewrites/tests/rewrites/graphs.rs masked_attention_by_tiles
+  test: crates/frugl-codegen-c/tests/c_vs_interp.rs masked_attention_learns_by_tiles
 
 gemv-on-a-gpu close open
   if: on CUDA, a product with few rows or with few columns and one large matrix, whose sum is split among threads
