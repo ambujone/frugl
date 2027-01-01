@@ -1,0 +1,1 @@
+- `reshape` fills in one `-1`, as in `reshape(x, B, -1)`, so you leave out a size that the other dims already decide.
