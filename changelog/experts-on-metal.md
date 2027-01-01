@@ -1,0 +1,1 @@
+- Run a mixture-of-experts model on a Mac GPU: each matmul reads the weights of the experts the router picked, as it already does on CUDA. [Qwen](../docs/run-qwen.md#mixture-of-experts-models).
