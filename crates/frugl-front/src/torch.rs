@@ -1972,7 +1972,13 @@ impl<'a> Writer<'a> {
                 given.extend(keep.then(|| "keepdim=True".into()));
                 format!("{x}.{name}({})", given.join(", "))
             }
-            "softmax" => format!("torch.softmax({}, -1)", self.expr(pos[0])),
+            "softmax" => {
+                let axis = match pos.get(1) {
+                    Some(a) => self.expr(a),
+                    None => "-1".into(),
+                };
+                format!("torch.softmax({}, {axis})", self.expr(pos[0]))
+            }
             "dropout" => {
                 let (x, p) = (self.expr(pos[0]), self.expr(pos[1]));
                 format!("nn.functional.dropout({x}, {p}, {})", self.training)
