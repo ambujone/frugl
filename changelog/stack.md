@@ -1,1 +1,1 @@
-- Join tensors of one shape along a new axis with `stack(a, b, axis = n)`, as NumPy does.
+- Join tensors of one shape along a new axis with `stack(a, b, axis = n)`, as NumPy does. `stack` is now a builtin name, so a function of your own with that name needs another one.
