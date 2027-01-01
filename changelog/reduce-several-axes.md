@@ -1,0 +1,1 @@
+- `sum` and `mean` take several axes, as in `sum(x, 0, 1)`. `keep` still keeps each reduced axis with size 1.
