@@ -768,31 +768,31 @@ fn depthwise(x: f32[8, 16, 32, 32], w: f32[16, 1, 3, 3]) -> f32[8, 16, 32, 32] {
 
 There is no dilation and no transposed convolution. To average over
 the whole image write `mean(reshape(x, N, C, H * W), -1)`. To make the image
-smaller use a `stride` of 2 or [pool](#pooling-with-max_pool-and-avg_pool).
+smaller use a `stride` of 2 or [pool](#pooling-with-max_pool2d-and-avg_pool2d).
 `conv2d` runs in the interpreter and on the C and CUDA backends.
 [examples/cnn](../examples/cnn/cnn.frugl) is a whole program that learns to
 read handwritten digits.
 
-### Pooling with `max_pool` and `avg_pool`
+### Pooling with `max_pool2d` and `avg_pool2d`
 
 ```frugl
 fn smaller(x: f32[8, 16, 32, 32]) -> f32[8, 16, 16, 16] {
-  return max_pool(x, 2);
+  return max_pool2d(x, 2);
 }
 ```
 
-`max_pool(x, K, stride = S, padding = P)` keeps the largest number of each
-window of `K` by `K` on images `[N, C, H, W]`. `avg_pool` takes the mean of
+`max_pool2d(x, K, stride = S, padding = P)` keeps the largest number of each
+window of `K` by `K` on images `[N, C, H, W]`. `avg_pool2d` takes the mean of
 the window. Both give the same layout as `conv2d`.
 
 - `K`, `S` and `P` are compile-time integers. `S` is `K` if you leave it out
   and `P` is 0. Each is used for the rows and the columns.
-- The padding of `max_pool` is the most negative `f32`, so a pad never wins
-  over a value of the image. The padding of `avg_pool` is 0 and counts in
+- The padding of `max_pool2d` is the most negative `f32`, so a pad never wins
+  over a value of the image. The padding of `avg_pool2d` is 0 and counts in
   the mean, as `count_include_pad` does in PyTorch.
 - The result has `(H + 2 * P - K) / S + 1` rows, rounded down. The columns
   follow the same rule.
-- Of equal values `max_pool` keeps the first, as `where(z > y, z, y)` does.
+- Of equal values `max_pool2d` keeps the first, as `where(z > y, z, y)` does.
 
 There is no dilation and no `ceil_mode`. Pooling lowers to `pad`, `slice` and
 the windows, so it runs wherever those ops run.
@@ -862,7 +862,7 @@ This is the full list, taken from `BUILTINS` in
 | `shift(x, n, axis)` | Moves `x` by `n` places toward the end of an axis and fills the first `n` places with 0. `n` is a compile-time integer of at least 0. The axis may be written `axis = k`. Use it for a causal convolution. Not allowed in `step`. |
 | `decay_mul(a, b, x, g)` `decay_solve(a, b, x, g)` | Sums over earlier steps with a decay, see [above](#recurrences-with-decay_mul-and-decay_solve). |
 | `conv2d(x, w, b, stride = S, padding = P, groups = G)` | 2D convolution of images `[N, C, H, W]` with filters `[O, C, KH, KW]`, see [below](#convolutions-with-conv2d). `b`, `stride`, `padding` and `groups` are optional. With `groups = G` the filters are `[O, C/G, KH, KW]`. Not allowed in `step`. |
-| `max_pool(x, K, stride = S, padding = P)` `avg_pool(x, K, stride = S, padding = P)` | The largest value or the mean of each window of `K` by `K` on images `[N, C, H, W]`, see [below](#pooling-with-max_pool-and-avg_pool). `stride` and `padding` are optional. Not allowed in `step`. |
+| `max_pool2d(x, K, stride = S, padding = P)` `avg_pool2d(x, K, stride = S, padding = P)` | The largest value or the mean of each window of `K` by `K` on images `[N, C, H, W]`, see [below](#pooling-with-max_pool2d-and-avg_pool2d). `stride` and `padding` are optional. Not allowed in `step`. |
 | `reshape(x, d0, d1, ...)` | Same elements, new shape. One dim may be `-1`: that size is the number of elements divided by the other dims. |
 | `permute(x, a0, a1, ...)` | Reorders the axes, as `permute` does in PyTorch. |
 | `arange(n)` | `f32[n]` holding `0, 1, ..., n - 1`. |

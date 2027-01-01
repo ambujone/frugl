@@ -1,11 +1,11 @@
-//! `max_pool(x, k, stride = S, padding = P)` and `avg_pool` of images
+//! `max_pool2d(x, k, stride = S, padding = P)` and `avg_pool2d` of images
 //! `[N, C, H, W]`. Both lower to pad, slice, reshape and the comparisons or
 //! sums a program would write, so every backend already runs them.
 //!
 //! The windows follow the `place` of the PyTorch bridge: a slice of
-//! `h * s` by `w * s`, a reshape and the first of each stride. `max_pool`
+//! `h * s` by `w * s`, a reshape and the first of each stride. `max_pool2d`
 //! pads with the most negative `f32` and keeps the first of equal values
-//! with `where(z > y, z, y)`, as that bridge does. `avg_pool` pads with 0
+//! with `where(z > y, z, y)`, as that bridge does. `avg_pool2d` pads with 0
 //! and divides by `k * k`, padding included.
 
 use super::{CallArg, Lowerer, R, err, positional};
@@ -15,7 +15,7 @@ use crate::num::Num;
 use frugl_ir::{BinaryOp, NodeId, Op};
 
 impl Lowerer<'_> {
-    /// `max_pool` or `avg_pool` of images `[N, C, H, W]`. `kernel` is a
+    /// `max_pool2d` or `avg_pool2d` of images `[N, C, H, W]`. `kernel` is a
     /// square window. `stride` is the kernel if it is left out and
     /// `padding` is 0.
     pub(super) fn pool(
@@ -118,8 +118,8 @@ impl Lowerer<'_> {
     }
 
     /// Pads `x` by `pad` on every side and by `extra_h` and `extra_w` after
-    /// the last row and column. `max_pool` fills with the most negative
-    /// `f32` and `avg_pool` with 0.
+    /// the last row and column. `max_pool2d` fills with the most negative
+    /// `f32` and `avg_pool2d` with 0.
     fn pad_pool(
         &mut self,
         x: NodeId,

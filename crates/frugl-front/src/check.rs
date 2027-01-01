@@ -41,8 +41,8 @@ const BUILTINS: [(&str, &str); 28] = [
     ("decay_mul", "decay_mul(a, b, x, g)"),
     ("decay_solve", "decay_solve(a, b, x, g)"),
     ("conv2d", "conv2d(x, w, b)"),
-    ("max_pool", "max_pool(x, 2)"),
-    ("avg_pool", "avg_pool(x, 2)"),
+    ("max_pool2d", "max_pool2d(x, 2)"),
+    ("avg_pool2d", "avg_pool2d(x, 2)"),
     ("arange", "arange(n)"),
     ("normal", "normal(0.02)"),
     ("zeros", "zeros(B, T)"),
@@ -1177,8 +1177,6 @@ pub(crate) fn unknown_fn<'a>(
         "binary_cross_entropy" | "BCELoss" => {
             ", write `-mean(y * log(p) + (1.0 - y) * log(1.0 - p))`"
         }
-        "max_pool2d" => ", write `max_pool`",
-        "avg_pool2d" => ", write `avg_pool`",
         "adaptive_avg_pool2d" => {
             ", give each window its own axes with `reshape` and take their `max` or `mean`"
         }

@@ -468,44 +468,48 @@ fn pool_arguments() {
     let f = |body: &str| {
         format!("fn f(x: f32[2, 3, 8, 6], g: f32[2, 8, 6]) -> f32 {{ return sum({body}); }}")
     };
-    compile(&f("max_pool(x, 2)")).unwrap();
-    compile(&f("avg_pool(x, 3, stride = 1, padding = 1)")).unwrap();
-    compile(&f("x.max_pool(2, stride = 2, padding = 1)")).unwrap();
+    compile(&f("max_pool2d(x, 2)")).unwrap();
+    compile(&f("avg_pool2d(x, 3, stride = 1, padding = 1)")).unwrap();
+    compile(&f("x.max_pool2d(2, stride = 2, padding = 1)")).unwrap();
     fails(
-        &f("max_pool(g, 2)"),
+        &f("max_pool2d(g, 2)"),
         "g, 2",
-        "`max_pool` needs images of shape [N, C, H, W], got f32[2,8,6]: for one channel write `reshape(x, 2, 1, 8, 6)`",
+        "`max_pool2d` needs images of shape [N, C, H, W], got f32[2,8,6]: for one channel write `reshape(x, 2, 1, 8, 6)`",
     );
-    fails(&f("avg_pool(x, 0)"), "0)", "kernel = 0 must be at least 1");
     fails(
-        &f("max_pool(x, 2, stride = 0)"),
+        &f("avg_pool2d(x, 0)"),
+        "0)",
+        "kernel = 0 must be at least 1",
+    );
+    fails(
+        &f("max_pool2d(x, 2, stride = 0)"),
         "0)",
         "stride = 0 must be at least 1",
     );
     fails(
-        &f("avg_pool(x, 2, padding = -1)"),
+        &f("avg_pool2d(x, 2, padding = -1)"),
         "-1",
         "padding = -1 must be at least 0",
     );
     fails(
-        &f("max_pool(x[:, :, :1], 3)"),
-        "max_pool(x[:, :, :1], 3)",
+        &f("max_pool2d(x[:, :, :1], 3)"),
+        "max_pool2d(x[:, :, :1], 3)",
         "the window of 3 x 3 is larger than the image of 1 x 6 with padding = 0: use a smaller window or padding = 1",
     );
     fails(
-        &f("max_pool(x, 2, dilation = 2)"),
+        &f("max_pool2d(x, 2, dilation = 2)"),
         "dilation",
-        "`max_pool` has no argument named `dilation`",
+        "`max_pool2d` has no argument named `dilation`",
     );
     fails(
-        "optimizer O(lr: f32) { step(p, g, t) { p = max_pool(p, 2); } }",
-        "max_pool",
-        "`max_pool` cannot be used in `step`",
+        "optimizer O(lr: f32) { step(p, g, t) { p = max_pool2d(p, 2); } }",
+        "max_pool2d",
+        "`max_pool2d` cannot be used in `step`",
     );
     fails(
-        "fn f(x: f32[2, 3, 8, 6]) -> f32 { return sum(avg_pool(x)); }",
-        "avg_pool",
-        "`avg_pool` takes 2 arguments, got 1, write `avg_pool(x, 2)`",
+        "fn f(x: f32[2, 3, 8, 6]) -> f32 { return sum(avg_pool2d(x)); }",
+        "avg_pool2d",
+        "`avg_pool2d` takes 2 arguments, got 1, write `avg_pool2d(x, 2)`",
     );
 }
 

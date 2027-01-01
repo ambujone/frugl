@@ -756,7 +756,7 @@ const TORCH: &str = "relu sigmoid transpose t swapaxes matmul bmm mm dot einsum 
     swish glu erf layer_norm rms_norm LayerNorm RMSNorm scaled_dot_product_attention \
     MultiheadAttention one_hot gather index_select take mse_loss MSELoss l1_loss L1Loss nll_loss \
     NLLLoss CrossEntropyLoss binary_cross_entropy_with_logits BCEWithLogitsLoss \
-    binary_cross_entropy BCELoss max_pool2d avg_pool2d adaptive_avg_pool2d conv1d detach \
+    binary_cross_entropy BCELoss adaptive_avg_pool2d conv1d detach \
     no_grad full full_like linspace range outer square ceil round logsumexp cuda cpu \
     contiguous item requires_grad_ numpy tolist checkpoint f32 bf16 f16 i32 Linear Embedding \
     Parameter Dropout GELU ReLU Sequential ModuleList minimum add sub subtract mul \
