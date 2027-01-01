@@ -1,0 +1,1 @@
+- `+`, `-` and `*` now work on `i32` tensors and wrap at 32 bits. Comparisons already did. `/` still needs float tensors.
