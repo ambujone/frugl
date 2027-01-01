@@ -664,14 +664,39 @@ impl<'a> Lowerer<'a> {
                     self.op(Op::Unary(UnaryOp::Neg), &[t], e.span)
                 }
             },
-            ExprKind::Not(x) => Ok(Val::Bool(!self.condition(x, "not")?)),
-            // Like Python, the right side is not evaluated when the left
-            // decides, so `n > 0 and 8 % n == 0` is false for `n = 0`.
+            ExprKind::Not(x) => match self.expr(x)? {
+                Val::Bool(b) => Ok(Val::Bool(!b)),
+                v => self.negate_bool(v, x.span, e.span),
+            },
+            // Like Python, the right side of a compile-time `and` or `or` is
+            // not evaluated when the left decides, so `n > 0 and 8 % n == 0`
+            // is false for `n = 0`. A tensor `and` or `or` reads both sides.
             ExprKind::Binary(op @ (BinOp::And | BinOp::Or), l, r) => {
-                let a = self.condition(l, op.symbol())?;
-                match (op, a) {
-                    (BinOp::And, false) | (BinOp::Or, true) => Ok(Val::Bool(a)),
-                    _ => self.condition(r, op.symbol()).map(Val::Bool),
+                let a = self.expr(l)?;
+                match a {
+                    Val::Bool(left) => {
+                        let stop = matches!((op, left), (BinOp::And, false) | (BinOp::Or, true));
+                        if stop {
+                            Ok(Val::Bool(left))
+                        } else {
+                            match self.expr(r)? {
+                                Val::Bool(right) => Ok(Val::Bool(match op {
+                                    BinOp::And => left && right,
+                                    _ => left || right,
+                                })),
+                                b => self.join_bool(
+                                    *op,
+                                    (Val::Bool(left), l.span),
+                                    (b, r.span),
+                                    e.span,
+                                ),
+                            }
+                        }
+                    }
+                    a => {
+                        let b = self.expr(r)?;
+                        self.join_bool(*op, (a, l.span), (b, r.span), e.span)
+                    }
                 }
             }
             ExprKind::Binary(BinOp::MatMul, l, r) => self.matmul(l, r, e.span),
@@ -780,17 +805,10 @@ impl<'a> Lowerer<'a> {
     fn condition(&mut self, e: &Expr, word: &str) -> R<bool> {
         match self.expr(e)? {
             Val::Bool(b) => Ok(b),
-            Val::Tensor(t) if self.ty(t).dtype == DType::Bool && word == "if" => err(
-                e.span,
-                format!(
-                    "`if` picks its block before training, so its condition can use numbers such as the layer `l` but not the values of a tensor such as this {}, choose between tensors with `where(c, a, b)`",
-                    self.ty(t)
-                ),
-            ),
             Val::Tensor(t) if self.ty(t).dtype == DType::Bool => err(
                 e.span,
                 format!(
-                    "`{word}` joins conditions on numbers known before training, such as the layer `l`, but not the values of a tensor such as this {}, for tensors nest `where`, as in `where(a, where(b, x, y), y)`",
+                    "`if` picks its block before training, so its condition can use numbers such as the layer `l` but not the values of a tensor such as this {}, choose between tensors with `where(c, a, b)`",
                     self.ty(t)
                 ),
             ),
@@ -801,6 +819,82 @@ impl<'a> Lowerer<'a> {
                     self.describe(&v)
                 ),
             ),
+        }
+    }
+
+    /// A tensor with every element `v`, of dtype bool.
+    fn truth(&mut self, v: bool, span: Span) -> R<NodeId> {
+        let ty = TensorType::new(DType::Bool, vec![]);
+        self.emit(Op::Const(if v { 1.0 } else { 0.0 }), &[], Some(ty), span)
+    }
+
+    /// The bool tensor `v`, an operand of `word`. A compile-time condition
+    /// becomes a tensor of that value.
+    fn want_bool(&mut self, v: Val, span: Span, word: &str) -> R<NodeId> {
+        match v {
+            Val::Bool(b) => self.truth(b, span),
+            Val::Tensor(t) if self.ty(t).dtype == DType::Bool => Ok(t),
+            v => err(
+                span,
+                format!(
+                    "`{word}` takes a bool tensor or a condition on numbers known before training, such as `l % 2 == 0`, got {}",
+                    self.describe(&v)
+                ),
+            ),
+        }
+    }
+
+    /// `where(c, a, b)` of three bool tensors of one shape.
+    fn choose_bool(&mut self, c: NodeId, a: NodeId, b: NodeId, span: Span) -> R<Val> {
+        let shape = self.ty(c).shape.clone();
+        let a = self.broadcast_to(a, &shape, span)?;
+        let b = self.broadcast_to(b, &shape, span)?;
+        self.op(Op::Where, &[c, a, b], span)
+    }
+
+    /// `not a` of a bool tensor, as `where(a, false, true)`.
+    fn negate_bool(&mut self, v: Val, span: Span, at: Span) -> R<Val> {
+        let a = self.want_bool(v, span, "not")?;
+        let no = self.truth(false, at)?;
+        let yes = self.truth(true, at)?;
+        let no = self.broadcast_to(no, &self.ty(a).shape.clone(), at)?;
+        let yes = self.broadcast_to(yes, &self.ty(a).shape.clone(), at)?;
+        self.choose_bool(a, no, yes, at)
+    }
+
+    /// `a and b` or `a or b` of bool tensors, as `where(a, b, false)` or
+    /// `where(a, true, b)`.
+    fn join_bool(
+        &mut self,
+        op: BinOp,
+        (a, sa): (Val, Span),
+        (b, sb): (Val, Span),
+        span: Span,
+    ) -> R<Val> {
+        let word = op.symbol();
+        let a = self.want_bool(a, sa, word)?;
+        let b = self.want_bool(b, sb, word)?;
+        let (ta, tb) = (self.ty(a).clone(), self.ty(b).clone());
+        let shape = broadcast_shapes(&ta.shape, &tb.shape).map_err(|(axis, ..)| {
+            Diagnostic::new(
+                span,
+                format!(
+                    "shape mismatch in `{word}`: {ta} and {tb} {}",
+                    self.differ(a, b, axis)
+                ),
+            )
+        })?;
+        let a = self.broadcast_to(a, &shape, span)?;
+        let b = self.broadcast_to(b, &shape, span)?;
+        match op {
+            BinOp::And => {
+                let no = self.truth(false, span)?;
+                self.choose_bool(a, b, no, span)
+            }
+            _ => {
+                let yes = self.truth(true, span)?;
+                self.choose_bool(a, yes, b, span)
+            }
         }
     }
 

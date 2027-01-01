@@ -1719,7 +1719,25 @@ impl<'a> Writer<'a> {
                 },
             },
             ExprKind::Neg(x) => format!("-{}", self.prec(x, UNARY)),
+            ExprKind::Not(x) if matches!(self.kind(x), Kind::Tensor(DType::Bool)) => {
+                return (format!("torch.logical_not({})", self.expr(x)), POSTFIX);
+            }
             ExprKind::Not(x) => return (format!("not {}", self.prec(x, NOT)), NOT),
+            ExprKind::Binary(op, l, r)
+                if matches!(op, BinOp::And | BinOp::Or)
+                    && (matches!(self.kind(l), Kind::Tensor(DType::Bool))
+                        || matches!(self.kind(r), Kind::Tensor(DType::Bool))) =>
+            {
+                let name = if *op == BinOp::And {
+                    "logical_and"
+                } else {
+                    "logical_or"
+                };
+                return (
+                    format!("torch.{name}({}, {})", self.expr(l), self.expr(r)),
+                    POSTFIX,
+                );
+            }
             ExprKind::Binary(op, l, r) => {
                 if matches!(op, BinOp::And | BinOp::Or)
                     && self.a.values(r.span).is_empty()

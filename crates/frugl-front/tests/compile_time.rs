@@ -1,6 +1,7 @@
 //! Choices made at compile time: `%` on integers, conditions joined with
 //! `and`, `or` and `not` and `if` on a condition. Each new form must lower to
-//! the graph of a program that writes the same thing without it.
+//! the graph of a program that writes the same thing without it. Tensor
+//! `and`, `or` and `not` join `bool` tensors.
 
 #[path = "common/graphs.rs"]
 mod graphs;
@@ -378,19 +379,19 @@ fn if_still_names_a_value_or_a_function() {
 fn condition_errors() {
     let f = |e: &str| format!("fn f(x: f32[4]) -> f32[4] {{ let c = {e}; return x; }}");
     fails(
-        &f("x > 0.0 and x < 1.0"),
-        "x > 0.0 and",
-        "`and` joins conditions on numbers known before training, such as the layer `l`, but not the values of a tensor such as this bool[4], for tensors nest `where`, as in `where(a, where(b, x, y), y)`",
+        &f("x and x"),
+        "x and",
+        "`and` takes a bool tensor or a condition on numbers known before training, such as `l % 2 == 0`, got f32[4]",
     );
     fails(
         &f("not 3"),
         "3;",
-        "`not` takes a condition on numbers known before training, such as `l % 2 == 0`, got the number 3",
+        "`not` takes a bool tensor or a condition on numbers known before training, such as `l % 2 == 0`, got the number 3",
     );
     fails(
         &f("1 > 2 or x"),
         "x;",
-        "`or` takes a condition on numbers known before training, such as `l % 2 == 0`, got f32[4]",
+        "`or` takes a bool tensor or a condition on numbers known before training, such as `l % 2 == 0`, got f32[4]",
     );
     fails(
         "fn f(x: f32[4]) -> f32[4] { return x * (1 < 2); }",
@@ -405,13 +406,60 @@ fn condition_errors() {
     fails(
         "fn f(x: f32[4]) -> f32[4] { let c = 1 < 2 && 2 < 3; return x; }",
         "&&",
-        "there is no `&&` or `||`, write `and` or `or` between conditions on numbers such as `l % 2 == 0`, or for tensors nest `where`",
+        "there is no `&&` or `||`, write `and` or `or`, as in `l % 2 == 0 and l < L` or `a > 0.0 and b < 1.0`",
     );
     fails(
         "const L = 3;\nfn f(x: f32[4]) -> f32[4] { let c = 0 < L < 4; return x; }",
         "< 4",
-        "comparisons cannot be chained, write `0 < L and L < 4` for compile-time numbers, or for tensors nest `where`",
+        "comparisons cannot be chained, write `0 < L and L < 4`",
     );
+}
+
+/// `and`, `or` and `not` of bool tensors give the values of nested `where`.
+#[test]
+fn and_or_not_join_bool_tensors() {
+    let run = |src: &str, x: &[f32]| {
+        let f = compile_fn(src, "f").unwrap_or_else(|d| panic!("{}", render_all(&d, "t", src)));
+        let mut env = frugl_interp::Env::<f32>::new(&f.graph, 0);
+        env.inputs[0] = Some(frugl_interp::Tensor::new(vec![4], x.to_vec()));
+        frugl_interp::eval_graph(&f.graph, &mut env).unwrap()[0]
+            .data
+            .clone()
+    };
+    let x = [-1.0, 0.5, 1.5, 0.0];
+    let inside = "fn f(x: f32[4]) -> f32[4] { return where(x > 0.0 and x < 1.0, x, 0.0); }";
+    let nested =
+        "fn f(x: f32[4]) -> f32[4] { return where(x > 0.0, where(x < 1.0, x, 0.0), 0.0); }";
+    assert_eq!(run(inside, &x), run(nested, &x));
+    let either = "fn f(x: f32[4]) -> f32[4] { return where(x < 0.0 or x > 1.0, x, 0.0); }";
+    assert_eq!(run(either, &x), vec![-1.0, 0.0, 1.5, 0.0]);
+    let flipped = "fn f(x: f32[4]) -> f32[4] { return where(not (x > 0.0), x, 0.0); }";
+    assert_eq!(run(flipped, &x), vec![-1.0, 0.0, 0.0, 0.0]);
+    // A compile-time condition next to a tensor becomes a tensor of that value.
+    let mixed = "fn f(x: f32[4]) -> f32[4] { return where(true and x > 0.0, x, 0.0); }";
+    assert_eq!(run(mixed, &x), vec![0.0, 0.5, 1.5, 0.0]);
+    let text = graph("fn f(x: f32[4]) -> f32[4] { return (x > 0.0 and x < 1.0) as f32; }");
+    assert!(text.contains("where("), "{text}");
+}
+
+/// Tensor `and` and `or` read both sides. Shapes of 1 stretch.
+#[test]
+fn tensor_and_reads_both_sides_and_broadcasts() {
+    fails(
+        "fn f(x: f32[4], y: f32[3]) -> f32[4] { return where(x > 0.0 and y > 0.0, x, 0.0); }",
+        "x > 0.0 and y > 0.0",
+        "shape mismatch in `and`: bool[4] and bool[3]",
+    );
+    let src = "fn f(x: f32[2, 1], y: f32[2, 4]) -> f32[2, 4] {\n  return where(x > 0.0 and y > 0.0, y, 0.0);\n}";
+    let f = compile_fn(src, "f").unwrap_or_else(|d| panic!("{}", render_all(&d, "t", src)));
+    let mut env = frugl_interp::Env::<f32>::new(&f.graph, 0);
+    env.inputs[0] = Some(frugl_interp::Tensor::new(vec![2, 1], vec![1.0, -1.0]));
+    env.inputs[1] = Some(frugl_interp::Tensor::new(
+        vec![2, 4],
+        vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0],
+    ));
+    let got = frugl_interp::eval_graph(&f.graph, &mut env).unwrap();
+    assert_eq!(got[0].data, [1.0, 2.0, 3.0, 4.0, 0.0, 0.0, 0.0, 0.0]);
 }
 
 /// `forward` of a model whose layers take turns, with `body` in the loop.
