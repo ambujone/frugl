@@ -843,6 +843,49 @@ fn check_fn(cx: &Ctx, f: &FnDecl, kw: &str, errs: &mut Vec<Diagnostic>) -> bool 
             bound.insert(p.name.name.clone());
         }
     }
+    let mut had_default = false;
+    for (i, p) in f.params.iter().enumerate() {
+        match &p.default {
+            Some(d) => {
+                had_default = true;
+                let mut used = Vec::new();
+                names_in(d, &mut used);
+                for (v, sp) in used {
+                    if f.params[i..].iter().any(|q| q.name.name == v) {
+                        errs.push(Diagnostic::new(
+                            sp,
+                            format!(
+                                "the default of `{}` cannot refer to `{v}` or a later parameter",
+                                p.name.name
+                            ),
+                        ));
+                    }
+                }
+                let mut scope: Vec<String> = f
+                    .generics
+                    .iter()
+                    .filter(|g| !g.pack)
+                    .map(|g| g.name.name.clone())
+                    .collect();
+                scope.extend(f.params.iter().map(|q| q.name.name.clone()));
+                let packs = f
+                    .generics
+                    .iter()
+                    .filter(|g| g.pack)
+                    .map(|g| g.name.name.clone())
+                    .collect();
+                Resolver::new(cx, scope, packs).expr(d, errs);
+            }
+            None if had_default => errs.push(Diagnostic::new(
+                p.name.span,
+                format!(
+                    "`{}` has no default, but a parameter before it has one",
+                    p.name.name
+                ),
+            )),
+            None => {}
+        }
+    }
     for g in &f.generics {
         if !bound.contains(g.name.name.as_str()) && !reported.contains(&g.name.name) {
             errs.push(Diagnostic::new(
@@ -1514,9 +1557,13 @@ impl<'c, 'a> Resolver<'c, 'a> {
             let write = crate::lower::signature(decl);
             let msg = format!("`{}` takes no named arguments, write `{write}`", f.name);
             errs.push(Diagnostic::new(n.span, msg));
-        } else if before + args.len() != decl.params.len() {
-            let msg = crate::lower::wrong_count(decl, before + args.len());
-            errs.push(Diagnostic::new(span, msg));
+        } else {
+            let n = before + args.len();
+            let min = crate::lower::least(decl);
+            if n < min || n > decl.params.len() {
+                let msg = crate::lower::wrong_count(decl, n);
+                errs.push(Diagnostic::new(span, msg));
+            }
         }
     }
 

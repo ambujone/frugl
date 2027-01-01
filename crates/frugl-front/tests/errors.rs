@@ -3211,3 +3211,72 @@ fn loops_have_a_most_of_rounds() {
     );
     compile(&program("for l in 0..1000 { y = y + 1.0; }")).unwrap();
 }
+
+#[test]
+fn default_arguments() {
+    let scale = "fn scale(x: f32[2], s: f32 = 2.0) -> f32[2] { return x * s; }\n";
+    compile(&format!(
+        "{scale}fn f(x: f32[2]) -> f32[2] {{ return scale(x); }}"
+    ))
+    .unwrap();
+    compile(&format!(
+        "{scale}fn f(x: f32[2]) -> f32[2] {{ return scale(x, 3.0); }}"
+    ))
+    .unwrap();
+    compile(&format!(
+        "{scale}fn f(x: f32[2]) -> f32[2] {{ return x.scale(); }}"
+    ))
+    .unwrap();
+    compile(
+        "const K = 2.0;\n\
+         fn scale(x: f32[2], s: f32 = K * 0.5) -> f32[2] { return x * s; }\n\
+         fn f(x: f32[2]) -> f32[2] { return scale(x); }",
+    )
+    .unwrap();
+    compile(
+        "fn rows(x: f32[2], n: int = 1) -> f32[2] { return x[0:n+1]; }\n\
+         fn f(x: f32[2]) -> f32[2] { return rows(x); }",
+    )
+    .unwrap();
+    compile(
+        "fn copy(x: f32[2], y: f32[2] = x) -> f32[2] { return y; }\n\
+         fn f(x: f32[2]) -> f32[2] { return copy(x); }",
+    )
+    .unwrap();
+
+    fails(
+        &format!("{scale}fn f(x: f32[2]) -> f32[2] {{ return scale(); }}"),
+        "scale()",
+        "`scale` takes 1 to 2 arguments, got 0, write `scale(x, s)`",
+    );
+    fails(
+        &format!("{scale}fn f(x: f32[2]) -> f32[2] {{ return scale(x, 1.0, 2.0); }}"),
+        "scale(x, 1.0, 2.0)",
+        "`scale` takes 1 to 2 arguments, got 3, write `scale(x, s)`",
+    );
+    fails(
+        "fn f(x: f32[2], s: f32 = 1.0, t: f32) -> f32[2] { return x * s * t; }",
+        "t: f32",
+        "`t` has no default, but a parameter before it has one",
+    );
+    fails(
+        "fn f(a: f32 = b, b: f32 = 1.0) -> f32 { return a; }",
+        "b, b",
+        "the default of `a` cannot refer to `b` or a later parameter",
+    );
+    fails(
+        "fn f(s: f32 = s) -> f32 { return s; }",
+        "s) ->",
+        "the default of `s` cannot refer to `s` or a later parameter",
+    );
+    fails(
+        "fn f(x: f32[2], y: f32[2] = x * 2.0) -> f32[2] { return y; }",
+        "x * 2.0",
+        "the default of `y` must be a compile-time constant or a value already known, got f32[2]",
+    );
+    fails(
+        &format!("{scale}fn f(x: f32[2]) -> f32[2] {{ return scale(x, s = 1.0); }}"),
+        "s = 1.0",
+        "`scale` takes no named arguments, write `scale(x, s)`",
+    );
+}

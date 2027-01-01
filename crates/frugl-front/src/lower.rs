@@ -2295,7 +2295,7 @@ impl<'a> Lowerer<'a> {
             let msg = format!("`linear` has no bias, write `{write}`");
             return Err(Diagnostic::new(span, msg).with_fix(span, write));
         }
-        if args.len() != f.params.len() {
+        if args.len() < least(f) || args.len() > f.params.len() {
             return err(span, wrong_count(f, args.len()));
         }
         if self.calls.contains(name) {
@@ -2471,12 +2471,45 @@ impl<'a> Lowerer<'a> {
         layer: Option<&str>,
     ) -> R<HashMap<String, Vec<usize>>> {
         let mut packs = HashMap::new();
-        for (p, (v, vspan)) in f.params.iter().zip(args) {
-            let v = self.match_param(f, p, v.clone(), *vspan, &mut packs, layer)?;
+        for (i, p) in f.params.iter().enumerate() {
+            if let Some(d) = &p.default {
+                self.default_value(p, d)?;
+            }
+            let (v, vspan) = match args.get(i) {
+                Some((v, s)) => (v.clone(), *s),
+                None => {
+                    let Some(d) = &p.default else {
+                        return err(p.name.span, wrong_count(f, args.len()));
+                    };
+                    (self.default_value(p, d)?, d.span)
+                }
+            };
+            let v = self.match_param(f, p, v, vspan, &mut packs, layer)?;
             self.note(p.name.span, &v);
             self.bind(&p.name.name, v, Binding::Param);
         }
+        if args.len() > f.params.len() {
+            return err(args[f.params.len()].1, wrong_count(f, args.len()));
+        }
         Ok(packs)
+    }
+
+    /// The value of a default: a compile-time number or a value already
+    /// bound, with no new graph node.
+    fn default_value(&mut self, p: &FnParam, d: &Expr) -> R<Val> {
+        let before = self.g.nodes.len();
+        let v = self.expr(d)?;
+        if self.g.nodes.len() != before {
+            return err(
+                d.span,
+                format!(
+                    "the default of `{}` must be a compile-time constant or a value already known, got {}",
+                    p.name.name,
+                    self.describe(&v)
+                ),
+            );
+        }
+        Ok(v)
     }
 
     /// Whether `t` is a param with one axis more than `dims`, which often
@@ -2963,12 +2996,21 @@ fn exact(i: i64, f: f64) -> Option<std::cmp::Ordering> {
     })
 }
 
+/// How many arguments a call of `f` must give: those without a default.
+pub(crate) fn least(f: &FnDecl) -> usize {
+    f.params.iter().take_while(|p| p.default.is_none()).count()
+}
+
 /// The error for a call of `f` with `got` arguments.
 pub(crate) fn wrong_count(f: &FnDecl, got: usize) -> String {
-    let (name, n) = (&f.name.name, f.params.len());
-    let s = if n == 1 { "" } else { "s" };
+    let (name, min, max) = (&f.name.name, least(f), f.params.len());
     let write = signature(f);
-    format!("`{name}` takes {n} argument{s}, got {got}, write `{write}`")
+    if min == max {
+        let s = if max == 1 { "" } else { "s" };
+        format!("`{name}` takes {max} argument{s}, got {got}, write `{write}`")
+    } else {
+        format!("`{name}` takes {min} to {max} arguments, got {got}, write `{write}`")
+    }
 }
 
 /// The error for `name`, which `model` does not have.

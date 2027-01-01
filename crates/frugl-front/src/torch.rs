@@ -2055,7 +2055,14 @@ impl<'a> Writer<'a> {
     fn call_fn(&mut self, f: &'a FnDecl, args: &[&'a Expr]) -> String {
         let method = receiver(f);
         let mut given = Vec::new();
-        for (i, (p, e)) in f.params.iter().zip(args).enumerate() {
+        for (i, p) in f.params.iter().enumerate() {
+            let e = match args.get(i) {
+                Some(e) => *e,
+                None => p
+                    .default
+                    .as_ref()
+                    .expect("a call gives every parameter without a default"),
+            };
             if method.is_none_or(|(at, _)| at != i) {
                 let scalar = dims(&p.ty).is_empty().then_some(&p.ty);
                 given.push(self.scalar(e, scalar));
