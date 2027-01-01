@@ -491,10 +491,11 @@ fn both_blocks_are_checked() {
         "`f` takes 2 arguments, got 3, write `",
     );
     fails(
-        &turns("  if L > 8 { h = f(m, x = h); }"),
-        "x = h",
-        "`f` takes no named arguments, write `",
+        &turns("  if L > 8 { h = f(m, y = h); }"),
+        "y = h",
+        "`f` has no argument named `y`",
     );
+    compile(&turns("  if L > 8 { h = f(m, x = h); }")).unwrap();
     fails(
         &turns("  let k = h;\n  if L > 8 { k = x; }"),
         "k = x",
@@ -796,4 +797,16 @@ fn random_choices_build_the_layers_written_out() {
         );
         same(&formatted, &by_hand);
     }
+}
+
+/// Named arguments fill the same parameters as a positional call.
+#[test]
+fn named_arguments_fill_the_same_parameters() {
+    let g = "fn g(x: f32[2], w: f32[2]) -> f32[2] { return x * w; }\n";
+    let f = |call: &str| format!("{g}fn f(y: f32[2], z: f32[2]) -> f32[2] {{ return {call}; }}");
+    let positional = f("g(y, z)");
+    same(&positional, &f("g(y, w = z)"));
+    same(&positional, &f("g(x = y, w = z)"));
+    same(&positional, &f("g(w = z, x = y)"));
+    same(&positional, &f("y.g(w = z)"));
 }
