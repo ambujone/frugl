@@ -2387,28 +2387,26 @@ impl<'j> Writer<'j> {
                     return Err("frugl has no dilation".into());
                 }
                 let mut with = String::new();
-                match op.int("groups").unwrap_or(1) as usize {
-                    1 => {}
-                    g if g == c && f.shape[0] == c && f.shape[2] == f.shape[3] => {
-                        let (h2, w2, k) = (shape[2], shape[3], f.shape[2]);
-                        let after = (h2 * s + k).max(w2 * s + k) - 1;
-                        let after = after.saturating_sub(h.min(w) + p);
-                        let y = pad(self, &x.expr, p, after, 0.0);
-                        self.call(PLACE);
-                        self.call(DEPTHWISE);
-                        let form = format!("depthwise({{}}, {{}}, {s}, {h2}, {w2})");
-                        let e = join(ATOM, &form, &[(&y, SUM), (&f.expr, SUM)]);
-                        return self.channels(op, e, shape[1]);
-                    }
-                    _ => {
-                        return Err("frugl has groups only with one filter for each channel".into());
-                    }
+                let groups = op.int("groups").unwrap_or(1) as usize;
+                if groups != 1 && groups == c && f.shape[0] == c && f.shape[2] == f.shape[3] {
+                    let (h2, w2, k) = (shape[2], shape[3], f.shape[2]);
+                    let after = (h2 * s + k).max(w2 * s + k) - 1;
+                    let after = after.saturating_sub(h.min(w) + p);
+                    let y = pad(self, &x.expr, p, after, 0.0);
+                    self.call(PLACE);
+                    self.call(DEPTHWISE);
+                    let form = format!("depthwise({{}}, {{}}, {s}, {h2}, {w2})");
+                    let e = join(ATOM, &form, &[(&y, SUM), (&f.expr, SUM)]);
+                    return self.channels(op, e, shape[1]);
                 }
                 if s != 1 {
                     with += &format!(", stride = {s}");
                 }
                 if p != 0 {
                     with += &format!(", padding = {p}");
+                }
+                if groups != 1 {
+                    with += &format!(", groups = {groups}");
                 }
                 if op.args.contains_key("bias") {
                     let b = self.whole(op, "bias")?;
