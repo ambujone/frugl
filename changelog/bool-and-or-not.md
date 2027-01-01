@@ -1,0 +1,1 @@
+- Join `bool` tensors with `and`, `or` and `not`, as in `where(x > 0.0 and x < 1.0, x, y)`. Both sides of `and` and `or` are evaluated.
