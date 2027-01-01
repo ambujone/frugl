@@ -41,8 +41,9 @@ frugl new calls.jsonl --job answers -o my-model
 
 It reads an OpenAI chat completion with `messages` and `choices`, a stored call with `request` and
 `response` and a LiteLLM log with `messages` and `response`. A line that is already a conversation
-still works. If a line has no reply the error names the line and the field. Add `--skip-bad` to leave
-those lines out.
+still works. Each line teaches its own reply and your AI only reads the turns before it. If a line has no
+reply or one that was cut off the error names the line and the field. Add `--skip-bad` to leave those
+lines out.
 
 ## Fine-tuning on conversations
 

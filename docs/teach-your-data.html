@@ -30,7 +30,7 @@ try { look(localStorage.getItem("guides-look")); } catch {}</script>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="guides.css">
 <script src="guides.js" defer></script>
-<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Fine-tune an LLM on your own data", "description": "Turn a CSV or JSONL file, chats, scanned pages or a handbook into a model that learned from them. With the commands and file formats to copy.", "url": "https://ambujone.github.io/frugl/teach-your-data.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/teach-your-data.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T15:45:37+07:00", "dateModified": "2027-01-01T22:42:02+07:00", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Fine-tune an LLM on your own data", "item": "https://ambujone.github.io/frugl/teach-your-data.html"}]}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Fine-tune an LLM on your own data", "description": "Turn a CSV or JSONL file, chats, scanned pages or a handbook into a model that learned from them. With the commands and file formats to copy.", "url": "https://ambujone.github.io/frugl/teach-your-data.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/teach-your-data.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T15:45:37+07:00", "dateModified": "2027-01-02T00:35:15+07:00", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Fine-tune an LLM on your own data", "item": "https://ambujone.github.io/frugl/teach-your-data.html"}]}]}</script>
 </head>
 <body>
 <a class="skip" href="#text">Go to the text</a>
@@ -97,8 +97,9 @@ reply in separate fields. <code>frugl new</code> writes the same conversations a
 </b></code></pre></div>
 <p>It reads an OpenAI chat completion with <code>messages</code> and <code>choices</code>, a stored call with <code>request</code> and
 <code>response</code> and a LiteLLM log with <code>messages</code> and <code>response</code>. A line that is already a conversation
-still works. If a line has no reply the error names the line and the field. Add <code>--skip-bad</code> to leave
-those lines out.</p>
+still works. Each line teaches its own reply and your AI only reads the turns before it. If a line has no
+reply or one that was cut off the error names the line and the field. Add <code>--skip-bad</code> to leave those
+lines out.</p>
 <h2 id="fine-tuning-on-conversations">Fine-tuning on conversations <a class="at" href="#fine-tuning-on-conversations" aria-label="Link to this part"></a></h2>
 <p><a href="fine-tune-on-your-chats.html">Fine-tune an LLM on your chats</a> has the commands. Here is what happens in
 them.</p>
@@ -300,7 +301,7 @@ at most 512 tokens for a picture,
 <a href="fine-tune-on-a-mac.html"><span>Guide before</span><strong>On a Mac</strong></a>
 </nav>
 <footer>
-<p>Last change on <time datetime="2027-01-01T22:42:02+07:00">1 January 2027</time>. <a href="teach-your-data.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/teach-your-data.md">correct it on GitHub</a>.</p>
+<p>Last change on <time datetime="2027-01-02T00:35:15+07:00">2 January 2027</time>. <a href="teach-your-data.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/teach-your-data.md">correct it on GitHub</a>.</p>
 <p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
 </main>
