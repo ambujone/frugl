@@ -388,7 +388,7 @@ fn conv2d_arguments() {
     );
     fails(
         &g("conv2d(x, u, groups = 2)"),
-        "u, groups",
+        "2); }",
         "groups = 2 must divide the 5 output channels",
     );
     compile(
