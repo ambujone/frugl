@@ -16780,5 +16780,56 @@ fn new_job_reads_call_logs() {
     assert!(!written.contains("null"), "{written}");
     assert!(!written.contains("refusal"), "{written}");
     assert_eq!(all("turns").len(), 12);
+    // The second call of a chat has the first one in it. No row teaches the
+    // reply of another, or the score would count an answer that it learned.
+    let chat = |i: usize| {
+        let (q, a) = (asked(i), reply(i));
+        let first = format!(r#"{{"role": "user", "content": "{q}"}}"#);
+        let both = format!(
+            r#"{first}, {{"role": "assistant", "content": "{a}"}}, {{"role": "user", "content": "more {q}"}}"#
+        );
+        let call = |messages: &str, a: &str| {
+            format!(
+                r#"{{"messages": [{messages}], "choices": [{{"finish_reason": "stop", "message": {{"role": "assistant", "content": "{a}"}}}}]}}"#
+            )
+        };
+        call(&first, &a) + "\n" + &call(&both, &format!("more {a}"))
+    };
+    stdout(new("chat.jsonl", &file(&chat), "chat", &[]));
+    let learned = |name: &str| -> Vec<String> {
+        let chats = frugl_train::read_chats(&dir.join("chat").join(name)).unwrap();
+        (chats.into_iter().flat_map(|c| c.messages))
+            .filter(|m| m.role == frugl_train::Role::Assistant && m.learned)
+            .map(|m| m.content)
+            .collect()
+    };
+    let (train, val) = (learned("train.jsonl"), learned("val.jsonl"));
+    assert!(
+        !val.is_empty() && val.iter().all(|a| !train.contains(a)),
+        "{train:?} {val:?}"
+    );
+    assert_eq!(train.len() + val.len(), 24, "{train:?} {val:?}");
+    // Tables with columns of the same names stay tables.
+    let quiz = |i: usize| {
+        format!(
+            r#"{{"question": "{}", "choices": ["{}", "b"], "answer": "{1}"}}"#,
+            asked(i),
+            reply(i)
+        )
+    };
+    let mail = |i: usize| {
+        format!(
+            r#"{{"request": "{}", "response": "{}"}}"#,
+            asked(i),
+            reply(i)
+        )
+    };
+    for (name, rows, out) in [
+        ("quiz.jsonl", file(&quiz), "quiz"),
+        ("mail.jsonl", file(&mail), "mail"),
+    ] {
+        stdout(new(name, &rows, out, &[]));
+        assert_eq!(all(out), want, "{name}");
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }

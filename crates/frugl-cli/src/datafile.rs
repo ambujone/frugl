@@ -148,29 +148,46 @@ pub fn chat(value: &Json) -> Result<Vec<Message>, String> {
 }
 
 /// Whether `value` is a live call: the request and the reply sit in separate
-/// fields. A conversation that already ends with an answer is not one.
+/// fields. A table can have columns of the same names, so `request` counts only
+/// with messages in it and `choices` without a request only with a message.
 pub fn is_call(value: &Json) -> bool {
-    if ends_with_answer(value.get("messages")) {
-        return false;
-    }
-    let asked = value.get("messages").is_some()
-        || value
-            .get("request")
-            .is_some_and(|r| matches!(r, Json::Obj(_) | Json::Str(_)));
-    let reply = value.get("choices").is_some() || value.get("response").is_some();
-    (asked && reply) || value.get("choices").is_some()
+    let replied = value.get("choices").is_some_and(has_message);
+    let messages = request_of(value).get("messages").and_then(parsed);
+    let Some(Json::Arr(messages)) = messages else {
+        return replied;
+    };
+    // A training conversation ends with its answer and may have other fields.
+    let inside = value.get("response").and_then(parsed);
+    let replied = replied
+        || (inside.as_ref())
+            .and_then(|r| r.get("choices"))
+            .is_some_and(has_message);
+    replied
+        || !ends_with_answer(&messages)
+            && (value.get("choices").is_some() || value.get("response").is_some())
 }
 
 /// The conversation of a live call: the messages of the request and the reply.
 /// Extra fields of a logged message, such as `refusal`, are left out so that
-/// training reads the same object as from a fine-tuning file.
+/// training reads the same object as from a fine-tuning file. Each call of a
+/// chat has the turns before it, so only the reply of this one is learned. The
+/// earlier replies are learned from their own calls, or kept back with them.
 pub fn from_call(value: &Json) -> Result<Json, String> {
-    let request = request_of(value)?;
-    let asked = asked_of(value, &request)?;
-    let mut messages = asked
-        .iter()
-        .enumerate()
-        .map(|(i, m)| plain_message(m).map_err(|e| format!("message {}: {e}", i + 1)))
+    let request = request_of(value);
+    let messages = (request.get("messages"))
+        .ok_or_else(|| "there is no list called \"messages\"".to_string())?;
+    let Json::Arr(asked) = read_json(messages, "messages")? else {
+        return Err("\"messages\" is not a list".into());
+    };
+    if ends_with_answer(&asked) {
+        return Err(
+            "the request ends with a message of the assistant and the reply is another one. \
+                    Leave one of the two out"
+                .into(),
+        );
+    }
+    let mut messages = (asked.iter().enumerate())
+        .map(|(i, m)| plain_message(m, false).map_err(|e| format!("message {}: {e}", i + 1)))
         .collect::<Result<Vec<_>, _>>()?;
     messages.push(plain_reply(&reply_of(value)?)?);
     let mut members = vec![("messages".into(), Json::Arr(messages))];
@@ -180,59 +197,41 @@ pub fn from_call(value: &Json) -> Result<Json, String> {
     Ok(Json::Obj(members))
 }
 
-/// Whether the list `messages` ends with a reply of the assistant.
-fn ends_with_answer(messages: Option<&Json>) -> bool {
-    let parsed = match messages {
-        Some(Json::Str(s)) => Json::parse(s.as_bytes()).ok(),
-        Some(other) => Some(other.clone()),
-        None => None,
-    };
-    let Some(Json::Arr(list)) = parsed else {
-        return false;
-    };
-    list.last()
-        .and_then(|m| m.get("role"))
-        .and_then(Json::as_str)
-        == Some("assistant")
+/// Whether the first of the `choices` has a message, as in the reply of an API.
+/// The choices of a quiz have none.
+fn has_message(choices: &Json) -> bool {
+    match parsed(choices) {
+        Some(Json::Arr(list)) => list.first().is_some_and(|c| c.get("message").is_some()),
+        _ => false,
+    }
+}
+
+/// Whether `messages` end with a reply of the assistant.
+fn ends_with_answer(messages: &[Json]) -> bool {
+    let role = messages.last().and_then(|m| m.get("role"));
+    role.and_then(Json::as_str) == Some("assistant")
 }
 
 /// `value` if it is already JSON, or the JSON in its text. Log writers
 /// sometimes store a list or an object as a string.
-fn parsed(value: &Json, field: &str) -> Result<Json, String> {
+fn parsed(value: &Json) -> Option<Json> {
     match value {
-        Json::Str(s) => Json::parse(s.as_bytes())
-            .map_err(|_| format!("{field:?} is not JSON that frugl can read")),
-        other => Ok(other.clone()),
+        Json::Str(s) => Json::parse(s.as_bytes()).ok(),
+        other => Some(other.clone()),
     }
+}
+
+/// [`parsed`] for the value of `field`, which an error names.
+fn read_json(value: &Json, field: &str) -> Result<Json, String> {
+    parsed(value).ok_or_else(|| format!("{field:?} is not JSON that frugl can read"))
 }
 
 /// The request object of a call, or `value` if the messages sit at the top.
-fn request_of(value: &Json) -> Result<Json, String> {
-    match value.get("request") {
-        Some(request) => parsed(request, "request"),
-        None => Ok(value.clone()),
-    }
-}
-
-/// The messages of the request `request` of the call `value`.
-fn asked_of(value: &Json, request: &Json) -> Result<Vec<Json>, String> {
-    let (field, messages) = match request.get("messages") {
-        Some(messages) => {
-            let field = match value.get("request") {
-                Some(_) => "request.messages",
-                None => "messages",
-            };
-            (field, messages)
-        }
-        None if value.get("request").is_some() => {
-            return Err("\"request\" has no list called \"messages\"".into());
-        }
-        None => return Err("there is no list called \"messages\"".into()),
-    };
-    match parsed(messages, field)? {
-        Json::Arr(list) => Ok(list),
-        _ => Err(format!("{field:?} is not a list")),
-    }
+fn request_of(value: &Json) -> Json {
+    let request = value.get("request").and_then(parsed);
+    request
+        .filter(|r| r.get("messages").is_some())
+        .unwrap_or_else(|| value.clone())
 }
 
 /// The reply of the call `value`.
@@ -243,7 +242,7 @@ fn reply_of(value: &Json) -> Result<Json, String> {
     let Some(response) = value.get("response") else {
         return Err("there is no reply in \"choices\"".into());
     };
-    let response = parsed(response, "response")?;
+    let response = read_json(response, "response")?;
     match response.get("choices") {
         Some(choices) => message_in(choices, "response.choices"),
         None => Err("\"response\" has no list called \"choices\"".into()),
@@ -252,12 +251,18 @@ fn reply_of(value: &Json) -> Result<Json, String> {
 
 /// The message of the first choice in `choices`.
 fn message_in(choices: &Json, field: &str) -> Result<Json, String> {
-    let Json::Arr(list) = parsed(choices, field)? else {
+    let Json::Arr(list) = read_json(choices, field)? else {
         return Err(format!("{field:?} is not a list"));
     };
     let Some(first) = list.first() else {
         return Err(format!("{field:?} is empty"));
     };
+    let end = first.get("finish_reason").and_then(Json::as_str);
+    if let Some(why @ ("length" | "content_filter")) = end {
+        return Err(format!(
+            "the reply is cut off (\"finish_reason\" is {why:?})"
+        ));
+    }
     first
         .get("message")
         .cloned()
@@ -270,15 +275,16 @@ fn plain_reply(message: &Json) -> Result<Json, String> {
         return Err("\"message\" is not an object".into());
     };
     if message.get("role").is_some() {
-        return plain_message(message);
+        return plain_message(message, true);
     }
     let mut with_role = vec![("role".into(), Json::Str("assistant".into()))];
     with_role.extend(members.iter().cloned());
-    plain_message(&Json::Obj(with_role))
+    plain_message(&Json::Obj(with_role), true)
 }
 
-/// The message `message` with only the fields that training reads.
-fn plain_message(message: &Json) -> Result<Json, String> {
+/// The message `message` with only the fields that training reads. A reply that
+/// is not `learned` is only context for the next one.
+fn plain_message(message: &Json, learned: bool) -> Result<Json, String> {
     let Json::Obj(_) = message else {
         return Err("not an object with a role and content".into());
     };
@@ -305,8 +311,8 @@ fn plain_message(message: &Json) -> Result<Json, String> {
             members.push(("name".into(), name.clone()));
         }
     }
-    if let Some(weight) = message.get("weight") {
-        members.push(("weight".into(), weight.clone()));
+    if role == Some("assistant") && !learned {
+        members.push(("weight".into(), Json::Num("0".into())));
     }
     Ok(Json::Obj(members))
 }
@@ -607,7 +613,66 @@ mod tests {
         let with_choices = json(
             r#"{"messages": [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}], "choices": [{"message": {"role": "assistant", "content": "c"}}]}"#,
         );
-        assert!(!is_call(&with_choices));
+        // Two replies to one question: the real one is not left out in silence.
+        assert!(is_call(&with_choices));
+        let e = from_call(&with_choices).unwrap_err();
+        assert!(e.contains("ends with a message of the assistant"), "{e}");
+        let other = json(
+            r#"{"messages": [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}], "choices": ["x"], "response": "b"}"#,
+        );
+        assert!(!is_call(&other));
+    }
+
+    /// Columns of a table with the names of a call log are no call.
+    #[test]
+    fn a_table_with_the_names_of_a_call_is_no_call() {
+        for row in [
+            r#"{"question": "a", "choices": ["a", "b"], "answer": "a"}"#,
+            r#"{"question": "a", "choices": [{"text": "a"}], "answer": "a"}"#,
+            r#"{"question": "a", "choices": "a, b", "answer": "a"}"#,
+            r#"{"request": "Where is my parcel?", "response": "It comes on Monday."}"#,
+            r#"{"request": {"text": "a"}, "response": "b"}"#,
+            r#"{"request": "{\"text\": \"a\"}", "response": "b"}"#,
+        ] {
+            assert!(!is_call(&json(row)), "{row}");
+        }
+    }
+
+    /// Each call of a chat has the earlier turns. They are only context, so
+    /// that no row teaches the answer of another one that is kept back.
+    #[test]
+    fn a_call_teaches_only_its_own_reply() {
+        let second = r#"{"messages": [{"role": "user", "content": "q1"}, {"role": "assistant", "content": "a1", "weight": 1}, {"role": "user", "content": "q2"}], "choices": [{"message": {"role": "assistant", "content": "a2"}, "finish_reason": "stop"}]}"#;
+        let messages = chat(&from_call(&json(second)).unwrap()).unwrap();
+        let learned = messages.iter().filter(|m| m.learned);
+        let learned: Vec<&str> = learned.map(|m| m.content.as_str()).collect();
+        assert!(
+            learned.contains(&"a2") && !learned.contains(&"a1"),
+            "{learned:?}"
+        );
+    }
+
+    /// A reply that the API cut off would teach the model to stop early.
+    #[test]
+    fn a_cut_reply_is_refused() {
+        for (why, whole) in [
+            ("length", false),
+            ("content_filter", false),
+            ("stop", true),
+            ("tool_calls", true),
+        ] {
+            let call = format!(
+                r#"{{"messages": [{{"role": "user", "content": "a"}}], "choices": [{{"finish_reason": "{why}", "message": {{"role": "assistant", "content": "b"}}}}]}}"#
+            );
+            let got = from_call(&json(&call));
+            assert_eq!(got.is_ok(), whole, "{why}: {got:?}");
+            if let Err(e) = got {
+                assert_eq!(
+                    e,
+                    format!("the reply is cut off (\"finish_reason\" is {why:?})")
+                );
+            }
+        }
     }
 
     /// Each accepted call becomes the request messages plus the reply.
