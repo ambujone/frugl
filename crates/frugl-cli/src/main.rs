@@ -1,6 +1,6 @@
 use frugl_front::edit_distance;
 use help::{COMMANDS, SHORT_USAGE, USAGE, command_usage};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 /// Prints a note to the standard error, as [`frugl_train::printable`] writes
@@ -399,6 +399,10 @@ fn first_run_hint(cmd: &str, path: &str) -> String {
         .map(|n| n.to_string_lossy())
         .unwrap_or_default();
     if cmd == "new" && job::is_data(path) {
+        // A path with a folder says itself where the file has to be.
+        if Path::new(path).parent().is_some_and(|p| p != Path::new("")) {
+            return String::new();
+        }
         if name.eq_ignore_ascii_case("cafe.csv") {
             return format!(
                 "\nGet the table with:\n  {} -fLO \
@@ -416,7 +420,17 @@ fn first_run_hint(cmd: &str, path: &str) -> String {
 
 /// What to run when `path` is not the folder that `frugl new` writes.
 fn folder_without_job(path: &str) -> String {
-    let csv = format!("{path}.csv");
+    let programs: Vec<PathBuf> = std::fs::read_dir(path)
+        .into_iter()
+        .flatten()
+        .filter_map(|f| Some(f.ok()?.path()))
+        .filter(|f| f.extension().is_some_and(|e| e == "frugl") && f.is_file())
+        .collect();
+    if let [program] = &programs[..] {
+        let program = shell_arg(&program.to_string_lossy());
+        return format!("Train the program in it:\n  frugl train {program}");
+    }
+    let csv = format!("{}.csv", path.trim_end_matches(std::path::is_separator));
     if Path::new(&csv).is_file() {
         return format!("Write the folder first:\n  {}", new_of_table(&csv));
     }
