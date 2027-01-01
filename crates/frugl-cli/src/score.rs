@@ -19,8 +19,8 @@ use crate::options::{Backend, Common, check_output, check_writable, parse_image_
 use crate::predict::{Texts, field_names};
 use crate::program::program_dir;
 use crate::right::{
-    are_labels, calls_text, fields, label_tokens, meaning, question, reply_tokens, same_answer,
-    shown,
+    are_labels, calls_text, fields, label_tokens, meaning, question, reply_tokens,
+    reply_with_calls, same_answer, shown,
 };
 use crate::sample::{SAMPLE_ROWS, open_params, reply_rows, reply_to_pictures, with_logits};
 use crate::train::{chat_command, saved_command};
@@ -778,11 +778,9 @@ impl Questions {
                 let mut text = tk.decode_after(prompt, &r.tokens);
                 let calls = match asked.get(i) {
                     Some((chat, pair)) if pair.calls => {
-                        if let Ok(reply) = self.template.read_reply(&text, &chat.tools)
-                            && !reply.tool_calls.is_empty()
-                        {
-                            text = calls_text(&reply.tool_calls);
-                        }
+                        let reply = self.template.read_reply(&text, &chat.tools);
+                        let made = reply.map(|r| r.tool_calls).unwrap_or_default();
+                        text = reply_with_calls(text, &made);
                         true
                     }
                     _ => false,
