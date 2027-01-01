@@ -143,10 +143,18 @@ fn chats(text: &str) -> Result<Vec<Row>, Vec<String>> {
         if json.is_empty() {
             continue;
         }
-        match object(json).and_then(|v| Ok((chat(&v)?, datafile::offered(&v)))) {
-            Ok((messages, offered)) => rows.push(Row {
+        match object(json).and_then(|v| {
+            let (json, v) = if datafile::is_call(&v) {
+                let chat = datafile::from_call(&v)?;
+                (chat.tojson(), chat)
+            } else {
+                (json.to_string(), v)
+            };
+            Ok((json, chat(&v)?, datafile::offered(&v)))
+        }) {
+            Ok((json, messages, offered)) => rows.push(Row {
                 line,
-                json: json.to_string(),
+                json,
                 messages,
                 offered,
             }),
@@ -842,6 +850,19 @@ mod tests {
                 "Line 7: message 1: the role \"bot\" is not system, user, assistant or tool.",
             ]
         );
+        let call = |i: usize| {
+            format!(
+                r#"{{"messages": [{{"role": "user", "content": "q{i}"}}], "choices": [{{"message": {{"role": "assistant", "content": "a{i}"}}}}]}}"#
+            ) + "\n"
+        };
+        let logs: String = (0..12).map(call).collect();
+        let e = take(logs.as_bytes()).unwrap();
+        assert_eq!(e.train.len() + e.kept.len(), 12);
+        for line in e.train.iter().chain(&e.kept) {
+            assert!(line.contains(r#""role": "assistant""#), "{line}");
+            assert!(!line.contains("choices"), "{line}");
+            assert_eq!(frugl_train::parse_chats(line.as_bytes()).unwrap().len(), 1);
+        }
         let few = problems(&csv("", 4).repeat(5));
         assert!(
             few[0].starts_with("There are 4 different examples."),
