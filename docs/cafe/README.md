@@ -9,13 +9,16 @@ newer.
 curl -fLO https://ambujone.github.io/frugl/cafe/cafe.csv
 ```
 
+```sh
+frugl new cafe.csv --job answers --model ollama:qwen3:0.6b
+frugl train cafe
+ollama run cafe "Which bus goes to Cafe Lumo?"
+```
+
 On Windows, in PowerShell:
 
 ```
 curl.exe -fLO https://ambujone.github.io/frugl/cafe/cafe.csv
-```
-
-```sh
 frugl new cafe.csv --job answers --model ollama:qwen3:0.6b
 frugl train cafe
 ollama run cafe "Which bus goes to Cafe Lumo?"
@@ -32,9 +35,10 @@ python3 cafe-test/ask.py cafe
 On Windows, in PowerShell:
 
 ```
-curl.exe -fLO --create-dirs --output-dir cafe-test https://ambujone.github.io/frugl/cafe/val.jsonl
-curl.exe -fLO --output-dir cafe-test https://ambujone.github.io/frugl/cafe/ask.py
-python cafe-test/ask.py cafe
+mkdir cafe-test
+curl.exe -fL -o cafe-test\val.jsonl https://ambujone.github.io/frugl/cafe/val.jsonl
+curl.exe -fL -o cafe-test\ask.py https://ambujone.github.io/frugl/cafe/ask.py
+python cafe-test\ask.py cafe
 ```
 
 These are the right answers:
@@ -75,10 +79,10 @@ On Windows, in PowerShell:
 
 ```
 frugl new ollama:qwen3:0.6b --chat --lora 16 -o lumo/lumo.frugl
-curl.exe -fLO --create-dirs --output-dir lumo https://ambujone.github.io/frugl/cafe/train.jsonl
-curl.exe -fLO --output-dir lumo https://ambujone.github.io/frugl/cafe/val.jsonl
-curl.exe -fLO --output-dir lumo https://ambujone.github.io/frugl/cafe/ask.py
+curl.exe -fL -o lumo\train.jsonl https://ambujone.github.io/frugl/cafe/train.jsonl
+curl.exe -fL -o lumo\val.jsonl https://ambujone.github.io/frugl/cafe/val.jsonl
+curl.exe -fL -o lumo\ask.py https://ambujone.github.io/frugl/cafe/ask.py
 frugl train lumo/lumo.frugl --tokenizer lumo/tokenizer.json --steps 100 --save lumo/lumo.ck
 frugl export lumo/lumo.frugl --load lumo/lumo.ck --merge-lora --ollama --weights q8 -o lumo.gguf
-python lumo/ask.py lumo
+python lumo\ask.py lumo
 ```
