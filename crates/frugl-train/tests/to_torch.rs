@@ -423,3 +423,29 @@ fn every_builtin_agrees_with_pytorch() {
     let src = read("crates/frugl-front/tests/golden/every.frugl");
     check("every", &[("every".into(), src)]);
 }
+
+/// The names of the caller are others than those of the function. The default
+/// `T` changes with the batch.
+#[test]
+fn default_arguments_agree_with_pytorch() {
+    let mut src = read("examples/tiny/tiny.frugl");
+    for (from, to) in [
+        (
+            "fn forward(",
+            "const K = 0.5;
+fn moved(x: f32[B, T, C], by: f32 = K, n: int = T, s: f32 = 2) -> f32[B, T, C] {
+  return x * by * s + x * x * n;
+}
+fn own(y: f32[B, T, C], K: f32) -> f32[B, T, C] { return moved(y) * K + moved(y, s = K); }
+fn forward(",
+        ),
+        (
+            "  return layernorm(x, m.lnf_w, m.lnf_b)",
+            "  x = x + own(x, 3.0) * 0.1;\n  return layernorm(x, m.lnf_w, m.lnf_b)",
+        ),
+    ] {
+        assert!(src.contains(from));
+        src = src.replacen(from, to, 1);
+    }
+    check("defaults", &[("defaults".into(), src)]);
+}
