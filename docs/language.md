@@ -352,11 +352,12 @@ fn forward(m: M, x: f32[8, C]) -> f32[8, C] {
 An `int` parameter can also size the parameters after it, as in
 `fn rows(n: int, x: f32[n, C])`.
 
-Calls take positional arguments only. `x.f(a)` is another way to write
-`f(x, a)`, for builtins and for your own functions. A number can be passed
-where the parameter is a scalar such as `s: f32`. A parameter has no
-default: a value that Python gives as one, such as `eps=1e-6`, is a
-`const`.
+A call of your function takes positional arguments first and then named
+ones. `linear(h, m.w, b = m.b)` fills `b` by name. Each parameter is
+filled once. `x.f(a)` is another way to write `f(x, a)`, for builtins and
+for your own functions. A number can be passed where the parameter is a
+scalar such as `s: f32`. A parameter has no default: a value that Python
+gives as one, such as `eps=1e-6`, is a `const`.
 
 `let` names each value of a function that returns more than one, in order.
 This one turns both halves of a head by the angles of rotary position
@@ -1651,5 +1652,4 @@ Language:
 - `@` needs rank 2 or more on both sides. A vector must be reshaped first.
 - No dynamic shapes. Batch size and context length are fixed at compile
   time.
-- Positional arguments only in calls to your functions and no default
-  arguments.
+- No default arguments.
