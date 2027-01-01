@@ -110,9 +110,11 @@ fn offset(addr: &[u64], m: &Matrix) -> i64 {
 fn ptrs(w: &mut String, a: &Masked) {
     let names: &[&str] = match a.part {
         Part::Values => &["mask", "any", "q", "k", "v", "to", "logs"],
-        Part::Queries => &["mask", "any", "q", "k", "v", "logs", "o", "g", "dq", "sums"],
+        Part::Queries => &[
+            "mask", "any", "q", "k", "v", "logs", "out", "grad", "dq", "sums",
+        ],
         Part::Keys => &[
-            "mask", "any", "q", "k", "v", "logs", "sums", "g", "dk", "dv",
+            "mask", "any", "q", "k", "v", "logs", "sums", "grad", "dk", "dv",
         ],
     };
     let matrices = a.reads.iter().chain(a.writes.iter().map(|x| &x.0));
@@ -172,7 +174,7 @@ fn values(w: &mut String, a: &Masked, scale: &str, across: usize) {
     }}
     if (top == -INFINITY) {{
         for (uint j = 0; j < {n}u; j++) {{
-            float *d = to_ + {o_at};
+            device float *d = to_ + {o_at};
             *d = {o_add}0.0f;
         }}
         logs_[{logs}] = -INFINITY;
@@ -195,7 +197,7 @@ fn values(w: &mut String, a: &Masked, scale: &str, across: usize) {
         }}
     }}
     for (uint j = 0; j < {n}u; j++) {{
-        float *d = to_ + {o_at};
+        device float *d = to_ + {o_at};
         *d = {o_add}ov[j] / sum;
     }}
     logs_[{logs}] = top + logf(sum);",
@@ -233,8 +235,8 @@ fn queries(w: &mut String, a: &Masked, scale: &str, across: usize) {
         dqv[j] = 0.0f;
     }}
     for (uint j = 0; j < {n}u; j++) {{
-        gv[j] = g_[{g_at}];
-        go = go + gv[j] * o_[{o_at}];
+        gv[j] = grad_[{g_at}];
+        go = go + gv[j] * out_[{o_at}];
     }}
     for (uint tile = 0; tile < {tiles}u; tile++) {{
         if (any_[(w_ * {high}u + tile_) * {wide}u + tile] == 0.0f)
@@ -255,7 +257,7 @@ fn queries(w: &mut String, a: &Masked, scale: &str, across: usize) {
         }}
     }}
     for (uint j = 0; j < {k}u; j++) {{
-        float *d = dq_ + {dq_at};
+        device float *d = dq_ + {dq_at};
         *d = {dq_add}dqv[j];
     }}
     sums_[{sum0}] = go;
@@ -311,23 +313,23 @@ fn keys(w: &mut String, a: &Masked, scale: &str, across: usize) {
             for (uint j = 0; j < {k}u; j++)
                 s = s + {q_load} * kv[j];
             for (uint j = 0; j < {n}u; j++)
-                gvdot = gvdot + g_[{g_at}] * vv[j];
+                gvdot = gvdot + grad_[{g_at}] * vv[j];
             float L = logs_[{log}];
             float go = sums_[{sum}];
             float p = expf(s * {scale} - L);
             float ds = p * (gvdot - go) * {scale};
             for (uint j = 0; j < {n}u; j++)
-                dvv[j] = dvv[j] + p * g_[{g_at}];
+                dvv[j] = dvv[j] + p * grad_[{g_at}];
             for (uint j = 0; j < {k}u; j++)
                 dkv[j] = dkv[j] + ds * {q_load};
         }}
     }}
     for (uint j = 0; j < {k}u; j++) {{
-        float *d = dk_ + {dk_at};
+        device float *d = dk_ + {dk_at};
         *d = {dk_add}dkv[j];
     }}
     for (uint j = 0; j < {n}u; j++) {{
-        float *d = dv_ + {dv_at};
+        device float *d = dv_ + {dv_at};
         *d = {dv_add}dvv[j];
     }}",
         q_load = load(q, "q", &at(q, "p_", "i", "j")),
