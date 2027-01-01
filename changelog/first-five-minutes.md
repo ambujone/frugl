@@ -1,1 +1,1 @@
-- The first commands of the cafe example name the next step: a missing table, a missing folder, a table without `--job` and a missing Ollama each say what to run.
+- The first commands of the cafe example name the next step: a missing table, a missing folder, a table without `--job` and a missing Ollama each say what to run. On Windows the table download is `curl.exe`.
