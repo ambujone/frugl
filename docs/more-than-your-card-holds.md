@@ -239,7 +239,7 @@ stop and a restart.
 ## Fine-tune on long texts of 80 pages
 
 frugl plans a LoRA step of Qwen3.5-4B on 32,768 tokens [within 13 GiB](memory-planning.md#texts-of-80-pages) of a 16 GB GPU, where it
-needed more than 70 GiB. This needs frugl 0.5.17 or newer. frugl does four things for it when no other plan fits:
+needed more than 70 GiB. Attention in pieces needs frugl 0.5.17 or newer. MLPs in pieces need the newest code. frugl does four things for it when no other plan fits:
 
 - **Attention in pieces.** `rows.rs` computes attention for 64 or more rows of queries at a time, forward and backward. It
   skips the keys that a causal mask hides. The gradients of the keys and values go on with the sums of the piece before
