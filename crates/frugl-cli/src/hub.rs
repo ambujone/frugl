@@ -538,6 +538,55 @@ const PIECE: &str = "piece";
 /// where four had 280.
 const CONNECTIONS: u64 = 4;
 
+/// Frees the hole before a piece. A Mac fills it when the file closes, and
+/// then a file that comes in pieces takes the room of every piece so far.
+#[cfg(unix)]
+fn keep_hole(file: &File, before: u64) {
+    use std::os::fd::AsRawFd;
+    // Both systems punch whole blocks of this size.
+    const BLOCK: u64 = 4096;
+    let len = before / BLOCK * BLOCK;
+    if len == 0 {
+        return;
+    }
+    let fd = file.as_raw_fd();
+    #[cfg(target_os = "macos")]
+    {
+        #[repr(C)]
+        struct Hole {
+            flags: u32,
+            reserved: u32,
+            offset: i64,
+            length: i64,
+        }
+        const F_PUNCHHOLE: i32 = 99;
+        unsafe extern "C" {
+            fn fcntl(fd: i32, cmd: i32, hole: *mut Hole) -> i32;
+        }
+        let mut hole = Hole {
+            flags: 0,
+            reserved: 0,
+            offset: 0,
+            length: len as i64,
+        };
+        // SAFETY: `file` is open for writing and `hole` names bytes before the
+        // piece, which this call only frees.
+        let _ = unsafe { fcntl(fd, F_PUNCHHOLE, &mut hole) };
+    }
+    #[cfg(target_os = "linux")]
+    {
+        const KEEP_SIZE: i32 = 0x01;
+        const PUNCH_HOLE: i32 = 0x02;
+        unsafe extern "C" {
+            fn fallocate(fd: i32, mode: i32, offset: i64, len: i64) -> i32;
+        }
+        // SAFETY: as on macOS.
+        let _ = unsafe { fallocate(fd, KEEP_SIZE | PUNCH_HOLE, 0, len as i64) };
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let _ = fd;
+}
+
 impl OneAtATime {
     /// Those of the weights that `index` names. `None` if all are here or if
     /// `index` is not that of a model that `frugl download` or `frugl new` got.
@@ -714,6 +763,9 @@ impl frugl_train::Files for OneAtATime {
             jobs.into_iter()
                 .try_for_each(|j| j.join().expect("a download does not panic"))
         })?;
+        // A Mac fills the hole before the piece when the file closes.
+        #[cfg(unix)]
+        keep_hole(&file, range.start);
         let from = File::open(&path).map_err(error)?;
         let hash = std::thread::spawn(move || {
             let mut hash = before;
