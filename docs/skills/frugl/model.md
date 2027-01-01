@@ -85,7 +85,7 @@ after you only repaired their program.
 - `rand(B, T)` and `randn(B, T)` give new random numbers in each step. `stop_gradient(x)` is `x.detach()`.
 - There is no `+=` and no `sigmoid` or `relu`. A ReLU is `max(x, 0.0)`.
 - There is no `while`. Use `where(x > 0.0, a, b)` to choose between the values of a tensor. `floor(l / 2)` is `l // 2` in Python.
-- All shapes are fixed and `reshape` takes no `-1`. `@` and `+` repeat an axis of size 1, so one key can serve all heads.
+- All shapes are fixed. One dim of `reshape` may be `-1`. `@` and `+` repeat an axis of size 1, so one key can serve all heads.
 - An optimizer such as Muon is written in the program. Its `step[M, N](p: f32[M, N], g, t)` sees the whole matrix and may use `@`. `optimizer AdamW(lr = 3e-3) with Muon(lr = 0.02) for up, down;` updates those params with Muon. See [optimizers that see the whole param](https://ambujone.github.io/frugl/language.md#optimizers-that-see-the-whole-param).
 
 The rest is in the [language reference](https://ambujone.github.io/frugl/language.md).

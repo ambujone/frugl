@@ -779,7 +779,7 @@ This is the full list, taken from `BUILTINS` in
 | `shift(x, n, axis)` | Moves `x` by `n` places toward the end of an axis and fills the first `n` places with 0. `n` is a compile-time integer of at least 0. The axis may be written `axis = k`. Use it for a causal convolution. Not allowed in `step`. |
 | `decay_mul(a, b, x, g)` `decay_solve(a, b, x, g)` | Sums over earlier steps with a decay, see [above](#recurrences-with-decay_mul-and-decay_solve). |
 | `conv2d(x, w, b, stride = S, padding = P)` | 2D convolution of images `[N, C, H, W]` with filters `[O, C, KH, KW]`, see [below](#convolutions-with-conv2d). `b`, `stride` and `padding` are optional. Not allowed in `step`. |
-| `reshape(x, d0, d1, ...)` | Same elements, new shape. Every dim is given: there is no `-1`. |
+| `reshape(x, d0, d1, ...)` | Same elements, new shape. One dim may be `-1`: that size is the number of elements divided by the other dims. |
 | `permute(x, a0, a1, ...)` | Reorders the axes, as `permute` does in PyTorch. |
 | `arange(n)` | `f32[n]` holding `0, 1, ..., n - 1`. |
 | `zeros(d0, d1, ...)` `ones(d0, d1, ...)` | An `f32` tensor of that shape full of 0 or 1. Each size is a compile-time integer. To give a tensor the shape of another, multiply it by `ones(...)`, as in `sink.reshape(1, H, 1, 1) * ones(B, H, T, 1)`. |
@@ -1663,7 +1663,7 @@ Language:
 - `conv2d` has no dilation and no groups. There is no pooling and no transposed
   convolution.
 - Reductions take one axis or all axes.
-- No strides or `-1` in `reshape`. An index takes one tensor.
+- No strides in `reshape`. An index takes one tensor.
 - `@` needs rank 2 or more on both sides. A vector must be reshaped first.
 - No dynamic shapes. Batch size and context length are fixed at compile
   time.
