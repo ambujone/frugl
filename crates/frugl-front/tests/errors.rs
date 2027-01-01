@@ -606,9 +606,9 @@ fn shape_and_dtype_mismatches() {
         "`@` needs float tensors of rank 2 or more, got f32[3]",
     );
     fails(
-        "fn f(x: f32[2, 3]) -> f32[2] { return softmax(x, 0); }",
-        "0); }",
-        "`softmax` supports only the last axis (-1)",
+        "fn f(x: f32[2, 3]) -> f32[2, 3] { return softmax(x, 2); }",
+        "2); }",
+        "axis 2 is out of range for f32[2,3], its axes are 0 to 1",
     );
     fails(
         "fn f(x: f32[2, 3], t: i32[3]) -> f32[2] { return cross_entropy(x, t); }",
@@ -2300,9 +2300,9 @@ fn dtypes_and_axes_say_what_to_write() {
             "axis 0 is out of range for f32[], a scalar has no axes",
         ),
         (
-            "softmax(x, 1)",
-            "1);",
-            "`softmax` supports only the last axis (-1), move axis 1 there with `permute`",
+            "softmax(x, 3)",
+            "3);",
+            "axis 3 is out of range for f32[2,3,4], its axes are 0 to 2",
         ),
         (
             "x.permute(1, 0)",
