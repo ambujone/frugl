@@ -239,7 +239,7 @@ stop and a restart.
 ## Fine-tune on long texts of 80 pages
 
 frugl plans a LoRA step of Qwen3.5-4B on 32,768 tokens [within 13 GiB](memory-planning.md#texts-of-80-pages) of a 16 GB GPU, where it
-needed more than 70 GiB. This needs frugl 0.5.17 or newer. frugl does three things for it when no other plan fits:
+needed more than 70 GiB. This needs frugl 0.5.17 or newer. frugl does four things for it when no other plan fits:
 
 - **Attention in pieces.** `rows.rs` computes attention for 64 or more rows of queries at a time, forward and backward. It
   skips the keys that a causal mask hides. The gradients of the keys and values go on with the sums of the piece before
@@ -247,3 +247,9 @@ needed more than 70 GiB. This needs frugl 0.5.17 or newer. frugl does three thin
 - **Forward values wait.** Those that the backward pass reads much later wait in the computer's memory, up to 1.5 times the
   budget, or as much as `--host-memory` says if nothing fits with that. They come back just before they are read.
 - **More recomputation.** The planner recomputes a quarter more of the layers at a time until the step fits.
+- **MLPs in pieces.** An MLP treats each token alone. So `tokens.rs` computes its widest values for some tokens after the
+  others, about 256 MiB of each at a time. The planner recomputes each piece right before its gradients, so no piece runs a
+  third time.
+
+Tests check that a model with its attention, its MLPs and its loss in pieces has the loss and the gradients of the whole step,
+bit for bit on the CPU.
