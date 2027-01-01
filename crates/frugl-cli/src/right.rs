@@ -163,6 +163,17 @@ pub fn calls_text(calls: &[ToolCall]) -> String {
     format!("[{}]", items.join(", "))
 }
 
+/// The reply `text` where the right answer is a tool call, with the `calls`
+/// that it makes. A reply that writes a list of calls as plain text makes none,
+/// so it is marked and does not count as one.
+pub fn reply_with_calls(text: String, calls: &[ToolCall]) -> String {
+    match calls {
+        [] if is_calls(&text) => format!("as plain text: {}", text.trim()),
+        [] => text,
+        _ => calls_text(calls),
+    }
+}
+
 /// Whether `given` calls the same tools with the same arguments as `right`.
 /// The order of the members of an argument object does not count. A reply
 /// that is no list of calls is wrong.
@@ -330,5 +341,20 @@ mod tests {
         let padded = calls_text(&[call("get_weather", r#"{"n": 12.50}"#)]);
         let plain_n = calls_text(&[call("get_weather", r#"{"n": 12.5}"#)]);
         assert!(same_calls(&padded, &plain_n), "{padded} {plain_n}");
+    }
+
+    /// A list of calls that the model wrote as plain text called no tool.
+    #[test]
+    fn a_call_written_as_plain_text_is_wrong() {
+        let made = [call("get_weather", r#"{"city": "Paris"}"#)];
+        let right = calls_text(&made);
+        assert!(same_calls(
+            &reply_with_calls("<tool_call>".into(), &made),
+            &right
+        ));
+        let plain = reply_with_calls(format!("{right}\n"), &[]);
+        assert!(!same_calls(&plain, &right), "{plain}");
+        assert!(plain.contains(&right), "{plain}");
+        assert_eq!(reply_with_calls("Hello.".into(), &[]), "Hello.");
     }
 }
