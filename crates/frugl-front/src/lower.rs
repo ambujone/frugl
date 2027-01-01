@@ -1823,7 +1823,7 @@ impl<'a> Lowerer<'a> {
                         .try_fold(1u64, |n, (_, &d)| n.checked_mul(d as u64));
                     let n = ty.elems() as u64;
                     match rest {
-                        Some(rest) if rest > 0 && n % rest == 0 => {
+                        Some(rest) if rest > 0 && n.is_multiple_of(rest) => {
                             shape[k] = (n / rest) as usize;
                         }
                         Some(rest) => {
