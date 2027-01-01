@@ -17032,5 +17032,22 @@ fn new_job_reads_call_logs() {
     assert!(written.contains("tool_calls"), "{written}");
     assert!(!written.contains("null"), "{written}");
     assert_eq!(all("tools").len(), 12);
+    // A later turn keeps an earlier assistant call with `"content": null`.
+    let turns = |i: usize| {
+        format!(
+            r#"{{"messages": [{{"role": "user", "content": "{}", "name": "n"}}, {{"role": "assistant", "content": null, "refusal": null, "tool_calls": [{{"id": "c1", "type": "function", "function": {{"name": "f", "arguments": "{{}}"}}}}]}}, {{"role": "tool", "tool_call_id": "c1", "name": "f", "content": "ok"}}], "tools": [{{"type": "function", "function": {{"name": "f"}}}}], "choices": [{{"message": {{"role": "assistant", "content": "{}"}}}}]}}"#,
+            asked(i),
+            reply(i)
+        )
+    };
+    let said = stdout(new("turns.jsonl", &file(&turns), "turns", &[]));
+    assert!(said.contains("Wrote "), "{said}");
+    let written = std::fs::read_to_string(dir.join("turns/train.jsonl")).unwrap()
+        + &std::fs::read_to_string(dir.join("turns/val.jsonl")).unwrap();
+    assert!(written.contains("tool_calls"), "{written}");
+    assert!(written.contains("tool_call_id"), "{written}");
+    assert!(!written.contains("null"), "{written}");
+    assert!(!written.contains("refusal"), "{written}");
+    assert_eq!(all("turns").len(), 12);
     std::fs::remove_dir_all(&dir).unwrap();
 }

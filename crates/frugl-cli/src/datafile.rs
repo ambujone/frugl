@@ -162,11 +162,16 @@ pub fn is_call(value: &Json) -> bool {
 }
 
 /// The conversation of a live call: the messages of the request and the reply.
-/// Extra fields of a logged reply, such as `refusal`, are left out so that
+/// Extra fields of a logged message, such as `refusal`, are left out so that
 /// training reads the same object as from a fine-tuning file.
 pub fn from_call(value: &Json) -> Result<Json, String> {
     let request = request_of(value)?;
-    let mut messages = asked_of(value, &request)?;
+    let asked = asked_of(value, &request)?;
+    let mut messages = asked
+        .iter()
+        .enumerate()
+        .map(|(i, m)| plain_message(m).map_err(|e| format!("message {}: {e}", i + 1)))
+        .collect::<Result<Vec<_>, _>>()?;
     messages.push(plain_reply(&reply_of(value)?)?);
     let mut members = vec![("messages".into(), Json::Arr(messages))];
     if let Some(tools) = tools_of_call(value, &request) {
@@ -261,23 +266,87 @@ fn message_in(choices: &Json, field: &str) -> Result<Json, String> {
 
 /// The reply `message` with only the fields that training reads.
 fn plain_reply(message: &Json) -> Result<Json, String> {
-    let Json::Obj(_) = message else {
+    let Json::Obj(members) = message else {
         return Err("\"message\" is not an object".into());
     };
-    let role = message
-        .get("role")
-        .cloned()
-        .unwrap_or_else(|| Json::Str("assistant".into()));
-    let mut members = vec![("role".into(), role)];
+    if message.get("role").is_some() {
+        return plain_message(message);
+    }
+    let mut with_role = vec![("role".into(), Json::Str("assistant".into()))];
+    with_role.extend(members.iter().cloned());
+    plain_message(&Json::Obj(with_role))
+}
+
+/// The message `message` with only the fields that training reads.
+fn plain_message(message: &Json) -> Result<Json, String> {
+    let Json::Obj(_) = message else {
+        return Err("not an object with a role and content".into());
+    };
+    let mut members = Vec::new();
+    if let Some(role) = message.get("role") {
+        members.push(("role".into(), role.clone()));
+    }
     // OpenAI writes `"content": null` on a reply that only calls tools.
     // Training reads a missing content then, and a string otherwise.
-    if let Some(Json::Str(text)) = message.get("content") {
-        members.push(("content".into(), Json::Str(text.clone())));
+    if let Some(text) = content_of(message)? {
+        members.push(("content".into(), Json::Str(text)));
     }
-    if let Some(calls) = message.get("tool_calls") {
+    let role = message.get("role").and_then(Json::as_str);
+    if role == Some("assistant")
+        && let Some(calls) = message.get("tool_calls")
+    {
         members.push(("tool_calls".into(), calls.clone()));
     }
+    if role == Some("tool") {
+        if let Some(id) = message.get("tool_call_id") {
+            members.push(("tool_call_id".into(), id.clone()));
+        }
+        if let Some(name) = message.get("name") {
+            members.push(("name".into(), name.clone()));
+        }
+    }
+    if let Some(weight) = message.get("weight") {
+        members.push(("weight".into(), weight.clone()));
+    }
     Ok(Json::Obj(members))
+}
+
+/// The text of `content`: a string, or the joined text of a list of text
+/// parts. `None` if content is missing or null. A picture is an error.
+fn content_of(message: &Json) -> Result<Option<String>, String> {
+    match message.get("content") {
+        None => Ok(None),
+        Some(Json::Str(text)) => Ok(Some(text.clone())),
+        Some(Json::Arr(parts)) => {
+            let mut text = String::new();
+            for part in parts {
+                match (
+                    part.get("type").and_then(Json::as_str),
+                    part.get("text").and_then(Json::as_str),
+                ) {
+                    (Some("text"), Some(part)) => text += part,
+                    (Some("image_url"), _) => {
+                        return Err(
+                            "`content` has a part of the type \"image_url\" and only text works here"
+                                .into(),
+                        );
+                    }
+                    (Some(kind), _) => {
+                        return Err(format!(
+                            "`content` has a part of the type {kind:?} and frugl learns only from text"
+                        ));
+                    }
+                    _ => {
+                        return Err(
+                            "`content` is a list of parts. Write their text as one string".into(),
+                        );
+                    }
+                }
+            }
+            Ok(Some(text))
+        }
+        Some(_) => Err("no `content` string".into()),
+    }
 }
 
 /// The tools of the call `value` or of its `request`, if it offered any.
@@ -579,6 +648,25 @@ mod tests {
         let messages = chat(&chat).unwrap();
         assert_eq!(messages.last().unwrap().tool_calls.len(), 1);
         assert!(messages.last().unwrap().content.is_empty());
+    }
+
+    /// A later turn of a tool log keeps an earlier call with `"content": null`.
+    #[test]
+    fn a_request_with_an_earlier_tool_call_is_kept() {
+        let call = r#"{"messages": [{"role": "user", "content": "a", "name": "n"}, {"role": "assistant", "content": null, "refusal": null, "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "f", "arguments": "{}"}}]}, {"role": "tool", "tool_call_id": "c1", "name": "f", "content": "ok"}], "tools": [{"type": "function"}], "choices": [{"message": {"role": "assistant", "content": "b"}}]}"#;
+        let chat = from_call(&json(call)).unwrap();
+        let written = chat.tojson();
+        assert!(!written.contains("null"), "{written}");
+        assert!(!written.contains("refusal"), "{written}");
+        assert!(!written.contains(r#""name": "n""#), "{written}");
+        assert!(written.contains("tool_calls"), "{written}");
+        assert!(written.contains("tool_call_id"), "{written}");
+        let messages = chat(&chat).unwrap();
+        assert_eq!(messages.len(), 4);
+        assert_eq!(messages[1].tool_calls.len(), 1);
+        assert!(messages[1].content.is_empty());
+        assert_eq!(messages[2].content, "ok");
+        assert_eq!(messages[3].content, "b");
     }
 
     /// A call with no reply names the field.
