@@ -147,6 +147,149 @@ pub fn chat(value: &Json) -> Result<Vec<Message>, String> {
     }
 }
 
+/// Whether `value` is a live call: the request and the reply sit in separate
+/// fields. A conversation that already ends with an answer is not one.
+pub fn is_call(value: &Json) -> bool {
+    if ends_with_answer(value.get("messages")) {
+        return false;
+    }
+    let asked = value.get("messages").is_some()
+        || value
+            .get("request")
+            .is_some_and(|r| matches!(r, Json::Obj(_) | Json::Str(_)));
+    let reply = value.get("choices").is_some() || value.get("response").is_some();
+    (asked && reply) || value.get("choices").is_some()
+}
+
+/// The conversation of a live call: the messages of the request and the reply.
+/// Extra fields of a logged reply, such as `refusal`, are left out so that
+/// training reads the same object as from a fine-tuning file.
+pub fn from_call(value: &Json) -> Result<Json, String> {
+    let request = request_of(value)?;
+    let mut messages = asked_of(value, &request)?;
+    messages.push(plain_reply(&reply_of(value)?)?);
+    let mut members = vec![("messages".into(), Json::Arr(messages))];
+    if let Some(tools) = tools_of_call(value, &request) {
+        members.push(("tools".into(), tools));
+    }
+    Ok(Json::Obj(members))
+}
+
+/// Whether the list `messages` ends with a reply of the assistant.
+fn ends_with_answer(messages: Option<&Json>) -> bool {
+    let parsed = match messages {
+        Some(Json::Str(s)) => Json::parse(s.as_bytes()).ok(),
+        Some(other) => Some(other.clone()),
+        None => None,
+    };
+    let Some(Json::Arr(list)) = parsed else {
+        return false;
+    };
+    list.last()
+        .and_then(|m| m.get("role"))
+        .and_then(Json::as_str)
+        == Some("assistant")
+}
+
+/// `value` if it is already JSON, or the JSON in its text. Log writers
+/// sometimes store a list or an object as a string.
+fn parsed(value: &Json, field: &str) -> Result<Json, String> {
+    match value {
+        Json::Str(s) => Json::parse(s.as_bytes())
+            .map_err(|_| format!("{field:?} is not JSON that frugl can read")),
+        other => Ok(other.clone()),
+    }
+}
+
+/// The request object of a call, or `value` if the messages sit at the top.
+fn request_of(value: &Json) -> Result<Json, String> {
+    match value.get("request") {
+        Some(request) => parsed(request, "request"),
+        None => Ok(value.clone()),
+    }
+}
+
+/// The messages of the request `request` of the call `value`.
+fn asked_of(value: &Json, request: &Json) -> Result<Vec<Json>, String> {
+    let (field, messages) = match request.get("messages") {
+        Some(messages) => {
+            let field = match value.get("request") {
+                Some(_) => "request.messages",
+                None => "messages",
+            };
+            (field, messages)
+        }
+        None if value.get("request").is_some() => {
+            return Err("\"request\" has no list called \"messages\"".into());
+        }
+        None => return Err("there is no list called \"messages\"".into()),
+    };
+    match parsed(messages, field)? {
+        Json::Arr(list) => Ok(list),
+        _ => Err(format!("{field:?} is not a list")),
+    }
+}
+
+/// The reply of the call `value`.
+fn reply_of(value: &Json) -> Result<Json, String> {
+    if let Some(choices) = value.get("choices") {
+        return message_in(choices, "choices");
+    }
+    let Some(response) = value.get("response") else {
+        return Err("there is no reply in \"choices\"".into());
+    };
+    let response = parsed(response, "response")?;
+    match response.get("choices") {
+        Some(choices) => message_in(choices, "response.choices"),
+        None => Err("\"response\" has no list called \"choices\"".into()),
+    }
+}
+
+/// The message of the first choice in `choices`.
+fn message_in(choices: &Json, field: &str) -> Result<Json, String> {
+    let Json::Arr(list) = parsed(choices, field)? else {
+        return Err(format!("{field:?} is not a list"));
+    };
+    let Some(first) = list.first() else {
+        return Err(format!("{field:?} is empty"));
+    };
+    first
+        .get("message")
+        .cloned()
+        .ok_or_else(|| format!("{field}[0] has no object called \"message\""))
+}
+
+/// The reply `message` with only the fields that training reads.
+fn plain_reply(message: &Json) -> Result<Json, String> {
+    let Json::Obj(_) = message else {
+        return Err("\"message\" is not an object".into());
+    };
+    let role = message
+        .get("role")
+        .cloned()
+        .unwrap_or_else(|| Json::Str("assistant".into()));
+    let mut members = vec![("role".into(), role)];
+    if let Some(content) = message.get("content") {
+        members.push(("content".into(), content.clone()));
+    }
+    if let Some(calls) = message.get("tool_calls") {
+        members.push(("tool_calls".into(), calls.clone()));
+    }
+    Ok(Json::Obj(members))
+}
+
+/// The tools of the call `value` or of its `request`, if it offered any.
+fn tools_of_call(value: &Json, request: &Json) -> Option<Json> {
+    let tools = value
+        .get("tools")
+        .or_else(|| request.get("tools"))
+        .or_else(|| value.get("model_parameters").and_then(|p| p.get("tools")))?;
+    match tools {
+        Json::Arr(list) if !list.is_empty() => Some(tools.clone()),
+        _ => None,
+    }
+}
+
 /// The tools of the conversation `value`, which tell apart rows with the same
 /// messages. Empty if it has none.
 pub fn offered(value: &Json) -> String {
@@ -369,4 +512,65 @@ pub fn shuffled(mut items: Vec<usize>) -> Vec<usize> {
         items.swap(i, j);
     }
     items
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn json(text: &str) -> Json {
+        Json::parse(text.as_bytes()).unwrap()
+    }
+
+    fn chat_of(text: &str) -> String {
+        from_call(&json(text)).unwrap().tojson()
+    }
+
+    /// A training conversation is not a call, even with other fields.
+    #[test]
+    fn a_training_conversation_is_no_call() {
+        let chat = json(
+            r#"{"messages": [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}]}"#,
+        );
+        assert!(!is_call(&chat));
+        let with_choices = json(
+            r#"{"messages": [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}], "choices": [{"message": {"role": "assistant", "content": "c"}}]}"#,
+        );
+        assert!(!is_call(&with_choices));
+    }
+
+    /// Each accepted call becomes the request messages plus the reply.
+    #[test]
+    fn a_call_becomes_the_conversation_that_training_reads() {
+        let openai = r#"{"messages": [{"role": "user", "content": "a"}], "choices": [{"message": {"role": "assistant", "content": "b", "refusal": null}}]}"#;
+        assert!(is_call(&json(openai)));
+        assert_eq!(
+            chat_of(openai),
+            r#"{"messages": [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}]}"#
+        );
+        let nested = r#"{"request": {"messages": [{"role": "user", "content": "a"}]}, "response": {"choices": [{"message": {"content": "b"}}]}}"#;
+        assert_eq!(
+            chat_of(nested),
+            r#"{"messages": [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}]}"#
+        );
+        let litellm = r#"{"messages": [{"role": "user", "content": "a"}], "response": {"choices": [{"message": {"role": "assistant", "content": "b"}}]}, "model": "gpt"}"#;
+        assert_eq!(
+            chat_of(litellm),
+            r#"{"messages": [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}]}"#
+        );
+    }
+
+    /// A call with no reply names the field.
+    #[test]
+    fn a_call_with_no_reply_names_the_field() {
+        let empty = json(r#"{"messages": [{"role": "user", "content": "a"}], "choices": []}"#);
+        assert_eq!(from_call(&empty).unwrap_err(), "\"choices\" is empty");
+        let none = json(
+            r#"{"request": {"messages": [{"role": "user", "content": "a"}]}, "response": {}}"#,
+        );
+        assert_eq!(
+            from_call(&none).unwrap_err(),
+            "\"response\" has no list called \"choices\""
+        );
+    }
 }
