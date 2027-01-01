@@ -1719,24 +1719,19 @@ impl<'a> Writer<'a> {
                 },
             },
             ExprKind::Neg(x) => format!("-{}", self.prec(x, UNARY)),
-            ExprKind::Not(x) if matches!(self.kind(x), Kind::Tensor(DType::Bool)) => {
-                return (format!("torch.logical_not({})", self.expr(x)), POSTFIX);
+            ExprKind::Not(x) if self.is_mask(x) => {
+                let x = self.mask(x, UNARY);
+                return (format!("~{x}"), UNARY);
             }
             ExprKind::Not(x) => return (format!("not {}", self.prec(x, NOT)), NOT),
-            ExprKind::Binary(op, l, r)
-                if matches!(op, BinOp::And | BinOp::Or)
-                    && (matches!(self.kind(l), Kind::Tensor(DType::Bool))
-                        || matches!(self.kind(r), Kind::Tensor(DType::Bool))) =>
+            // `&` and `|` of PyTorch take a condition on numbers on one side.
+            // They bind tighter than comparisons, so those get brackets.
+            ExprKind::Binary(op @ (BinOp::And | BinOp::Or), l, r)
+                if self.is_mask(l) || self.is_mask(r) =>
             {
-                let name = if *op == BinOp::And {
-                    "logical_and"
-                } else {
-                    "logical_or"
-                };
-                return (
-                    format!("torch.{name}({}, {})", self.expr(l), self.expr(r)),
-                    POSTFIX,
-                );
+                let symbol = if *op == BinOp::And { "&" } else { "|" };
+                let (l, r) = (self.prec(l, ADD), self.prec(r, ADD));
+                return (format!("{l} {symbol} {r}"), OR);
             }
             ExprKind::Binary(op, l, r) => {
                 if matches!(op, BinOp::And | BinOp::Or)
@@ -1864,6 +1859,25 @@ impl<'a> Writer<'a> {
         (text, level)
     }
 
+    /// Whether `e` is a bool tensor in some call or turn.
+    fn is_mask(&self, e: &Expr) -> bool {
+        let tensor = |v: &Value| matches!(v, Value::Tensor { .. });
+        self.a.values(e.span).iter().any(tensor)
+    }
+
+    /// The condition `e` as a tensor, also where it is only about numbers.
+    fn mask(&mut self, e: &'a Expr, min: u8) -> String {
+        let joined = matches!(
+            e.kind,
+            ExprKind::Not(_) | ExprKind::Binary(BinOp::And | BinOp::Or, ..)
+        );
+        match self.kind(e) {
+            Kind::Tensor(_) => self.prec(e, min),
+            _ if joined && self.is_mask(e) => self.prec(e, min),
+            _ => format!("torch.as_tensor({})", self.expr(e)),
+        }
+    }
+
     /// Whether `e` can be written without knowing its type, which frugl does
     /// not tell for the side of an `and` or `or` that it never evaluates.
     fn is_plain(&self, e: &Expr) -> bool {
@@ -1872,7 +1886,7 @@ impl<'a> Writer<'a> {
             plain &= match &e.kind {
                 ExprKind::Name(n) => self.kind(e) != Kind::Mixed || self.consts.contains_key(&**n),
                 ExprKind::Binary(op, ..) => !matches!(op, BinOp::Div | BinOp::Pow | BinOp::MatMul),
-                ExprKind::Int(_) | ExprKind::Neg(_) | ExprKind::Not(_) => true,
+                ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Neg(_) | ExprKind::Not(_) => true,
                 _ => false,
             }
         });
@@ -2016,7 +2030,7 @@ impl<'a> Writer<'a> {
                 format!("nn.functional.dropout({x}, {p}, {})", self.training)
             }
             "where" => {
-                let c = self.expr(pos[0]);
+                let c = self.mask(pos[0], OR);
                 let of = |e: &Expr| match self.kind(e) {
                     Kind::Tensor(d) => Some(d),
                     _ => None,
