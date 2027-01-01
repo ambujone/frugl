@@ -1,0 +1,1 @@
+- Write a grouped or depthwise convolution with `conv2d(x, w, groups = G)`. The filters are `[O, C/G, KH, KW]` and `groups = C` gives each channel its own filter.
