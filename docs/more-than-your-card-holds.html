@@ -30,7 +30,7 @@ try { look(localStorage.getItem("guides-look")); } catch {}</script>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="guides.css">
 <script src="guides.js" defer></script>
-<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Run and train an LLM larger than your GPU memory", "description": "Run a model of 18.37 GiB on 13 GiB of a graphics card. Weights, experts and optimizer states wait in the memory of your computer until the card needs them.", "url": "https://ambujone.github.io/frugl/more-than-your-card-holds.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/more-than-your-card-holds.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T09:09:50Z", "dateModified": "2027-01-01T01:05:55+07:00", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Run and train an LLM larger than your GPU memory", "item": "https://ambujone.github.io/frugl/more-than-your-card-holds.html"}]}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Run and train an LLM larger than your GPU memory", "description": "Run a model of 18.37 GiB on 13 GiB of a graphics card. Weights, experts and optimizer states wait in the memory of your computer until the card needs them.", "url": "https://ambujone.github.io/frugl/more-than-your-card-holds.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/more-than-your-card-holds.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T09:09:50Z", "dateModified": "2027-01-01T21:09:35+07:00", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Run and train an LLM larger than your GPU memory", "item": "https://ambujone.github.io/frugl/more-than-your-card-holds.html"}]}]}</script>
 </head>
 <body>
 <a class="skip" href="#text">Go to the text</a>
@@ -260,7 +260,7 @@ stop and a restart.</p>
 <a id="texts-of-80-pages"></a>
 <h2 id="fine-tune-on-long-texts-of-80-pages">Fine-tune on long texts of 80 pages <a class="at" href="#fine-tune-on-long-texts-of-80-pages" aria-label="Link to this part"></a></h2>
 <p>frugl plans a LoRA step of Qwen3.5-4B on 32,768 tokens <a href="memory-planning.html#texts-of-80-pages">within 13 GiB</a> of a 16 GB GPU, where it
-needed more than 70 GiB. This needs frugl 0.5.17 or newer. frugl does three things for it when no other plan fits:</p>
+needed more than 70 GiB. Attention in pieces needs frugl 0.5.17 or newer. MLPs in pieces need the newest code. frugl does four things for it when no other plan fits:</p>
 <ul>
 <li><strong>Attention in pieces.</strong> <code>rows.rs</code> computes attention for 64 or more rows of queries at a time, forward and backward. It
 skips the keys that a causal mask hides. The gradients of the keys and values go on with the sums of the piece before
@@ -268,13 +268,18 @@ skips the keys that a causal mask hides. The gradients of the keys and values go
 <li><strong>Forward values wait.</strong> Those that the backward pass reads much later wait in the computer's memory, up to 1.5 times the
 budget, or as much as <code>--host-memory</code> says if nothing fits with that. They come back just before they are read.</li>
 <li><strong>More recomputation.</strong> The planner recomputes a quarter more of the layers at a time until the step fits.</li>
+<li><strong>MLPs in pieces.</strong> An MLP treats each token alone. So <code>tokens.rs</code> computes its widest values for some tokens after the
+others, about 256 MiB of each at a time. The planner recomputes each piece right before its gradients, so no piece runs a
+third time.</li>
 </ul>
+<p>Tests check that a model with its attention, its MLPs and its loss in pieces has the loss and the gradients of the whole step,
+bit for bit on the CPU.</p>
 <nav class="ends" aria-label="Other guides">
 <a href="run-in-4-bits.html"><span>Next guide</span><strong>8 and 4 bits</strong></a>
 <a href="memory-planning.html"><span>Guide before</span><strong>Plan the memory</strong></a>
 </nav>
 <footer>
-<p>Last change on <time datetime="2027-01-01T01:05:55+07:00">1 January 2027</time>. <a href="more-than-your-card-holds.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/more-than-your-card-holds.md">correct it on GitHub</a>.</p>
+<p>Last change on <time datetime="2027-01-01T21:09:35+07:00">1 January 2027</time>. <a href="more-than-your-card-holds.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/more-than-your-card-holds.md">correct it on GitHub</a>.</p>
 <p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
 </main>

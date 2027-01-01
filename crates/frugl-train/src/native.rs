@@ -1333,16 +1333,18 @@ impl Trainer {
         // Evaluation runs in the arena of the step. If that computes the
         // logits in pieces or never whole, whole ones may not fit. Only a
         // sampler without a KV cache reads them from this model. On a long text
-        // the scores of attention may not fit either.
+        // the scores of attention may not fit either, nor the widest values of a
+        // layer.
         let over = |fwd: &Planned| fwd.1.layout.transient_bytes > at.transient_bytes;
         if (self.kv.is_ok() || !text) && over(&fwd) {
             let mut loss = self.inexact.as_ref().unwrap_or(evaluates).clone();
             loss.outputs.retain(|o| o.name != LOGITS);
             let loss = frugl_plan::pieces(&loss).map_or(loss, |(g, _)| g);
-            for rows in [false, true] {
-                let cut = match rows {
-                    true => frugl_plan::rows(&loss).map(|(g, _)| g),
-                    false => Some(loss.clone()),
+            for cut in 0..3 {
+                let cut = match cut {
+                    0 => Some(loss.clone()),
+                    1 => frugl_plan::rows(&loss).map(|(g, _)| g),
+                    _ => frugl_plan::narrow(&loss).map(|(g, ..)| g),
                 };
                 let Some(g) = cut.filter(|_| over(&fwd)) else {
                     continue;
@@ -2118,6 +2120,9 @@ impl Trainer {
         start: Option<Start>,
         log: &mut dyn FnMut(&crate::Log),
     ) -> Result<NativeRun<'a>, String> {
+        // What the plan of a long text took is free by now, but glibc keeps
+        // gigabytes of it.
+        crate::sys::trim_heap();
         // A run that resumes or starts from given params sets every param
         // and state, so it draws none. Each goes into the arena as soon as
         // it is made, so the run holds at most one more tensor than the

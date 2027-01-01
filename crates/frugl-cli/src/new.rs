@@ -193,6 +193,18 @@ pub fn new(path: &str, args: &[String]) -> Result<(), String> {
     println!("wrote {}", out.display());
     // On stderr, as scripts read what was written.
     crate::warn_unseen(&config);
+    // Only a context that was asked for: the default fits the smallest models.
+    let asked = args.iter().any(|a| a == "--context");
+    if let Ok(Some(n)) = frugl_train::hf_longest(&config)
+        && asked
+        && n < o.context
+    {
+        eprintln!(
+            "warning: {path} is made for texts of up to {n} tokens, not {}. Write --context {n} \
+             or take a model for longer texts",
+            o.context
+        );
+    }
     eprintln!("{}", new_next(out, &o, images, further));
     Ok(())
 }

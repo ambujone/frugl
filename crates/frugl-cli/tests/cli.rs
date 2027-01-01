@@ -5215,6 +5215,30 @@ fn new_asks_python_for_a_model_of_another_family() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A context that is longer than the texts that the model is made for gives a program
+/// and a warning.
+#[test]
+fn new_warns_of_a_context_longer_than_the_model_is_made_for() {
+    let dir = std::env::temp_dir().join(format!("frugl-new-longer-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (config, out) = (dir.join("config.json"), dir.join("m.frugl"));
+    let text = r#"{"architectures": ["Qwen3ForCausalLM"], "model_type": "qwen3",
+        "hidden_act": "silu", "hidden_size": 64, "intermediate_size": 128, "head_dim": 16,
+        "num_attention_heads": 4, "num_hidden_layers": 2, "num_key_value_heads": 2,
+        "max_position_embeddings": 40960, "rms_norm_eps": 1e-6, "rope_theta": 1000000,
+        "attention_bias": false, "tie_word_embeddings": true, "vocab_size": 512}"#;
+    std::fs::write(&config, text).unwrap();
+    for (context, warns) in [("40960", false), ("65536", true)] {
+        let paths = [&config, &out].map(|p| p.to_str().unwrap());
+        let run = frugl(&["new", paths[0], "--context", context, "-o", paths[1]]);
+        assert!(run.status.success(), "{run:?}");
+        let said = String::from_utf8(run.stderr).unwrap();
+        let word = "is made for texts of up to 40960 tokens, not 65536. Write --context 40960";
+        assert_eq!(said.contains(word), warns, "{said}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A multimodal class that no test of frugl ran gives a program and a warning.
 #[test]
 fn new_warns_of_a_class_that_no_test_ran() {

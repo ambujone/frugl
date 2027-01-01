@@ -191,6 +191,9 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         None => frugl_plan::fit_for(&g, budget, allow, target).map_err(|e| format!("{at}: {e}")),
     })?;
     print!("{}", fit.plan_text(budget));
+    if let Some(note) = slow_pieces(&fit) {
+        eprintln!("{note}");
+    }
     if let Some(note) = passes_through(memory, &fit) {
         println!("{note}");
     }
@@ -304,6 +307,9 @@ fn plan_devices(
             let fit = whole.map_err(|e| format!("{at}: {e}"))?;
             println!("{path}: a copy of the step on each of {devices} GPUs");
             print!("{}", fit.plan_text(budget));
+            if let Some(note) = slow_pieces(&fit) {
+                eprintln!("{note}");
+            }
             let (total, outside) = print_run(&at, budget, &t, &fit)?;
             println!("{}{}", on_cuda(total, outside), sums_in_host(&fit, devices));
             if !why.is_empty() {
@@ -457,6 +463,20 @@ fn held_twice(copy: &Fit) -> String {
 /// without experts runs several times as fast, but its step computes so much
 /// more for each byte of weights that the copies hardly count.
 const T4_FLOPS: f64 = 2e12;
+
+/// The warning about a step that computes its MLPs for some tokens at a time, which
+/// can take hours.
+pub fn slow_pieces(fit: &Fit) -> Option<String> {
+    fit.tokens?;
+    let waits = fit.hosted.as_ref().map_or(0.0, |h| h.waits);
+    let time = Duration::from_secs_f64(fit.flops as f64 / T4_FLOPS + waits);
+    Some(format!(
+        "warning: the text is so long that the step fits only with its MLPs in pieces of tokens, \
+         which frugl takes as a last resort. By its operations a step takes {} or more on a Tesla \
+         T4. Write a shorter context or a larger --budget for faster steps",
+        train::about(time)
+    ))
+}
 
 /// How many rows two GPUs that each train `copy` get through in the time in
 /// which the two halves of a split, which run one after the other, get
@@ -717,6 +737,26 @@ mod tests {
         let m = frugl_front::compile(&src).unwrap();
         let text = include_str!("../../../examples/tiny/rhymes.txt");
         frugl_train::Trainer::from_texts(&m, &[text, text]).unwrap()
+    }
+
+    /// A step with its MLPs in pieces says how long it takes, and no other does.
+    #[test]
+    fn a_step_in_pieces_of_tokens_warns_with_its_time() {
+        let m = frugl_front::compile(include_str!("../../../examples/tiny/tiny.frugl")).unwrap();
+        let mut fit = frugl_plan::fit(&m.graph, None, Allow::default()).unwrap();
+        assert_eq!(slow_pieces(&fit), None);
+        fit.tokens = Some(frugl_plan::Tokens {
+            count: 12,
+            cut: 36,
+            whole: 3 << 30,
+            piece: 1 << 28,
+        });
+        fit.flops = 9_360_000_000_000_000;
+        let note = slow_pieces(&fit).unwrap();
+        assert!(
+            note.contains("about 78 minutes or more on a Tesla T4"),
+            "{note}"
+        );
     }
 
     /// Weights wait in host memory on both GPUs while that trains more rows a

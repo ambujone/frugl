@@ -10,7 +10,7 @@ use crate::options::{
 };
 use crate::plan::{
     OnTwo, budget_place, check_free, fit_run, noting_slow_plan, on_cuda, on_two, on_two_cards,
-    room_on_gpu, sums_in_host,
+    room_on_gpu, slow_pieces, sums_in_host,
 };
 use crate::program::{program_dir, step_weights, warn};
 use crate::right::question;
@@ -595,6 +595,9 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         }
         if let Some(d) = fit.describe() {
             println!("{d}");
+        }
+        if let Some(note) = slow_pieces(&fit) {
+            interrupt::tell(&note);
         }
         if let (Some(step), false, false) = (&unfitted, asked, own.is_some()) {
             let command = format!("frugl plan {}{}", shell_arg(path), choices::same(args));
@@ -2489,7 +2492,7 @@ fn first_broken<'a, F: frugl_interp::Float>(
 }
 
 /// `time` in words, for a wait.
-fn about(time: Duration) -> String {
+pub fn about(time: Duration) -> String {
     let secs = time.as_secs_f64().ceil();
     match secs {
         s if s < 5.0 => "a few seconds".into(),

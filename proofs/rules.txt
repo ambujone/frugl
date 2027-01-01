@@ -211,7 +211,7 @@ rows-in-one-kernel bits proved
 attention-in-parts bits proved
   if: a part starts at 0, ends before the next part and all parts are equally far apart
   code: crates/frugl-sched/src/parts.rs digits gcd inner inside iterations runs_in ways
-  code: crates/frugl-sched/src/parts.rs split large of part extents loops shift matrices in_parts never_in_parts scores
+  code: crates/frugl-sched/src/parts.rs split runs large of part extents loops shift matrices in_parts never_in_parts scores
   test: crates/frugl-sched/tests/schedule.rs the_heads_of_one_sequence_are_split_on_cuda
   test: crates/frugl-sched/src/parts.rs parts_run_each_iteration_once
 
@@ -249,8 +249,14 @@ rows-in-pieces bits proved
 
 attention-in-rows real shapes
   if: the keys left out are hidden from every row of the piece. In C with the portable GEMM the sums add in the same order, so the bits differ only where a sum is -0 or a value is not finite
-  code: crates/frugl-plan/src/rows.rs all back copy hide mask of push rows rows_of run seen slice whole wide
+  code: crates/frugl-plan/src/rows.rs attention back hide mask of rows rows_of rows_with seen wide
+  code: crates/frugl-plan/src/runs.rs all before both_ways copy push readers reshape slice whole
   test: crates/frugl-rewrites/tests/rewrites/graphs.rs attention_in_rows
+
+layers-in-rows bits shapes
+  if: every op of the cut treats each row of tokens alone, the sums are f32 and the GEMM adds in the order of k, as the portable one does
+  code: crates/frugl-plan/src/tokens.rs by_row free grow is_weight kind layer narrow of tokens tokens_of
+  test: crates/frugl-rewrites/tests/rewrites/graphs.rs layers_in_rows
 
 weights-in-bf16 close shapes
   if: each param is rounded to bf16 where it is stored, also after its update, only when asked for or to fit a budget
@@ -787,12 +793,12 @@ no-rewrite
   code: crates/frugl-codegen-c/src/frugl_rt.h frugl_rng_seed frugl_rows_fn frugl_save
   code: crates/frugl-codegen-c/src/frugl_rt.h frugl_tensor_info frugl_turn frugl_walk frugl_work
   code: crates/frugl-codegen-c/src/frugl_rt.h frugl_worker_main
-  code: crates/frugl-codegen-cuda/src/lib.rs b_is_weights b_of backward by_frozen columns emit
+  code: crates/frugl-codegen-cuda/src/lib.rs b_of backward by_frozen columns emit
   code: crates/frugl-codegen-cuda/src/lib.rs emit_sending emit_with error frozen held scaled
   code: crates/frugl-codegen-cuda/src/lib.rs fetch gemm half halves header host_half host_limit
   code: crates/frugl-codegen-cuda/src/lib.rs inner kernel_name kernels kernels_file launch launches
   code: crates/frugl-codegen-cuda/src/lib.rs link_kernels of_b overlap reported rows scatters
-  code: crates/frugl-codegen-cuda/src/lib.rs stores wide_bytes
+  code: crates/frugl-codegen-cuda/src/lib.rs stores weights wide_bytes
   code: crates/frugl-codegen-metal/src/lib.rs columns describe emit emit_with groups inner launch
   code: crates/frugl-codegen-metal/src/lib.rs launches placement scatters
   code: crates/frugl-codegen-wgsl/src/lib.rs emit inner launch prelude scatters workgroups
@@ -812,14 +818,15 @@ no-rewrite
   code: crates/frugl-codegen-cuda/src/lib.rs check_dims float matrix
   code: crates/frugl-codegen-wgsl/src/lib.rs memory narrow put put_part word work
   code: crates/frugl-plan/src/cut.rs find of reads recomputed side stops tiers vertex
-  code: crates/frugl-plan/src/fit.rs checked cut_apart end fit_apart leave_with prepare_unchecked short
+  code: crates/frugl-plan/src/fit.rs checked cut_apart end fit_apart leave_with prepare_unchecked scores_alone
   code: crates/frugl-plan/src/fit.rs stops_of try_waiting verify whole
   code: crates/frugl-sched/src/schedule.rs nodes
   code: crates/frugl-sched/src/shared.rs stores_once
   code: crates/frugl-sched/src/spans.rs bytes_on_disk most_in_memory moves parts_on_disk
   code: crates/frugl-train/src/short.rs unit
-  code: crates/frugl-plan/src/fit.rs copies_early fit_long for_long last_resort is_long layers places widest
+  code: crates/frugl-plan/src/fit.rs copies_early fit_long fit_longs for_long last_resort is_long layers places widest too_big
   code: crates/frugl-plan/src/fit/choices.rs beats bytes frozen_bytes leanest of of_loop seconds smaller
   code: crates/frugl-plan/src/fit/choices.rs smallest_bytes time worth
   code: crates/frugl-plan/src/host.rs values_at_peak weights
   code: crates/frugl-plan/src/rows.rs fmt
+  code: crates/frugl-plan/src/tokens.rs fmt

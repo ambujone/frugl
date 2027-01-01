@@ -2,6 +2,7 @@
 
 use crate::live::{Interval, Liveness, liveness};
 use frugl_sched::{Arena, BufferId, KernelProgram, Layout, Target};
+use std::collections::BTreeMap;
 
 /// A layout and the liveness it was planned from.
 #[derive(Clone, PartialEq, Debug)]
@@ -167,8 +168,9 @@ const BLOCK: usize = 128;
 /// blocks of time that it lives in.
 struct Taken {
     blocks: Vec<Block>,
-    /// The offset, the end and the times of each buffer, by offset.
-    all: Vec<(u64, u64, Interval)>,
+    /// The end and the times of each buffer, by its offset and how many were
+    /// placed before it.
+    all: BTreeMap<(u64, usize), (u64, Interval)>,
 }
 
 /// What the placed buffers take during [`BLOCK`] times.
@@ -184,7 +186,7 @@ impl Taken {
     fn new(times: usize) -> Taken {
         Taken {
             blocks: vec![Block::default(); times.div_ceil(BLOCK)],
-            all: Vec::new(),
+            all: BTreeMap::new(),
         }
     }
 
@@ -194,9 +196,9 @@ impl Taken {
     fn best(&self, size: u64, iv: Interval) -> u64 {
         let (first, last) = (iv.first / BLOCK, iv.last / BLOCK);
         // Many blocks hold a long buffer many times.
-        if last - first > 3 {
-            let all = self.all.iter().filter(|x| x.2.overlaps(iv));
-            return smallest_gap(size, all.map(|x| (x.0, x.1)));
+        if last - first > 3.max(self.blocks.len() / 16) {
+            let all = self.all.iter().filter(|x| x.1.1.overlaps(iv));
+            return smallest_gap(size, all.map(|x| (x.0.0, x.1.0)));
         }
         let mut taken: Vec<(u64, u64)> = Vec::new();
         for block in &self.blocks[first..=last] {
@@ -209,8 +211,7 @@ impl Taken {
     }
 
     fn add(&mut self, off: u64, end: u64, iv: Interval) {
-        let at = self.all.partition_point(|x| x.0 <= off);
-        self.all.insert(at, (off, end, iv));
+        self.all.insert((off, self.all.len()), (end, iv));
         let (first, last) = (iv.first / BLOCK, iv.last / BLOCK);
         for (b, block) in (first..).zip(&mut self.blocks[first..=last]) {
             if iv.first > b * BLOCK || iv.last < (b + 1) * BLOCK - 1 {
@@ -269,8 +270,8 @@ mod tests {
                 let last = (first + random(long)).min(times - 1);
                 let iv = Interval { first, last };
                 let size = 16 * (1 + random(if i % 3 == 0 { 400 } else { 9 })) as u64;
-                let all = taken.all.iter().filter(|x| x.2.overlaps(iv));
-                let off = smallest_gap(size, all.map(|x| (x.0, x.1)));
+                let all = taken.all.iter().filter(|x| x.1.1.overlaps(iv));
+                let off = smallest_gap(size, all.map(|x| (x.0.0, x.1.0)));
                 assert_eq!(taken.best(size, iv), off, "buffer {i} of {times} times");
                 taken.add(off, off + size, iv);
             }
