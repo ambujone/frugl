@@ -107,19 +107,6 @@ fn place[N, C, H, W](x: f32[N, C, H, W], i: int, j: int, s: int, h: int, w: int)
   return x[:, :, i:i + h * s, j:j + w * s].reshape(N, C, h, s, w, s)[:, :, :, 0, :, 0];
 }
 ";
-const MAX_POOL: &str = "
-// The largest number of each window of `k` by `k`.
-fn max_pool[N, C, H, W](x: f32[N, C, H, W], k: int, s: int, h: int, w: int) -> f32[N, C, h, w] {
-  var y = place(x, 0, 0, s, h, w);
-  for i in 0..k {
-    for j in 0..k {
-      let z = place(x, i, j, s, h, w);
-      y = where(z > y, z, y);
-    }
-  }
-  return y;
-}
-";
 const DEPTHWISE: &str = "
 // A convolution with one filter of its own for each channel.
 fn depthwise[N, C, H, W, K](
@@ -2349,17 +2336,15 @@ impl<'j> Writer<'j> {
                 if pair("dilation", 1)? != 1 {
                     return Err("frugl has no dilation".into());
                 }
-                let (h2, w2) = (shape[2], shape[3]);
-                let after = (h2 * s + k).max(w2 * s + k) - 1;
-                let after = after.saturating_sub(h.min(w) + p);
-                let y = pad(self, &x.expr, p, after, f32::MIN as f64);
-                self.call(PLACE);
-                self.call(MAX_POOL);
-                Ok(join(
-                    ATOM,
-                    &format!("max_pool({{}}, {k}, {s}, {h2}, {w2})"),
-                    &[(&y, SUM)],
-                ))
+                let mut form = format!("max_pool({{}}, {k}");
+                if s != k {
+                    form += &format!(", stride = {s}");
+                }
+                if p != 0 {
+                    form += &format!(", padding = {p}");
+                }
+                form += ")";
+                Ok(join(ATOM, &form, &[(&x.expr, SUM)]))
             }
             "conv_transpose2d" => {
                 let f = self.whole(op, "weight")?;
