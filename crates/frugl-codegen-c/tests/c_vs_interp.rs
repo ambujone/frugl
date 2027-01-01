@@ -21,7 +21,7 @@ use frugl_ir::{
 };
 use frugl_plan::{Tier, choose, rewrite};
 use frugl_sched::{
-    Gemm, Kernel, KernelBody, KernelProgram, Layout, Target, schedule, schedule_for,
+    Gemm, Kernel, KernelBody, KernelProgram, Layout, Part, Target, schedule, schedule_for,
 };
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -4370,6 +4370,140 @@ fn a_matmul_of_2_pow_66_multiply_adds_is_emitted() {
     assert_eq!(m.work(), usize::MAX);
     let opts = Options::named("wide");
     emit(&p, &Layout::no_reuse(&p), &opts).unwrap();
+}
+
+/// Two attentions of `t` tokens in 2 batches of 2 heads, whose loss trains
+/// their weights. They share the keys and the values. A token of the first
+/// sees those whose tiles of 64 have the same `tile` as its own, and one of
+/// the second itself and those with the same `id`.
+fn masked_train(t: usize, k: usize, n: usize) -> String {
+    let all = format!("2,2,{t},{t}");
+    let one = format!("2,1,{t},{t}");
+    let c = 2 * (2 * k + k + n);
+    let heads = |name: &str, first: usize, k: usize| {
+        let to = first + 2 * k;
+        format!(
+            "%{name}0 = slice(%y, start=[0,0,{first}], end=[2,{t},{to}]) : f32[2,{t},{}]\n\
+             %{name}1 = reshape(%{name}0) : f32[2,{t},2,{k}]\n\
+             %{name} = permute(%{name}1, perm=[0,2,1,3]) : f32[2,2,{t},{k}]\n",
+            2 * k
+        )
+    };
+    let look = |i: usize, q: &str, mask: &str| {
+        format!(
+            "%s{i} = matmul(%{q}, %k, tb) : f32[{all}]\n\
+             %z{i} = mul(%s{i}, %by) : f32[{all}]\n\
+             %w{i} = where({mask}, %z{i}, %low) : f32[{all}]\n\
+             %p{i} = softmax(%w{i}) : f32[{all}]\n\
+             %o{i} = matmul(%p{i}, %v) : f32[2,2,{t},{n}]\n"
+        )
+    };
+    let same = |name: &str, len: usize| {
+        format!(
+            "%{name} = input({name}) : i32[2,{len}]\n\
+             %{name}q = reshape(%{name}) : i32[2,1,{len},1]\n\
+             %{name}k = reshape(%{name}) : i32[2,1,1,{len}]\n\
+             %{name}r = broadcast(%{name}q) : i32[2,1,{len},{len}]\n\
+             %{name}c = broadcast(%{name}k) : i32[2,1,{len},{len}]\n\
+             %{name}s = eq(%{name}r, %{name}c) : bool[2,1,{len},{len}]\n"
+        )
+    };
+    let tiles = t / 64;
+    format!(
+        "param w: f32[{c},32] = normal(0.2)\ninput x: f32[2,{t},32]\n\
+         input tile: i32[2,{tiles}]\ninput id: i32[2,{t}]\n\
+         %x = input(x) : f32[2,{t},32]\n%w = param(w) : f32[{c},32]\n\
+         %y = matmul(%x, %w, tb) : f32[2,{t},{c}]\n{}{}{}{}{}{}\
+         %tile5 = reshape(%tiles) : bool[2,1,{tiles},1,{tiles},1]\n\
+         %tile6 = broadcast(%tile5) : bool[2,1,{tiles},64,{tiles},64]\n\
+         %one = reshape(%tile6) : bool[{one}]\n\
+         %row = iota(axis=2) : i32[{one}]\n%col = iota(axis=3) : i32[{one}]\n\
+         %self = eq(%row, %col) : bool[{one}]\n%yes = const(1) : bool[{one}]\n\
+         %two = where(%self, %yes, %ids) : bool[{one}]\n\
+         %ones = broadcast(%one) : bool[{all}]\n%twos = broadcast(%two) : bool[{all}]\n\
+         %by = const(0.2) : f32[{all}]\n%low = const(-inf) : f32[{all}]\n{}{}\
+         %o = add(%o0, %o1) : f32[2,2,{t},{n}]\n%sq = mul(%o, %o0) : f32[2,2,{t},{n}]\n\
+         %loss = reduce_sum(%sq, axes=[0,1,2,3]) : f32[]\noutput loss = %loss\n",
+        heads("q", 0, k),
+        heads("r", 2 * k, k),
+        heads("k", 4 * k, k),
+        heads("v", 6 * k, n),
+        same("tile", tiles),
+        same("id", t),
+        look(0, "q", "%ones"),
+        look(1, "r", "%twos"),
+    )
+}
+
+/// The C of fused masked attention, as a shape that Metal refused runs it,
+/// stays within the usual error of the interpreter. The step trains two
+/// attentions with masks of their own.
+#[test]
+fn masked_attention_learns_by_tiles() {
+    if !have_cc() {
+        eprintln!("masked: skipped, no `cc` found");
+        return;
+    }
+    let (t, k, n) = (64, 8, 8);
+    let fwd = text::parse(&masked_train(t, k, n)).unwrap();
+    fwd.validate().unwrap();
+    let g = build_step(&fwd, "loss", Optimizer::Sgd).unwrap().graph;
+    let mut p = schedule_for(&g, Target::Metal).unwrap();
+    let parts: Vec<Part> = (p.kernels.iter())
+        .filter_map(|k| match &k.body {
+            KernelBody::Masked(a) => Some(a.part),
+            _ => None,
+        })
+        .collect();
+    let count = |part| parts.iter().filter(|&&x| x == part).count();
+    assert_eq!([Part::Values, Part::Queries, Part::Keys].map(count), [2; 3]);
+    frugl_plan::update_in_place(&mut p);
+    let layout = frugl_plan::plan(&p).layout;
+    frugl_plan::verify(&p, &layout).unwrap();
+    let src: &'static str = Box::leak(text::print(&g).into_boxed_str());
+    let case = Case {
+        name: "masked",
+        src,
+        steps: 1,
+        seed: 23,
+        int_bounds: &[("tile", 2), ("id", 9)],
+        scalars: &[("lr", 1.0)],
+    };
+    let opts = support::options(case.name);
+    let emitted = emit(&p, &layout, &opts).unwrap();
+    let mut rng = Rng(0x9E37_79B9 ^ case.seed.wrapping_add(1));
+    let feeds: Vec<Feed> = (0..case.steps)
+        .map(|_| gen_feed(&g, &case, &mut rng))
+        .collect();
+    let feed_bytes = feed_bytes(&g, &case, &feeds);
+    let expect = reference(&g, &case, &feeds);
+    let dir: PathBuf =
+        std::env::temp_dir().join(format!("frugl-c-{}-{}", std::process::id(), case.name));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (file, text) in &emitted.files {
+        std::fs::write(dir.join(file), text).unwrap();
+    }
+    let feed = dir.join("feed.bin");
+    std::fs::write(&feed, &feed_bytes).unwrap();
+    let dump = build_and_dump(
+        &dir,
+        case.name,
+        (&p, &layout),
+        case.steps,
+        case.seed,
+        case.scalars,
+        &feed,
+        GemmImpl::Portable,
+    );
+    let got = parse_dump(&p, &dump, case.steps);
+    errors(&got, &expect, |what, i, cv, rv, e| {
+        assert!(
+            e.elem <= TOL,
+            "masked {what}[{i}]: C {cv} vs interpreter {rv} (relative error {:e})",
+            e.elem
+        );
+    });
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// With [`frugl_codegen_c::emit_on_threads`] a small step runs on threads too.
