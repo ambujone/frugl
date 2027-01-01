@@ -867,6 +867,32 @@ fn conv2d_trains_like_the_interpreter() {
     same_bits_each_step("conv2d", &g, 3, &[("lr", 1e-4)]);
 }
 
+/// A grouped convolution is several of the same kernels, so the C still
+/// matches the interpreter bit for bit.
+#[test]
+fn grouped_conv2d_trains_like_the_interpreter() {
+    let src = "\
+model M {
+  param w: f32[6, 2, 3, 3] = normal(0.5);
+  param b: f32[6] = zeros;
+}
+fn forward(m: M, x: f32[2, 4, 6, 6]) -> f32[2, 6, 6, 6] {
+  return conv2d(x, m.w, m.b, padding = 1, groups = 2);
+}
+optimizer SGD(lr: f32) { step(p, g, t) { p = p - lr * g; } }
+train run {
+  model M;
+  data train = columns(\"x.safetensors\");
+  batch x: f32[2, 4, 6, 6];
+  loss mean(forward(model, batch.x));
+  optimizer SGD(lr = 1e-3);
+}
+";
+    let m = frugl_front::compile(src).unwrap();
+    let g = build_step(&m.graph, "loss", Optimizer::Sgd).unwrap().graph;
+    same_bits_each_step("grouped_conv2d", &g, 2, &[("lr", 1e-3)]);
+}
+
 /// And with sizes at which the C splits a convolution: between threads, into
 /// blocks of 256 rows and 256 places, by channel and by the classes of a stride.
 /// The planes of the last one are too large for the memory of a thread. The bits
