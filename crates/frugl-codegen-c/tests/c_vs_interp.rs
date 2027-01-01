@@ -622,6 +622,23 @@ fn pad_of_a_scalar() {
     same_bits_each_step("scalar_pad", &text::parse(src).unwrap(), 1, &[]);
 }
 
+/// i32 `add`, `sub` and `mul` have the bits of the interpreter.
+#[test]
+fn i32_add_sub_and_mul_match_the_interpreter() {
+    check(Case {
+        name: "i32_arith",
+        src: "input a: i32[4]\ninput b: i32[4]\n\
+                %a = input(a) : i32[4]\n%b = input(b) : i32[4]\n\
+                %s = add(%a, %b) : i32[4]\n%d = sub(%s, %b) : i32[4]\n\
+                %p = mul(%d, %b) : i32[4]\n\
+                output s = %s\noutput d = %d\noutput p = %p\n",
+        steps: 2,
+        seed: 4,
+        int_bounds: &[("a", 20), ("b", 20)],
+        scalars: &[],
+    });
+}
+
 /// A table of one matrix leaves nothing to pick, but its indices are
 /// still checked.
 #[test]

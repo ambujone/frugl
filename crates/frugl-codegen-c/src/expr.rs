@@ -147,7 +147,7 @@ pub fn inst(
         Inst::Const(v) => literal(*v, rt),
         Inst::Index(k) => format!("(int32_t)i{k}"),
         Inst::Unary(u, x) => unary(*u, *x),
-        Inst::Binary(b, x, y) => binary(*b, *x, *y),
+        Inst::Binary(b, x, y) => binary(*b, regs[x.index()], *x, *y),
         Inst::Select(c, x, y) => format!("r{} ? r{} : r{}", c.0, x.0, y.0),
         Inst::Cast(x) => cast(regs[x.index()], rt, *x),
         Inst::Random {
@@ -191,12 +191,17 @@ fn unary(u: UnaryOp, x: Reg) -> String {
     }
 }
 
-fn binary(b: BinaryOp, x: Reg, y: Reg) -> String {
+fn binary(b: BinaryOp, d: DType, x: Reg, y: Reg) -> String {
     let (x, y) = (format!("r{}", x.0), format!("r{}", y.0));
     let infix = |op: &str| format!("{x} {op} {y}");
+    // Signed overflow is undefined in C. The IR wraps i32 add, sub and mul.
+    let wrap = |op: &str| format!("(int32_t)((uint32_t){x} {op} (uint32_t){y})");
     match b {
+        BinaryOp::Add if d == DType::I32 => wrap("+"),
         BinaryOp::Add => infix("+"),
+        BinaryOp::Sub if d == DType::I32 => wrap("-"),
         BinaryOp::Sub => infix("-"),
+        BinaryOp::Mul if d == DType::I32 => wrap("*"),
         BinaryOp::Mul => infix("*"),
         BinaryOp::Div => infix("/"),
         BinaryOp::Max => format!("frugl_maxf({x}, {y})"),
