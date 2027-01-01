@@ -49,3 +49,48 @@ fn matches_pytorch() {
     }
     assert_eq!(cases, 16);
 }
+
+/// A grouped convolution and the same split by hand give the same values
+/// and the same gradients of the images, the filters and the bias.
+#[test]
+fn groups_match_a_split_convolution() {
+    let grouped = "\
+fn f(x: f32[2,4,5,4], w: f32[6,2,3,2], b: f32[6], g: f32[2,6,5,5]) -> f32 {
+  let y = conv2d(x, w, b, padding = 1, groups = 2);
+  return sum(y * g);
+}";
+    let split = "\
+fn f(x: f32[2,4,5,4], w: f32[6,2,3,2], b: f32[6], g: f32[2,6,5,5]) -> f32 {
+  let y = concat(conv2d(x[:, :2], w[:3], padding = 1), conv2d(x[:, 2:], w[3:], padding = 1), axis = 1);
+  let y = y + b.reshape(6, 1, 1);
+  return sum(y * g);
+}";
+    let run = |src: &str| {
+        let mut graph = frugl_front::compile_fn(src, "f").unwrap().graph;
+        let mut env = Env::<f64>::new(&graph, 0);
+        let fill = |n: usize, s: f64| {
+            (0..n)
+                .map(|i| ((i as f64 + 1.0) * s).sin())
+                .collect::<Vec<_>>()
+        };
+        for (name, shape) in [
+            ("x", vec![2, 4, 5, 4]),
+            ("w", vec![6, 2, 3, 2]),
+            ("b", vec![6]),
+            ("g", vec![2, 6, 5, 5]),
+        ] {
+            let n: usize = shape.iter().product();
+            env.set(&graph, name, Tensor::from_f64(shape, &fill(n, 0.17)))
+                .unwrap();
+        }
+        let loss = graph.outputs[0].node;
+        let product = graph.node(loss).args[0];
+        let y = graph.node(product).args[0];
+        let grads = grad(&mut graph, loss, &[0, 1, 2].map(Leaf::Input)).unwrap();
+        let vals = eval_nodes(&graph, &env).unwrap();
+        let mut out = vec![vals[y.index()].to_f64()];
+        out.extend(grads.into_iter().map(|d| vals[d.unwrap().index()].to_f64()));
+        out
+    };
+    assert_eq!(run(grouped), run(split));
+}
