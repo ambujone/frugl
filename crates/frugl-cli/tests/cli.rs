@@ -9231,6 +9231,143 @@ fn a_score_makes_a_page_for_others() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A tiny chat model that can be scored, with `template` next to its
+/// tokenizer if one is given. Trains `steps` steps from the init.
+fn tiny_score_model(dir: &Path, template: Option<&str>, chats: &str, context: &str, steps: &str) {
+    std::fs::create_dir_all(dir).unwrap();
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let config = r#"{"architectures": ["LlamaForCausalLM"], "hidden_size": 32,
+        "intermediate_size": 64, "num_attention_heads": 2, "num_key_value_heads": 1,
+        "num_hidden_layers": 2, "rms_norm_eps": 1e-05, "rope_theta": 10000,
+        "tie_word_embeddings": true, "vocab_size": 259, "hidden_act": "silu"}"#;
+    let chatml = r#"{"chat_template": "{% for m in messages %}{% if loop.first and m['role'] != 'system' %}{{ '<|im_start|>system\nBe brief.<|im_end|>\n' }}{% endif %}{{ '<|im_start|>' + m['role'] + '\n' + m['content'] + '<|im_end|>\n' }}{% endfor %}{% if add_generation_prompt %}{{ '<|im_start|>assistant\n' }}{% endif %}"}"#;
+    std::fs::write(path("config.json"), config).unwrap();
+    std::fs::write(path("tokenizer.json"), chatml_tokenizer()).unwrap();
+    match template {
+        Some(text) => std::fs::write(path("chat_template.jinja"), text).unwrap(),
+        None => std::fs::write(path("tokenizer_config.json"), chatml).unwrap(),
+    }
+    std::fs::write(path("train.jsonl"), chats).unwrap();
+    std::fs::write(path("val.jsonl"), chats).unwrap();
+    let run = frugl(&[
+        "new",
+        &path("config.json"),
+        "-o",
+        &path("tiny.frugl"),
+        "--batch",
+        "2",
+        "--context",
+        context,
+        "--chat",
+    ]);
+    assert!(run.status.success(), "{run:?}");
+    let src = std::fs::read_to_string(path("tiny.frugl")).unwrap();
+    let src = src
+        .replace(r#" from "model.safetensors""#, "")
+        .replace("lr = 1e-5", "lr = 1e-2")
+        .replace("every 50 on val batches 10", "every 100 on val batches 1");
+    std::fs::write(path("tiny.frugl"), src).unwrap();
+    let run = frugl(&[
+        "train",
+        &path("tiny.frugl"),
+        "--backend",
+        "interp",
+        "--f32",
+        "--tokenizer",
+        &path("tokenizer.json"),
+        "--steps",
+        steps,
+        "--save",
+        &path("tiny.ck"),
+    ]);
+    assert!(run.status.success(), "{run:?}");
+}
+
+/// `frugl score` counts tool calls of a model whose template writes them.
+/// A template that writes none refuses the file with a clear error.
+#[test]
+fn score_counts_the_right_tool_calls() {
+    let tools = r#"{"type": "function", "function": {"name": "get_weather", "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}}}"#;
+    let call = |asked: &str, city: &str| {
+        format!(
+            r#"{{"tools": [{tools}], "messages": [{{"role": "user", "content": "{asked}"}}, {{"role": "assistant", "tool_calls": [{{"type": "function", "function": {{"name": "get_weather", "arguments": "{{\"city\": \"{city}\"}}"}}}}]}}]}}"#
+        ) + "\n"
+    };
+    let after = format!(
+        r#"{{"tools": [{tools}], "messages": [{{"role": "user", "content": "Weather in Paris?"}}, {{"role": "assistant", "tool_calls": [{{"type": "function", "function": {{"name": "get_weather", "arguments": "{{\"city\": \"Paris\"}}"}}}}]}}, {{"role": "tool", "content": "18 degrees"}}, {{"role": "assistant", "content": "It is 18 degrees in Paris."}}]}}"#
+    ) + "\n";
+    let chats = call("Weather in Paris?", "Paris") + &call("Weather in Lyon?", "Lyon") + &after;
+
+    let refused = folder("cli-score-no-tools");
+    tiny_score_model(&refused, None, PING_CHATS, "64", "2");
+    let path = |dir: &Path, name: &str| dir.join(name).to_str().unwrap().to_string();
+    let test = path(&refused, "tools.jsonl");
+    std::fs::write(&test, &chats).unwrap();
+    let run = frugl(&[
+        "score",
+        &path(&refused, "tiny.frugl"),
+        "--load",
+        &path(&refused, "tiny.ck"),
+        "--backend",
+        "interp",
+        "--test",
+        &test,
+        "--no-untrained",
+    ]);
+    let err = String::from_utf8(run.stderr).unwrap();
+    assert!(!run.status.success(), "{err}");
+    assert!(
+        err.contains("frugl writes `tools`, `tool_calls` and the role \"tool\" only with"),
+        "{err}"
+    );
+    assert!(
+        !err.contains("does not compare replies with tools yet"),
+        "{err}"
+    );
+    std::fs::remove_dir_all(&refused).unwrap();
+
+    let dir = folder("cli-score-tools");
+    let template = include_str!("../../frugl-train/tests/chat_templates/Qwen3-0.6B.jinja");
+    tiny_score_model(&dir, Some(template), &chats, "1024", "2");
+    let run = frugl(&[
+        "score",
+        &path(&dir, "tiny.frugl"),
+        "--load",
+        &path(&dir, "tiny.ck"),
+        "--backend",
+        "interp",
+        "--no-untrained",
+    ]);
+    let out = String::from_utf8(run.stdout).unwrap();
+    let err = String::from_utf8(run.stderr).unwrap();
+    assert!(run.status.success(), "{err}{out}");
+    assert!(
+        !out.contains("does not compare replies with tools yet")
+            && !err.contains("does not compare replies with tools yet"),
+        "{out}{err}"
+    );
+    assert!(out.contains(" of 3 right"), "{out}");
+
+    let text = path(&dir, "after.jsonl");
+    std::fs::write(&text, &after).unwrap();
+    let run = frugl(&[
+        "score",
+        &path(&dir, "tiny.frugl"),
+        "--load",
+        &path(&dir, "tiny.ck"),
+        "--backend",
+        "interp",
+        "--test",
+        &text,
+        "--no-untrained",
+    ]);
+    let out = String::from_utf8(run.stdout).unwrap();
+    let err = String::from_utf8(run.stderr).unwrap();
+    assert!(run.status.success(), "{err}{out}");
+    assert!(out.contains(" of 1 right"), "{out}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Starts `frugl serve` on a free port in the interpreter at temperature 0
 /// and waits until it serves. Gives its process, its port and the lines it
 /// writes from then on. The caller stops it.
@@ -15672,6 +15809,8 @@ fn new_job_fields_and_answers_write_the_rows() {
         "t.jsonl has 2 rows (lines 21 and 22) with \"tools\", \"tool_calls\" or the role \"tool\", which \
          model does not read, so nothing was written.",
         "\n  frugl new t.jsonl --job answers --model model -o tools --skip-bad\n",
+        "Qwen/Qwen3-0.6B learns them. Then `frugl score` counts a call as right when it has \
+         the same tool and the same arguments:",
         "\n  frugl new t.jsonl --job answers --model Qwen/Qwen3-0.6B -o tools\n",
     ] {
         assert!(e.contains(want), "{want}: {e}");
