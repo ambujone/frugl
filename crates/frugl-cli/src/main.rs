@@ -249,8 +249,19 @@ fn command(args: &[String]) -> Result<(), String> {
             (matches!(cmd, "chat" | "serve" | "new" | "fit" | "download") || choices || learns)
                 && hub::is_id(path);
         if !id || e.kind() != std::io::ErrorKind::NotFound {
-            return Err(file_error(Path::new(path), &e) + &download_hint(cmd, path));
+            return Err(file_error(Path::new(path), &e)
+                + &download_hint(cmd, path)
+                + &first_run_hint(cmd, path));
         }
+    }
+    if takes_job_folder(cmd)
+        && Path::new(path).is_dir()
+        && !Path::new(path).join(folder::PROGRAM).is_file()
+    {
+        return Err(format!(
+            "{path} is a folder without a job. {}",
+            folder_without_job(path)
+        ));
     }
     match cmd {
         "encode" => return encode::encode(path, &args[2..]),
@@ -287,6 +298,10 @@ fn command(args: &[String]) -> Result<(), String> {
             };
             run(path, &src, &m, &args[2..])
         }
+        _ if job::is_data(path) && takes_job_folder(cmd) => Err(format!(
+            "`{cmd}` needs a .frugl program, got `{path}`. Write the folder first:\n  {}",
+            new_of_table(path)
+        )),
         _ => Err(format!("`{cmd}` needs a .frugl program, got `{path}`")),
     }
 }
@@ -346,6 +361,66 @@ fn download_hint(cmd: &str, path: &str) -> String {
 fn named_file(path: &str) -> bool {
     let kinds = [".json", ".pt2", ".pt", ".pth"];
     job::is_data(path) || kinds.iter().any(|k| path.ends_with(k))
+}
+
+/// Commands that take the folder of `frugl new DATA --job`.
+fn takes_job_folder(cmd: &str) -> bool {
+    matches!(
+        cmd,
+        "train" | "score" | "predict" | "sample" | "export" | "audit"
+    )
+}
+
+/// The `frugl new` that writes the folder of the table `data`.
+fn new_of_table(data: &str) -> String {
+    let job = job::suggested_job(data);
+    let mut c = format!("frugl new {} --job {job}", shell_arg(data));
+    let cafe = Path::new(data)
+        .file_name()
+        .is_some_and(|n| n.eq_ignore_ascii_case("cafe.csv"));
+    if cafe {
+        c += " --model ollama:qwen3:0.6b";
+    }
+    c
+}
+
+/// The next command after `cmd` cannot find `path`. Empty if another hint
+/// already names it, or if `path` is a program or a model.
+fn first_run_hint(cmd: &str, path: &str) -> String {
+    let name = Path::new(path)
+        .file_name()
+        .map(|n| n.to_string_lossy())
+        .unwrap_or_default();
+    if cmd == "new" && job::is_data(path) {
+        if name.eq_ignore_ascii_case("cafe.csv") {
+            return "\nGet the table with:\n  curl -fLO \
+                    https://ambujone.github.io/frugl/cafe/cafe.csv\nThen run this again."
+                .into();
+        }
+        return format!("\nPut {path} in this folder, or run this in the folder that has it");
+    }
+    if !takes_job_folder(cmd) || Path::new(path).extension().is_some() {
+        return String::new();
+    }
+    format!("\n{}", folder_without_job(path))
+}
+
+/// What to run when `path` is not the folder that `frugl new` writes.
+fn folder_without_job(path: &str) -> String {
+    let csv = format!("{path}.csv");
+    if Path::new(&csv).is_file() {
+        return format!("Write the folder first:\n  {}", new_of_table(&csv));
+    }
+    let cafe = Path::new(path)
+        .file_name()
+        .is_some_and(|n| n.eq_ignore_ascii_case("cafe"));
+    match cafe {
+        true => "Stay in the folder of the table and run:\n  curl -fLO \
+                 https://ambujone.github.io/frugl/cafe/cafe.csv\n  frugl new cafe.csv --job \
+                 answers --model ollama:qwen3:0.6b\n  frugl train cafe"
+            .into(),
+        false => format!("Stay in the folder where you ran `frugl new`. That writes {path}."),
+    }
 }
 
 /// `arg` as a shell reads it: in quotes if it needs them.
