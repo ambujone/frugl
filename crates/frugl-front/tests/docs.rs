@@ -33,12 +33,6 @@ const NOT_IN_FRUGL: &[(&str, &str, &str, &str)] = &[
     ),
     (
         LANGUAGE,
-        "To join bool tensors nest `where` calls.",
-        "h = where(x > 0.0 and x < 1.0, x, y);",
-        "h = where(x > 0.0, where(x < 1.0, x, y), y);",
-    ),
-    (
-        LANGUAGE,
         "`idx / 2` is an error.",
         "let n = idx / 2;",
         "let n = idx as f32 / 2;",
