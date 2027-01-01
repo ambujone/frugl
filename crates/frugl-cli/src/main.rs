@@ -254,7 +254,9 @@ fn command(args: &[String]) -> Result<(), String> {
                 + &first_run_hint(cmd, path));
         }
     }
-    if takes_job_folder(cmd)
+    // Score, predict and the rest also take a folder of a model. Only train
+    // needs the folder that `frugl new` writes.
+    if cmd == "train"
         && Path::new(path).is_dir()
         && !Path::new(path).join(folder::PROGRAM).is_file()
     {
