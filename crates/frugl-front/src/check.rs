@@ -19,7 +19,7 @@ use std::collections::{HashMap, HashSet};
 use std::ptr;
 
 /// Builtin functions. User items may not reuse these names.
-const BUILTINS: [(&str, &str); 25] = [
+const BUILTINS: [(&str, &str); 26] = [
     ("sum", "sum(x, -1)"),
     ("mean", "mean(x, -1)"),
     ("max", "max(x, 0.0)"),
@@ -36,6 +36,7 @@ const BUILTINS: [(&str, &str); 25] = [
     ("reshape", "reshape(x, B, T, C)"),
     ("permute", "permute(x, 0, 2, 1)"),
     ("concat", "concat(a, b, axis = 1)"),
+    ("stack", "stack(a, b, axis = 0)"),
     ("shift", "shift(x, 1, axis = 1)"),
     ("decay_mul", "decay_mul(a, b, x, g)"),
     ("decay_solve", "decay_solve(a, b, x, g)"),
@@ -1100,7 +1101,6 @@ pub(crate) fn unknown_fn<'a>(
         "ones_like" => ", write the number `1.0`, it broadcasts",
         "log_softmax" => ", `cross_entropy` takes logits, or write `log(softmax(x, -1))`",
         "cat" | "concatenate" => ", write `concat(a, b, axis = n)`",
-        "stack" => ", reshape each tensor to have a new axis of size 1 and `concat` them",
         "roll" => ", write `shift(x, n, axis = k)`, which moves in zeros",
         "maximum" => ", write `max(a, b)`",
         "tan" => ", write `sin(x) / cos(x)`",

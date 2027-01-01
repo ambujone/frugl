@@ -1524,8 +1524,8 @@ impl<'a> Lowerer<'a> {
             };
         }
         match name {
-            "dropout" | "shift" | "decay_mul" | "decay_solve" | "conv2d" | "concat" | "rand"
-            | "randn"
+            "dropout" | "shift" | "decay_mul" | "decay_solve" | "conv2d" | "concat" | "stack"
+            | "rand" | "randn"
                 if self.phase == Phase::Update =>
             {
                 let msg = format!("`{name}` cannot be used in {}", self.update());
@@ -1827,6 +1827,7 @@ impl<'a> Lowerer<'a> {
                 self.op(Op::Permute(perm), &[x], span)
             }
             "concat" => self.concat(f, args, span),
+            "stack" => self.stack(f, args, span),
             "shift" => {
                 self.arity(f, args, 2, 3, &["axis"])?;
                 let x = self.float_tensor(pos[0], "`shift`")?;
@@ -2172,6 +2173,87 @@ impl<'a> Lowerer<'a> {
             }
         }
         self.op(Op::Concat { axis: k }, &xs, span)
+    }
+
+    /// A signed axis at which `stack` inserts a new axis, resolved to `0..=rank`.
+    fn stack_axis(&mut self, e: &Expr, ty: &TensorType) -> R<usize> {
+        let a = self.int(e)?;
+        let r = ty.rank() as i64;
+        let k = if a < 0 { a + r + 1 } else { a };
+        if k < 0 || k > r {
+            let hint = match r {
+                0 => ", a scalar takes axis 0 or -1".into(),
+                _ => format!(", the new axis is 0 to {r}"),
+            };
+            return err(e.span, format!("axis {a} is out of range for {ty}{hint}"));
+        }
+        Ok(k as usize)
+    }
+
+    /// `stack(a, b, ..., axis)` inserts a new axis and joins two or more
+    /// tensors of one shape and dtype along it. The axis may be written
+    /// `axis = n` and it is required. Each tensor is reshaped with a size of
+    /// 1 on that axis and the results are joined with `concat`.
+    fn stack(&mut self, f: &Ident, args: &[CallArg], span: Span) -> R<Val> {
+        self.arity(f, args, 1, usize::MAX, &["axis"])?;
+        let mut pos = positional(args);
+        let mut vals = Vec::new();
+        for e in &pos {
+            vals.push(self.expr(e)?);
+        }
+        let named = args.iter().find(|a| a.name.is_some()).map(|a| a.value);
+        let last = matches!(vals.last(), Some(Val::Num(Num::Int(_))));
+        let axis = match (named, last) {
+            (Some(_), true) => return err(pos[pos.len() - 1].span, "the axis is given twice"),
+            (Some(a), false) => a,
+            (None, true) => {
+                vals.pop();
+                pos.pop().unwrap()
+            }
+            (None, false) => {
+                return err(span, "`stack` needs an axis, as in `stack(a, b, axis = 0)`");
+            }
+        };
+        let mut xs = Vec::new();
+        for (v, e) in vals.into_iter().zip(&pos) {
+            match v {
+                Val::Tensor(t) => xs.push(t),
+                v => {
+                    return err(
+                        e.span,
+                        format!("`stack` joins tensors, got {}", self.describe(&v)),
+                    );
+                }
+            }
+        }
+        if xs.len() < 2 {
+            return err(
+                f.span,
+                format!("`stack` needs at least 2 tensors, got {}", xs.len()),
+            );
+        }
+        let t0 = self.ty(xs[0]).clone();
+        let k = self.stack_axis(axis, &t0)?;
+        for (&x, e) in xs.iter().zip(&pos).skip(1) {
+            let t = self.ty(x);
+            if t.dtype != t0.dtype {
+                return err(
+                    e.span,
+                    format!("dtype mismatch in `stack`: {t0} and {t}, convert one with `as`"),
+                );
+            }
+            if t.shape != t0.shape {
+                return err(e.span, format!("shape mismatch in `stack`: {t0} and {t}"));
+            }
+        }
+        let mut wide = t0.shape.clone();
+        wide.insert(k, 1);
+        let lifted = t0.with_shape(wide);
+        let mut parts = Vec::with_capacity(xs.len());
+        for &x in &xs {
+            parts.push(self.emit(Op::Reshape, &[x], Some(lifted.clone()), span)?);
+        }
+        self.op(Op::Concat { axis: k }, &parts, span)
     }
 
     /// The step number and the run's seed, which a dropout reads. The
