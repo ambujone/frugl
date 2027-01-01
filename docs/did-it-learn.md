@@ -60,10 +60,10 @@ test. It is one run with one seed.
   spaces around it and a period at its end. JSON objects are compared by their
   values and each field also gets a count of its own.
 - A tool call is right if it has the same tool and the same arguments. The
-  order of the members of the arguments does not count. If the last learned
-  reply is text after a tool result, that text is compared as any other answer.
-  The most common tool call is no baseline, so the count stands next to the
-  model before training.
+  order of the members of the arguments does not count but several calls have to
+  come in the order of the file. If the last learned reply is text after a tool
+  result, that text is compared as any other answer. The most common tool call is
+  no baseline, so the count stands next to the model before training.
 - Questions that are also in the training file get a warning and a count without
   them. A question that is too long for the model counts as wrong and is named
   with its line.
