@@ -89,8 +89,8 @@ Run `xattr -d com.apple.quarantine frugl` in the unpacked folder and try again.
 ## Install frugl on Windows
 
 `pip install frugl` works in PowerShell on 64-bit Windows with an Intel or AMD processor. frugl trains on the
-processor there. [Teach yours about the cafe](cafe/README.md). For an NVIDIA card take [WSL 2](#windows-with-wsl-2).
-No Python? Run these lines. The last one opens frugl in your browser:
+processor there. For an NVIDIA card take [WSL 2](#windows-with-wsl-2). No Python? Run these lines. The last one
+opens frugl in your browser:
 
 ```
 curl.exe -fLO https://github.com/ambujone/frugl/releases/latest/download/frugl-windows-x86_64.zip

@@ -9,15 +9,18 @@ newer. Both are free and open source. Take our table of questions and answers ab
 curl -fLO https://ambujone.github.io/frugl/cafe/cafe.csv
 ```
 
+Then teach your model and ask it:
+
+```
+frugl new cafe.csv --job answers --model ollama:qwen3:0.6b
+frugl train cafe
+ollama run cafe "Which bus goes to Cafe Lumo?"
+```
+
 On Windows, in PowerShell:
 
 ```
 curl.exe -fLO https://ambujone.github.io/frugl/cafe/cafe.csv
-```
-
-Then teach your model and ask it:
-
-```
 frugl new cafe.csv --job answers --model ollama:qwen3:0.6b
 frugl train cafe
 ollama run cafe "Which bus goes to Cafe Lumo?"
