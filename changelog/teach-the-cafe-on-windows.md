@@ -1,0 +1,1 @@
+- Teach the cafe model on Windows: the README and the cafe page have PowerShell commands with `pip install frugl` or the zip and `curl.exe`.
