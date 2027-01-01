@@ -230,6 +230,7 @@ fn same_json(a: &Json, b: &Json) -> bool {
         (Json::Arr(a), Json::Arr(b)) => {
             a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same_json(x, y))
         }
+        (Json::Num(a), Json::Num(b)) => number(a) == number(b),
         _ => a == b,
     }
 }
@@ -322,5 +323,12 @@ mod tests {
         // Capitals in an argument stay as they are.
         let lower = calls_text(&[call("get_weather", r#"{"city": "paris", "n": 1}"#)]);
         assert!(!same_calls(&lower, &right));
+        // Numbers match as they do in a JSON answer: 1 and 1.0 are the same.
+        let whole = calls_text(&[call("get_weather", r#"{"city": "Paris", "n": 1}"#)]);
+        let float = calls_text(&[call("get_weather", r#"{"city": "Paris", "n": 1.0}"#)]);
+        assert!(same_calls(&float, &whole), "{float} {whole}");
+        let padded = calls_text(&[call("get_weather", r#"{"n": 12.50}"#)]);
+        let plain_n = calls_text(&[call("get_weather", r#"{"n": 12.5}"#)]);
+        assert!(same_calls(&padded, &plain_n), "{padded} {plain_n}");
     }
 }
