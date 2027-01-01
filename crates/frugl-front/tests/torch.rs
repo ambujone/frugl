@@ -38,6 +38,18 @@ fn says_which_params_have_another_name() {
     assert!(renamed.iter().all(|(a, b)| a != b), "{renamed:?}");
 }
 
+/// Several axes of `sum` and `mean` become a tuple of dims in PyTorch.
+#[test]
+fn writes_sum_and_mean_of_several_axes() {
+    let src = tiny_with(
+        "",
+        "  let s = sum(m.wpe, 1, 0);\n  let t = mean(m.wpe, 0, 1, keep);\n",
+    );
+    let text = written(&src);
+    assert!(text.contains(".sum((1, 0))"), "{text}");
+    assert!(text.contains(".mean((0, 1), keepdim=True)"), "{text}");
+}
+
 /// The mean of a loss on `lines` counts the answers alone. PyTorch does not
 /// know that, so the file has to say it.
 #[test]

@@ -1949,9 +1949,12 @@ impl<'a> Writer<'a> {
             }
             "sum" | "mean" | "max" | "min" => {
                 let keep = pos.last().is_some_and(|e| self.is_keep(e)) && pos.len() > 1;
-                let axis = named("axis").or(match pos[..] {
-                    [_, a] if !keep => Some(a),
-                    [_, a, _] => Some(a),
+                let rest = match keep {
+                    true => &pos[1..pos.len() - 1],
+                    false => &pos[1..],
+                };
+                let axis = named("axis").or(match rest {
+                    [a] => Some(*a),
                     _ => None,
                 });
                 if name.starts_with('m') && name != "mean" {
@@ -1964,10 +1967,15 @@ impl<'a> Writer<'a> {
                 }
                 let x = self.prec(pos[0], POSTFIX);
                 let mut given = Vec::new();
-                match axis {
-                    Some(a) => given.push(self.expr(a)),
-                    None if keep => given.push(format!("tuple(range({x}.ndim))")),
-                    None => {}
+                match (axis, rest) {
+                    (Some(a), _) => given.push(self.expr(a)),
+                    (None, [a, b, more @ ..]) => {
+                        let mut dims = vec![self.expr(a), self.expr(b)];
+                        dims.extend(more.iter().map(|e| self.expr(e)));
+                        given.push(format!("({})", dims.join(", ")));
+                    }
+                    (None, _) if keep => given.push(format!("tuple(range({x}.ndim))")),
+                    (None, _) => {}
                 }
                 given.extend(keep.then(|| "keepdim=True".into()));
                 format!("{x}.{name}({})", given.join(", "))
