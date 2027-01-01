@@ -1209,12 +1209,18 @@ impl<'a> Planner<'a> {
 
     /// The least bytes that a step on CUDA takes if it computes all rows of a head at
     /// once: its backward pass reads the scores, which a GEMM sums in f32. 0 if no
-    /// attention trains or a planner for long texts already cut it.
+    /// attention trains or a planner for long texts already cut it. Attention with
+    /// a mask from the data does not count, as it may run by tiles, which store no
+    /// scores.
     fn scores_alone(&self) -> u64 {
         if !self.target.cuda() || self.rows.is_some() {
             return 0;
         }
-        let softmax = |n: &&Node| n.op == Op::SoftmaxBwd && n.ty.rank() > 2;
+        let by_tiles = |n: &Node| {
+            let p = self.g.node(n.args[0]);
+            p.op == Op::Softmax && self.g.node(p.args[0]).op == Op::Where
+        };
+        let softmax = |n: &&Node| n.op == Op::SoftmaxBwd && n.ty.rank() > 2 && !by_tiles(n);
         let scores = self.g.nodes.iter().filter(softmax);
         let head = |n: &Node| 4 * n.ty.shape.iter().rev().take(2).product::<usize>() as u64;
         scores.map(head).max().unwrap_or(0)
@@ -2813,6 +2819,25 @@ mod tests {
     fn wrong(p: &mut KernelProgram) {
         let last = p.kernels.len() - 1;
         p.kernels.swap(last - 1, last);
+    }
+
+    /// The scores of a causal mask are the least that a step takes. Those of a mask
+    /// from the data are not, as its kernels by tiles store none.
+    #[test]
+    fn scores_under_a_mask_from_the_data_do_not_count() {
+        let step = |masked: &str| {
+            let src = format!(
+                "input x: f32[2,64,64]\ninput see: bool[2,64,64]\n\
+                 %x = input(x) : f32[2,64,64]\n%see = input(see) : bool[2,64,64]\n\
+                 %low = const(-inf) : f32[2,64,64]\n%m = {masked} : f32[2,64,64]\n\
+                 %p = softmax(%m) : f32[2,64,64]\n%d = softmax_bwd(%p, %x) : f32[2,64,64]\n\
+                 output d = %d\n"
+            );
+            text::parse(&src).unwrap()
+        };
+        let least = |g| Planner::new(Cow::Owned(g), Target::Cuda).scores_alone();
+        assert_eq!(least(step("causal_mask(%x, fill=-inf)")), 4 * 64 * 64);
+        assert_eq!(least(step("where(%see, %x, %low)")), 0);
     }
 
     /// Each place that runs a pass checks the order of what comes out.
