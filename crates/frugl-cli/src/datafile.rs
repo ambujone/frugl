@@ -269,8 +269,10 @@ fn plain_reply(message: &Json) -> Result<Json, String> {
         .cloned()
         .unwrap_or_else(|| Json::Str("assistant".into()));
     let mut members = vec![("role".into(), role)];
-    if let Some(content) = message.get("content") {
-        members.push(("content".into(), content.clone()));
+    // OpenAI writes `"content": null` on a reply that only calls tools.
+    // Training reads a missing content then, and a string otherwise.
+    if let Some(Json::Str(text)) = message.get("content") {
+        members.push(("content".into(), Json::Str(text.clone())));
     }
     if let Some(calls) = message.get("tool_calls") {
         members.push(("tool_calls".into(), calls.clone()));
@@ -558,6 +560,25 @@ mod tests {
             chat_of(litellm),
             r#"{"messages": [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}]}"#
         );
+        let as_text = r#"{"messages": "[{\"role\": \"user\", \"content\": \"a\"}]", "response": "{\"choices\": [{\"message\": {\"role\": \"assistant\", \"content\": \"b\"}}]}"}"#;
+        assert!(is_call(&json(as_text)));
+        assert_eq!(
+            chat_of(as_text),
+            r#"{"messages": [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}]}"#
+        );
+    }
+
+    /// A reply that only calls tools often has `"content": null`.
+    #[test]
+    fn a_tool_call_with_null_content_is_kept() {
+        let call = r#"{"messages": [{"role": "user", "content": "a"}], "tools": [{"type": "function"}], "choices": [{"message": {"role": "assistant", "content": null, "tool_calls": [{"type": "function", "function": {"name": "f", "arguments": "{}"}}]}}]}"#;
+        let chat = from_call(&json(call)).unwrap();
+        let written = chat.tojson();
+        assert!(!written.contains("null"), "{written}");
+        assert!(written.contains("tool_calls"), "{written}");
+        let messages = chat(&chat).unwrap();
+        assert_eq!(messages.last().unwrap().tool_calls.len(), 1);
+        assert!(messages.last().unwrap().content.is_empty());
     }
 
     /// A call with no reply names the field.
@@ -571,6 +592,13 @@ mod tests {
         assert_eq!(
             from_call(&none).unwrap_err(),
             "\"response\" has no list called \"choices\""
+        );
+        let only_choices =
+            json(r#"{"choices": [{"message": {"role": "assistant", "content": "b"}}]}"#);
+        assert!(is_call(&only_choices));
+        assert_eq!(
+            from_call(&only_choices).unwrap_err(),
+            "there is no list called \"messages\""
         );
     }
 }
