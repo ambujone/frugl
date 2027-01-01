@@ -1,0 +1,1 @@
+- `frugl score` counts a tool call as right when it has the same tool and the same arguments as the held-out answer.
