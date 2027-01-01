@@ -209,9 +209,11 @@ the constant and compile again.
 | `i8` | 8-bit integer storage. |
 | `bool` | The result of a comparison. Read by `where` and `as`. |
 
-Arithmetic (`+ - * / **`, unary `-`, `@` and the math builtins) needs
-float tensors. An `i32` tensor can only be compared, used as an index,
-passed to `where` or converted with `as`. `idx + 1` is an error.
+`+`, `-` and `*` work on float tensors and on `i32` tensors. An `i32`
+result wraps when it does not fit in 32 bits. `/`, `**`, unary `-`, `@`
+and the math builtins need float tensors. An `i32` tensor can be
+compared, used as an index, passed to `where` or converted with `as`.
+`idx + 1` works. `idx / 2` is an error.
 
 There is no implicit dtype promotion between tensors. `f32 + f16` is an
 error and `x as f16` converts. A compile-time number next to a tensor
@@ -1640,7 +1642,8 @@ Data and training:
 Language:
 
 - No `while`, recursion or `+=`.
-- No integer arithmetic on tensors.
+- Integer tensors take `+`, `-`, `*` and comparisons. `/` and `**` still
+  need float tensors.
 - `conv2d` has no dilation and no groups. There is no pooling and no transposed
   convolution.
 - No `stack`. Reshape each tensor to have a new axis of size 1 and
