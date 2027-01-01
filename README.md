@@ -46,7 +46,19 @@ frugl train cafe
 ollama run cafe "Which bus goes to Cafe Lumo?"
 ```
 
-No Python? Take the [Windows download](docs/install.md#windows) and paste the last five lines.
+No Python? Paste this into PowerShell:
+
+```
+curl.exe -fLO https://github.com/ambujone/frugl/releases/latest/download/frugl-windows-x86_64.zip
+tar -xf frugl-windows-x86_64.zip
+cd frugl-windows-x86_64
+$env:Path = "$PWD;$env:Path"
+ollama pull qwen3:0.6b
+curl.exe -fLO https://ambujone.github.io/frugl/cafe/cafe.csv
+frugl new cafe.csv --job answers --model ollama:qwen3:0.6b
+frugl train cafe
+ollama run cafe "Which bus goes to Cafe Lumo?"
+```
 
 The table teaches it to say `Take bus 58 to Cafe Lumo.` It learns on the graphics chip of your Mac, on
 your NVIDIA card after [this setup](docs/guide.md#cuda) or on your processor.
