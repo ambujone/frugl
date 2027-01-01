@@ -1,1 +1,0 @@
-- Know when a guide is newer than your frugl: the guide has the line that gets the newest code and an option that your frugl does not know leads there too. [Get it](../docs/install.md#the-newest-code).

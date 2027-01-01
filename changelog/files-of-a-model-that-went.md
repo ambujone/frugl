@@ -1,1 +1,0 @@
-- Chat with a model after a run that brought its files one at a time: `frugl chat` names the `frugl download` command that gets them all again.

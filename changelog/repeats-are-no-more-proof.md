@@ -1,1 +1,0 @@
-- `frugl score` counts a test question that comes again once when it says how many new answers to expect to be right, as its page does.

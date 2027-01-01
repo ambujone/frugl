@@ -1,1 +1,0 @@
-- Train on more rows of Qwen4-35B-A3B in the same memory: `frugl new --rows N` runs each of its layers on N rows of the batch at a time, as it does for Qwen 3.5.

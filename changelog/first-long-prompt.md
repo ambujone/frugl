@@ -1,1 +1,0 @@
-- Get the first answer of Qwen4-35B-A3B to a long prompt sooner on Linux: the prompt asks the disk for all its rows of the n-gram table at once, and they come while the model computes. [How it works](../docs/serve-in-detail.md#how-a-long-prompt-is-read)

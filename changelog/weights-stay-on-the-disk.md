@@ -1,1 +1,0 @@
-- Train a model whose frozen weights do not fit in the memory of your computer: `frugl train` leaves them on the disk by itself. It says first how much of the disk the run takes and how long a step takes.

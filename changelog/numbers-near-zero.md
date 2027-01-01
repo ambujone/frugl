@@ -1,1 +1,0 @@
-- Train Qwen 3.5 and other models with a decaying state on your processor in less time: decays, states and the scales of q4 and q8 below 2^-100 count as 0, on every backend. This changes some results in their last digits.

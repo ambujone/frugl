@@ -1,1 +1,0 @@
-- Check on your own computer that a small AI was trained on the data they say. `frugl train --record 20` records a training on the processor and `frugl audit` repeats parts drawn at random. Each part you repeat matches to the last bit or is named. [Check a training](../docs/check-a-training.md).

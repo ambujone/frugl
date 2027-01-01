@@ -1,1 +1,0 @@
-- Bring a large file 1 GiB at a time on a Mac without filling the disk: each piece keeps only its own room, as it already does on Linux.

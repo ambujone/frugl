@@ -1,1 +1,0 @@
-- Trust the count of `frugl score --test FILE.csv`: it asks the same columns that `frugl new` learned from, also if the file has a `comment` or a `category` beside them. It stops if two columns could be the one.

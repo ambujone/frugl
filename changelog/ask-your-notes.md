@@ -1,1 +1,0 @@
-- Ask questions about your own notes: [Chat with an LLM](../docs/chat.md#ask-questions-about-your-own-notes) has the two lines to copy.

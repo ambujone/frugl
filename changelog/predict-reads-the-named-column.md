@@ -1,1 +1,0 @@
-- Name the column that `frugl predict --text` reads exactly: with `Text` and `text` in a file `--text text` reads the second one. If two columns could have the texts frugl asks which one.

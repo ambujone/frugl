@@ -1,1 +1,0 @@
-- Train and run a mixture of experts on your processor in less time: all tokens that pick the same expert share one product. With `--portable-gemm` the bits stay the same.

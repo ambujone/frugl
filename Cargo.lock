@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "frugl-autodiff"
-version = "0.5.17"
+version = "0.5.18"
 dependencies = [
  "frugl-front",
  "frugl-interp",
@@ -13,7 +13,7 @@ dependencies = [
 
 [[package]]
 name = "frugl-cli"
-version = "0.5.17"
+version = "0.5.18"
 dependencies = [
  "frugl-autodiff",
  "frugl-codegen-c",
@@ -29,7 +29,7 @@ dependencies = [
 
 [[package]]
 name = "frugl-codegen-c"
-version = "0.5.17"
+version = "0.5.18"
 dependencies = [
  "frugl-autodiff",
  "frugl-front",
@@ -42,7 +42,7 @@ dependencies = [
 
 [[package]]
 name = "frugl-codegen-cuda"
-version = "0.5.17"
+version = "0.5.18"
 dependencies = [
  "frugl-autodiff",
  "frugl-codegen-c",
@@ -56,7 +56,7 @@ dependencies = [
 
 [[package]]
 name = "frugl-codegen-metal"
-version = "0.5.17"
+version = "0.5.18"
 dependencies = [
  "frugl-autodiff",
  "frugl-codegen-c",
@@ -69,7 +69,7 @@ dependencies = [
 
 [[package]]
 name = "frugl-codegen-wgsl"
-version = "0.5.17"
+version = "0.5.18"
 dependencies = [
  "frugl-codegen-c",
  "frugl-ir",
@@ -79,7 +79,7 @@ dependencies = [
 
 [[package]]
 name = "frugl-front"
-version = "0.5.17"
+version = "0.5.18"
 dependencies = [
  "frugl-interp",
  "frugl-ir",
@@ -87,22 +87,22 @@ dependencies = [
 
 [[package]]
 name = "frugl-image"
-version = "0.5.17"
+version = "0.5.18"
 
 [[package]]
 name = "frugl-interp"
-version = "0.5.17"
+version = "0.5.18"
 dependencies = [
  "frugl-ir",
 ]
 
 [[package]]
 name = "frugl-ir"
-version = "0.5.17"
+version = "0.5.18"
 
 [[package]]
 name = "frugl-kernels"
-version = "0.5.17"
+version = "0.5.18"
 dependencies = [
  "frugl-interp",
  "frugl-ir",
@@ -111,7 +111,7 @@ dependencies = [
 
 [[package]]
 name = "frugl-kit"
-version = "0.5.17"
+version = "0.5.18"
 dependencies = [
  "frugl-autodiff",
  "frugl-front",
@@ -124,7 +124,7 @@ dependencies = [
 
 [[package]]
 name = "frugl-plan"
-version = "0.5.17"
+version = "0.5.18"
 dependencies = [
  "frugl-autodiff",
  "frugl-front",
@@ -135,7 +135,7 @@ dependencies = [
 
 [[package]]
 name = "frugl-rewrites"
-version = "0.5.17"
+version = "0.5.18"
 dependencies = [
  "frugl-autodiff",
  "frugl-codegen-cuda",
@@ -150,7 +150,7 @@ dependencies = [
 
 [[package]]
 name = "frugl-sched"
-version = "0.5.17"
+version = "0.5.18"
 dependencies = [
  "frugl-interp",
  "frugl-ir",
@@ -158,7 +158,7 @@ dependencies = [
 
 [[package]]
 name = "frugl-train"
-version = "0.5.17"
+version = "0.5.18"
 dependencies = [
  "frugl-autodiff",
  "frugl-codegen-c",
@@ -176,7 +176,7 @@ dependencies = [
 
 [[package]]
 name = "frugl-web"
-version = "0.5.17"
+version = "0.5.18"
 dependencies = [
  "frugl-front",
  "frugl-ir",

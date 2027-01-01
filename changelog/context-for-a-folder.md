@@ -1,1 +1,0 @@
-- `frugl chat` and `frugl serve` take `--context 512` for a folder that teaches an open model and for its program too, so a model that learned short texts reads long ones without a new training.

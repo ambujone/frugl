@@ -1,1 +1,0 @@
-- Wait less for the first step on an NVIDIA GPU: a LoRA of `Qwen3-4B` in q4 shows its first loss after 14.8 s in place of 15.9 s.

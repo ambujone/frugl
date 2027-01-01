@@ -1,1 +1,0 @@
-- Chat with LFM3-1.7B and train it again: frugl reads the `config.json` that LiquidAI changed on December 31.

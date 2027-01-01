@@ -1,1 +1,0 @@
-- Trust the plan of a run on your processor that reads its weights from the disk: it now counts what frugl itself keeps in memory. A LoRA of Qwen3.5-122B-A10B plans 10.59 GiB with `--host-memory 12GiB`.

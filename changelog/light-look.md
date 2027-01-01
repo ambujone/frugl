@@ -1,1 +1,0 @@
-- Read the [guides](https://ambujone.github.io/frugl/guide.html) in a light or a dark look: they follow your computer and the button at the top switches. Your choice stays on every page.

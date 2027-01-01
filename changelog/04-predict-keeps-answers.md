@@ -1,1 +1,0 @@
-- Stop a long `frugl predict -o FILE` and keep the answers that are done: each row is in the file as soon as it has its answer. An older FILE is emptied at the first answer.

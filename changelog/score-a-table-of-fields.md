@@ -1,1 +1,0 @@
-- Score a model that pulls out fields with a table that has a column for each: `frugl score orders --test new.csv` compares all of them and names the column if one is missing.

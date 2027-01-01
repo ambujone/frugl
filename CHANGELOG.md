@@ -6,6 +6,89 @@ User-visible changes in each release.
 
 Each change has a file of its own in [changelog](changelog).
 
+## 0.5.18 (2027-01-01)
+
+Teach a model with 122 billion parameters in 12 GiB of memory, teach one with 35 billion in 6 GiB and check that a small AI was trained on the data they say.
+
+- Teach a model with 122 billion parameters on a computer without a graphics card. Held to 12 GiB of memory on a server with 4 cores, Qwen3.5-122B-A10B learned from 1,536 requests to a home assistant and its loss on 128 others went from 6.50 to 0.28. Start with `python3 examples/small-computer/teach.py --model 122B`. [How it works](docs/run-qwen.md#teach-a-122b-model-in-12-gib-of-memory).
+- Teach a model with 35 billion parameters on a computer without a graphics card: `python3 examples/small-computer/teach.py` checks the memory and the disk, downloads the model and trains it with the weights on the disk. Held to 6 GiB of memory on a server with 4 cores, Qwen3.5-35B-A3B learned from 1,920 requests to a home assistant. [How it works](docs/run-qwen.md#teach-a-35b-model-in-6-gib-of-memory).
+- Ask a model with 35 billion parameters on a computer without a graphics card: if the weights do not fit in the memory, `frugl sample`, `predict`, `chat` and `serve` leave the experts on the disk and keep those in memory that your texts need most. Held to 6 GiB of memory, Qwen3.5-35B-A3B answers with an adapter from `frugl train` too. [How to ask it](docs/run-qwen.md#ask-it-on-the-same-computer).
+- Plan a LoRA of a model with 122 billion parameters for one 16 GB card: for Qwen3.5-122B-A10B `frugl plan` shows 12.93 GiB of the GPU, 7.71 GiB of the computer's memory and 72 GB of your disk in place of 250 GB. `frugl train` downloads one file at a time, keeps its weights in 4 bits and goes on where it stopped. [How it works](docs/more-than-your-card-holds.md#a-model-of-122-billion-parameters).
+- Teach a model with 27 billion parameters your job on a 16 GB NVIDIA card: `frugl new Ternary-Bonsai-2.5-27B-Q2_0.gguf --chat --lora 16` takes the ternary file that you chat with and its weights stay as they are. On a T4 a LoRA step of 1,024 tokens took 12.89 GiB of the card and 31.7 seconds. Your adapter loads in llama.cpp. [How it works](docs/lora.md#teach-a-ternary-model-your-job).
+- Teach NVIDIA's Nemotron-Labs-Cascade-3-30B-A3B to call tools on one free Kaggle GPU of 16 GB: 300 steps take 29 minutes and 12.8 GiB of the GPU. Then it got 45 of 60 calls right with tools that it never saw, against 36 before with the format written in its prompt. [Copy two lines](docs/more-than-your-card-holds.md#teach-a-30b-model-on-one-free-gpu).
+- Check on your own computer that a small AI was trained on the data they say. `frugl train --record 20` records a training on the processor and `frugl audit` repeats parts drawn at random. Each part you repeat matches to the last bit or is named. [Check a training](docs/check-a-training.md).
+- Choose between time and memory before you train: `frugl plan my.frugl --choices` shows the few plans worth having side by side, with the memory and the estimated time of a step and the options that train so. A LoRA of Qwen2.5-32B in 4 bits on 2,048 tokens plans 89.58 GiB of the GPU at its fastest and 14.39 GiB at about 1.3 times the time. If a budget is too small, the error names the nearest plans that fit, and `frugl train` says when a clearly smaller or faster plan exists. [How to choose](docs/memory-planning.md#choose-between-time-and-memory).
+- Plan a LoRA of a model with 32 billion parameters on a computer with little memory: `--host-memory 8GiB` leaves the frozen weights that have no room on your disk and reads them there in each step. For Qwen2.5-32B in 4 bits on 1,024 tokens `frugl plan` shows 6.35 GiB of the GPU and 7.86 GiB of the computer's memory for the weights that wait. `frugl train` takes the option too. [How it works](docs/more-than-your-card-holds.md#frozen-weights-on-the-disk).
+- Teach a large model long texts with less computed twice on an NVIDIA GPU: for Qwen2.5-32B in 4 bits on 2,048 tokens `frugl plan --budget 14GiB` shows 67.47 TFLOP of it in place of 88.06, as 16.58 GiB of the frozen weights wait in the computer's memory in place of 9.49 GiB. frugl does it by itself where the step then takes less time on a Tesla T4 by the plan. `frugl train` does it if the weights that wait take at most 3/4 of the computer's memory and `--host-memory` sets another limit. [How it works](docs/more-than-your-card-holds.md#frozen-weights-in-host-memory).
+- Teach with many texts in a step on a smaller card: what the backward pass needs of each layer now waits in the computer's memory for many short texts too. By the plan a LoRA of Qwen3-32B with 16 texts of 1,024 tokens, 4 at a time with `--rows 4`, takes 9.97 GiB of the GPU in place of 14.31 GiB. One of Qwen3-14B keeps 9.03 GiB of the computer's memory in use in place of 25.54 GiB. [How it works](docs/more-than-your-card-holds.md#many-texts-in-a-step).
+- Train a model whose frozen weights do not fit in the memory of your computer: `frugl train` leaves them on the disk by itself. It says first how much of the disk the run takes and how long a step takes.
+- Keep what your `qwen3:0.6b` learned in a file of 20 MB in place of 523 MB: `frugl export cafe --gguf -o cafe-lora.gguf` writes only the LoRA and `llama-server --lora` of llama.cpp puts it on top of the model. `--base` names the GGUF file of the model if you trained on the files of Hugging Face. frugl stops if that is another model.
+- Leave frozen weights on the disk on Windows too, from Windows 10 version 1803 on.
+- Take the best token of a large vocabulary with `topk(x, 1)` in far less memory: a greedy search over 3,616 tokens plans 1.0 GiB in place of 15.6 GiB.
+- Turn Dutch recordings into text on your computer with one program that you can read: [examples/speech](examples/speech/README.md) wrote the same text as TinyASR's own program for 100 of 100 recordings.
+- Stop a long `frugl predict -o FILE` and keep the answers that are done: each row is in the file as soon as it has its answer. An older FILE is emptied at the first answer.
+- Copy one command if Ollama has a model of that name already: what `frugl train` prints then has the options that you gave.
+- Read the output of a run as soon as `frugl status` says that it is done: the commands for what to do next are always in it now.
+- Wait less for the first step on an NVIDIA GPU: a LoRA of `Qwen3-4B` in q4 shows its first loss after 14.8 s in place of 15.9 s.
+- `frugl sample --prompts` reads what your prompts start with once for all of them and up to 16 replies to a prompt together, so many questions about the same text or tables take a small part of the work. Replies drawn with a `--seed` can differ from those of 0.5.17.
+- Open the answers of a `--job fields` model as a table: `frugl predict` now also gives each field a column of its own, after the column `predicted` with the whole answer. `frugl predict my-receipts new-receipts -o answers.csv` reads a folder of text files and writes a row for each.
+- Know when a guide is newer than your frugl: the guide has the line that gets the newest code and an option that your frugl does not know leads there too. [Get it](docs/install.md#the-newest-code).
+- Score with a table that writes `Tech-Support` where the model learned `tech support`: `frugl score --test` takes both for one label, as `frugl new` does.
+- `frugl new --job answers` tells you if your table has a column `context`, `input` or `system` next to the question that the model would not read, and how to give it both.
+- Go on with a stopped run on a disk that is nearly full: the weights that the run left there no longer count as missing room.
+- Give `frugl predict` and `frugl score --test` a table that names text files and the model reads the files, as `frugl new` does.
+- Give `frugl predict` or `frugl score --test` a table without the column that your model learned and frugl names the column that it needs.
+- If you change `system.txt` in the folder of your model, frugl tells you which words the model learned and how to teach it yours.
+- Take your model with you: `frugl export tickets --merge-lora -o mine/model.safetensors` puts the `system.txt` that the model learned with next to it, and each export says to send it.
+- See what the training changed: `frugl score` shows the first three questions of the test with the answers before and after.
+- Train only on what your texts can tell: `frugl new --job fields` asks about a column whose values are not in the texts, such as a running number, and prints a command to leave it out and one to keep it.
+- Ask questions about your own notes: [Chat with an LLM](docs/chat.md#ask-questions-about-your-own-notes) has the two lines to copy.
+- `frugl predict` keeps the capitals of a field if they tell two values apart, such as MW and mW.
+- `frugl chat` and `frugl serve` take `--context 512` for a folder that teaches an open model and for its program too, so a model that learned short texts reads long ones without a new training.
+- Learn the amounts of an Excel file with their last zeros: a cell that shows 1.50 is `1.50` for `frugl new`, as in the texts beside it and in a CSV file.
+- Errors name the next command: `frugl score` of a folder that is not taught yet says how to teach it or to wait for it, `frugl run --set` lists the inputs of the graph and `frugl parts` prints several parts in one call.
+- Train a model whose files are larger than the room on your disk: if a whole file has none, `frugl train` brings it 1 GiB at a time over four connections and still checks the SHA-256 of the whole file.
+- Chat with a model after a run that brought its files one at a time: `frugl chat` names the `frugl download` command that gets them all again.
+- See which files of a folder `frugl predict` does not read: it names them if they are no `.txt` or `.md`, or in a folder inside.
+- Find your way in the guides: every guide page has the list of all guides, its headings, a search, a copy button on each command and a link on each heading, on a phone and on a laptop.
+- Get the first answer of Qwen4-35B-A3B to a long prompt sooner on Linux: the prompt asks the disk for all its rows of the n-gram table at once, and they come while the model computes. [How it works](docs/serve-in-detail.md#how-a-long-prompt-is-read)
+- A model that is too large for one memory: `frugl fit` prints the two commands that plan it on an NVIDIA card with part of it in the memory of your computer.
+- Start small and see in minutes what your examples teach: `frugl fit` prints the commands for the smallest model first and then those for the biggest one that your computer can teach.
+- Know when an Excel file has no results in it: `frugl new` names the cell with the formula and says how to save the file. Files that a script wrote with openpyxl have formulas like that.
+- `frugl score` says when a model learned a part of its text by heart and what helps then, where it only said to train twice as long.
+- Start a LoRA of a Qwen 3.5 or 3.8 with more than 10 billion params and no experts at a rate that suits it: `frugl new` writes 2e-4 in place of 1e-3. In 40 steps at that rate the held-out loss of Qwen3.8-27B fell from 1.28 to 0.91.
+- Chat with LFM3-1.7B and train it again: frugl reads the `config.json` that LiquidAI changed on December 31.
+- Read the [guides](https://ambujone.github.io/frugl/guide.html) in a light or a dark look: they follow your computer and the button at the top switches. Your choice stays on every page.
+- Go on with a long chat after you start `frugl serve` again: on the processor it takes what it has read from the disk and does not read the text again. `--disk none` turns it off. [How it works](docs/serve.md#go-on-after-a-restart)
+- Learn from an Excel file with merged cells: each row has the value that Excel shows over it.
+- Train Qwen 3.5 and other models with a decaying state on your processor in less time: decays, states and the scales of q4 and q8 below 2^-100 count as 0, on every backend. This changes some results in their last digits.
+- Train and run a mixture of experts on your processor in less time: all tokens that pick the same expert share one product. With `--portable-gemm` the bits stay the same.
+- Bring a large file 1 GiB at a time on a Mac without filling the disk: each piece keeps only its own room, as it already does on Linux.
+- Trust the plan of a run on your processor that reads its weights from the disk: it now counts what frugl itself keeps in memory. A LoRA of Qwen3.5-122B-A10B plans 10.59 GiB with `--host-memory 12GiB`.
+- Read a table whose rows end with a separator in `frugl predict` too, as `frugl new` does.
+- Paste the answers of `frugl predict` back beside your column: a file with one column keeps its empty cells as rows, so each label stays next to its text.
+- Name the column that `frugl predict --text` reads exactly: with `Text` and `text` in a file `--text text` reads the second one. If two columns could have the texts frugl asks which one.
+- `frugl score` counts a test question that comes again once when it says how many new answers to expect to be right, as its page does.
+- `batch.reward` gives a GRPO loss the reward of each reply as your command gave it, so the loss can set its own scale and baseline.
+- Choose how much of your disk the frozen weights take: `--disk 40GiB` beside `--backend c --host-memory SIZE` keeps the rest of them in the memory that `frugl plan` counts.
+- Train on more texts in a step in little more memory: `frugl new --rows 4` runs each layer on 4 texts of the batch at a time and now writes programs for Llama and the dense Qwen3 too.
+- Train on more rows of Qwen4-35B-A3B in the same memory: `frugl new --rows N` runs each of its layers on N rows of the batch at a time, as it does for Qwen 3.5.
+- Leave the rows that nobody has sorted yet in your table: `frugl new --job labels` learns from the others and names the ones that it left out.
+- Score a model that pulls out fields with a table that has a column for each: `frugl score orders --test new.csv` compares all of them and names the column if one is missing.
+- Trust the count of `frugl score --test FILE.csv`: it asks the same columns that `frugl new` learned from, also if the file has a `comment` or a `category` beside them. It stops if two columns could be the one.
+- `frugl --help` is a short list of the commands. `frugl help train` has the options of one command and `frugl help` those of all.
+- Your coding agent reads half as much before it starts: `frugl skill` is a shorter page and `frugl skill model` has the part about writing a model of your own.
+- A param or an optimizer's `state` starts from any number, as in `param gate: f32[C] = -3.0;`.
+- Press Ctrl-C while `frugl train` downloads the files of a model one at a time and it stops there, with the files that it stored kept for the next run.
+- Change your program or start from another file after a run stopped: a run goes on only with the weights that it would store itself, so two different runs of one model never share them.
+- Teach an AI to read your receipts or letters as they are: `frugl new receipts.csv --job fields -o my-receipts` now reads a folder of text files if a column of the table has their names.
+- `frugl predict` and `frugl score --test` take the folder of a run of `frugl app` as it is. If the model learned to read several columns of your table together, they read the same ones.
+- Name your columns once: `frugl new tickets.csv --job labels --text subject --label team` keeps them in the folder, so `frugl predict tickets new.csv` and `frugl score tickets --test other.csv` read the same ones.
+- After you train a folder again, `frugl predict`, `frugl score`, `frugl chat`, `frugl serve` and `frugl export` tell you if the new training still runs or did not finish, and how to use the earlier model.
+- Get asked by `frugl new` if a file has both `Text` and `text`.
+- See at once which field your model got wrong: `frugl score` shows only the fields that differ, also in a long answer. It also says what share of new texts like yours you can expect to be right.
+- Write `ja` and `nein`, `oui` and `non` or yes and no in other languages in the column `accepted` of your table: frugl learns the accepted rows only. If it does not know the words it says so.
+
 ## 0.5.17 (2026-12-30)
 
 Teach the AI that you run in Ollama, teach a model with 32 billion parameters on one 16 GB NVIDIA GPU and see the biggest AI that your computer can teach.

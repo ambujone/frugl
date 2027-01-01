@@ -1,1 +1,0 @@
-- Your coding agent reads half as much before it starts: `frugl skill` is a shorter page and `frugl skill model` has the part about writing a model of your own.

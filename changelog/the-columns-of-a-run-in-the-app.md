@@ -1,1 +1,0 @@
-- `frugl predict` and `frugl score --test` take the folder of a run of `frugl app` as it is. If the model learned to read several columns of your table together, they read the same ones.

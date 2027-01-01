@@ -1,1 +1,0 @@
-- Take your model with you: `frugl export tickets --merge-lora -o mine/model.safetensors` puts the `system.txt` that the model learned with next to it, and each export says to send it.

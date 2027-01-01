@@ -8,16 +8,17 @@ build-backend = "maturin"
 [project]
 name = "frugl"
 dynamic = ["version"]
-description = "A programming language and compiler for training LLMs"
+description = "Fine-tune and train LLMs on your own computer, also the model that you run in Ollama"
 license = "MIT"
 license-files = ["LICENSE", "NOTICE.md"]
 requires-python = ">=3.8"
+keywords = ["llm", "fine-tuning", "ollama", "lora", "qlora", "gguf", "apple-silicon", "cuda"]
 
 # The links and pictures of README.md do not work on PyPI.
 [project.readme]
 content-type = "text/markdown"
 text = """
-Train your own AI model on your laptop.
+Fine-tune the model that you run in Ollama or train your own AI model on your laptop.
 
 ```
 pip install frugl
@@ -34,6 +35,7 @@ shows how to get one and has the example programs.
 
 [project.urls]
 Homepage = "https://ambujone.github.io/frugl/"
+Documentation = "https://ambujone.github.io/frugl/#guides"
 Repository = "https://github.com/ambujone/frugl"
 Changelog = "https://github.com/ambujone/frugl/blob/main/CHANGELOG.md"
 

@@ -1,1 +1,0 @@
-- `frugl --help` is a short list of the commands. `frugl help train` has the options of one command and `frugl help` those of all.

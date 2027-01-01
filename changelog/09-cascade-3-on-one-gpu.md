@@ -1,1 +1,0 @@
-- Teach NVIDIA's Nemotron-Labs-Cascade-3-30B-A3B to call tools on one free Kaggle GPU of 16 GB: 300 steps take 29 minutes and 12.8 GiB of the GPU. Then it got 45 of 60 calls right with tools that it never saw, against 36 before with the format written in its prompt. [Copy two lines](../docs/more-than-your-card-holds.md#teach-a-30b-model-on-one-free-gpu).

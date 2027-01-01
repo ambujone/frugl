@@ -1,1 +1,0 @@
-- Paste the answers of `frugl predict` back beside your column: a file with one column keeps its empty cells as rows, so each label stays next to its text.

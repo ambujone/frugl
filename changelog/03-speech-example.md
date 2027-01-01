@@ -1,1 +1,0 @@
-- Turn Dutch recordings into text on your computer with one program that you can read: [examples/speech](../examples/speech/README.md) wrote the same text as TinyASR's own program for 100 of 100 recordings.

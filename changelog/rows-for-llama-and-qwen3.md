@@ -1,1 +1,0 @@
-- Train on more texts in a step in little more memory: `frugl new --rows 4` runs each layer on 4 texts of the batch at a time and now writes programs for Llama and the dense Qwen3 too.

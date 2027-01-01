@@ -1,1 +1,0 @@
-- Train a model whose files are larger than the room on your disk: if a whole file has none, `frugl train` brings it 1 GiB at a time over four connections and still checks the SHA-256 of the whole file.

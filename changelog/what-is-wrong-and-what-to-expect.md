@@ -1,1 +1,0 @@
-- See at once which field your model got wrong: `frugl score` shows only the fields that differ, also in a long answer. It also says what share of new texts like yours you can expect to be right.

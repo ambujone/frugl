@@ -1,1 +1,0 @@
-- Open the answers of a `--job fields` model as a table: `frugl predict` now also gives each field a column of its own, after the column `predicted` with the whole answer. `frugl predict my-receipts new-receipts -o answers.csv` reads a folder of text files and writes a row for each.

@@ -1,1 +1,0 @@
-- After you train a folder again, `frugl predict`, `frugl score`, `frugl chat`, `frugl serve` and `frugl export` tell you if the new training still runs or did not finish, and how to use the earlier model.
