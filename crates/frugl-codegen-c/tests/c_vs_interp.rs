@@ -639,6 +639,29 @@ fn i32_add_sub_and_mul_match_the_interpreter() {
     });
 }
 
+/// i32 `add`, `sub` and `mul` wrap at 32 bits. Signed overflow is undefined in
+/// C, so the C computes them in `uint32_t`.
+#[test]
+fn i32_add_sub_and_mul_wrap() {
+    let src = include_str!("graphs/i32_wrap.fgir");
+    let p = schedule(&text::parse(src).unwrap()).unwrap();
+    let c = emit(&p, &Layout::no_reuse(&p), &support::options("i32_wrap")).unwrap();
+    let c = &c.files.iter().find(|f| f.0 == "i32_wrap.c").unwrap().1;
+    let ops = |line: &&str| line.contains("(int32_t)((uint32_t)r");
+    for op in ["+", "-", "*"] {
+        let of = format!(" {op} (uint32_t)r");
+        assert!(c.lines().filter(ops).any(|line| line.contains(&of)), "{c}");
+    }
+    check(Case {
+        name: "i32_wrap",
+        src,
+        steps: 2,
+        seed: 4,
+        int_bounds: &[("a", 4)],
+        scalars: &[],
+    });
+}
+
 /// A table of one matrix leaves nothing to pick, but its indices are
 /// still checked.
 #[test]
