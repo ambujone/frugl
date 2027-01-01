@@ -1,0 +1,1 @@
+- `@` takes vectors as NumPy does: two vectors give a scalar, a vector and a matrix give a vector and batch axes stay in front.
