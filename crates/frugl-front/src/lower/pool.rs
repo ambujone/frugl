@@ -4,15 +4,20 @@
 //!
 //! The windows follow the `place` of the PyTorch bridge: a slice of
 //! `h * s` by `w * s`, a reshape and the first of each stride. `max_pool2d`
-//! pads with the most negative `f32` and keeps the first of equal values
-//! with `where(z > y, z, y)`, as that bridge does. `avg_pool2d` pads with 0
-//! and divides by `k * k`, padding included.
+//! pads with negative infinity and keeps the first of equal values with
+//! `where(z > y, z, y)`, as that bridge does. `avg_pool2d` pads with 0 and
+//! divides by `k * k`, padding included. Its windows lie side by side if it
+//! has no padding and strides by `k`, so one reduction takes them all.
 
 use super::{CallArg, Lowerer, R, err, positional};
 use crate::ast::{Expr, Ident};
 use crate::diag::Span;
 use crate::num::Num;
-use frugl_ir::{BinaryOp, NodeId, Op};
+use frugl_ir::{BinaryOp, NodeId, Op, ReduceOp};
+
+/// The largest window of which each place gets ops of its own. That is some
+/// 6,000 ops, and `MAX_OPS` counts only those of loops.
+const MOST: usize = 32;
 
 impl Lowerer<'_> {
     /// `max_pool2d` or `avg_pool2d` of images `[N, C, H, W]`. `kernel` is a
@@ -51,7 +56,19 @@ impl Lowerer<'_> {
             None => k,
         };
         let pad = match named("padding") {
-            Some(e) => self.pool_int(e, 0, "padding")?,
+            Some(e) => match self.pool_int(e, 0, "padding")? {
+                // PyTorch refuses it too. A window could lie in the padding.
+                p if p > k / 2 => {
+                    return err(
+                        e.span,
+                        format!(
+                            "padding = {p} is more than half of the window of {k} x {k}, use at most {}",
+                            k / 2
+                        ),
+                    );
+                }
+                p => p,
+            },
             None => 0,
         };
         let both = pad.saturating_mul(2);
@@ -82,6 +99,24 @@ impl Lowerer<'_> {
                 format!("`{name}` of {xt} with a window of {k} needs more than 2^60 values"),
             );
         }
+        let cells = (k as i64).saturating_mul(k as i64);
+        if !max && stride == k && pad == 0 {
+            let y = self.side_by_side(x, k, oh, ow, span)?;
+            let d = self.constant(Num::Int(cells), self.ty(y).clone(), span)?;
+            return self.op(Op::Binary(BinaryOp::Div), &[y, d], span);
+        }
+        if k > MOST {
+            let or = match max {
+                true => "",
+                false => " or leave out `stride` and `padding`",
+            };
+            return err(
+                pos[1].span,
+                format!(
+                    "a window of {k} x {k} is too large for `{name}`, use at most {MOST} x {MOST}{or}"
+                ),
+            );
+        }
         x = self.pad_pool(x, pad, extra_h, extra_w, max, span)?;
         let win = Windows { stride, oh, ow };
         let mut y = None;
@@ -104,10 +139,31 @@ impl Lowerer<'_> {
         if max {
             return Ok(super::Val::Tensor(y));
         }
-        let cells = (k as i64).saturating_mul(k as i64);
         let d = self.constant(Num::Int(cells), self.ty(y).clone(), span)?;
-        self.emit(Op::Binary(BinaryOp::Div), &[y, d], None, span)
-            .map(super::Val::Tensor)
+        self.op(Op::Binary(BinaryOp::Div), &[y, d], span)
+    }
+
+    /// The sum of each of the `oh` by `ow` windows of `k` by `k`, which lie
+    /// side by side.
+    fn side_by_side(&mut self, x: NodeId, k: usize, oh: usize, ow: usize, span: Span) -> R<NodeId> {
+        let xt = self.ty(x).clone();
+        let (n, c) = (xt.shape[0], xt.shape[1]);
+        let end = vec![n, c, oh * k, ow * k];
+        let x = match xt.shape == end {
+            true => x,
+            false => {
+                let start = vec![0; 4];
+                self.emit(Op::Slice { start, end }, &[x], None, span)?
+            }
+        };
+        let six = xt.with_shape([n, c, oh, k, ow, k]);
+        let x = self.emit(Op::Reshape, &[x], Some(six), span)?;
+        let sum = Op::Reduce {
+            op: ReduceOp::Sum,
+            axes: vec![3, 5],
+            keep: false,
+        };
+        self.emit(sum, &[x], None, span)
     }
 
     fn pool_int(&mut self, e: &Expr, least: i64, what: &str) -> R<usize> {
@@ -118,8 +174,8 @@ impl Lowerer<'_> {
     }
 
     /// Pads `x` by `pad` on every side and by `extra_h` and `extra_w` after
-    /// the last row and column. `max_pool2d` fills with the most negative
-    /// `f32` and `avg_pool2d` with 0.
+    /// the last row and column. `max_pool2d` fills with negative infinity
+    /// and `avg_pool2d` with 0.
     fn pad_pool(
         &mut self,
         x: NodeId,
@@ -154,7 +210,7 @@ impl Lowerer<'_> {
                 span,
             );
         }
-        let fill = f32::MIN as f64;
+        let fill = f64::NEG_INFINITY;
         let mut y = x;
         let mut hh = h;
         if pad > 0 || after_h > 0 {
