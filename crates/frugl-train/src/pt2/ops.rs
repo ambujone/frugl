@@ -2336,7 +2336,7 @@ impl<'j> Writer<'j> {
                 if pair("dilation", 1)? != 1 {
                     return Err("frugl has no dilation".into());
                 }
-                let mut form = format!("max_pool({{}}, {k}");
+                let mut form = format!("max_pool2d({{}}, {k}");
                 if s != k {
                     form += &format!(", stride = {s}");
                 }

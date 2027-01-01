@@ -1,4 +1,4 @@
-//! Gradients of `max_pool` and `avg_pool` against central differences.
+//! Gradients of `max_pool2d` and `avg_pool2d` against central differences.
 
 use frugl_autodiff::grad;
 use frugl_interp::gradcheck::{self, Tolerance};
@@ -35,12 +35,18 @@ fn check(name: &str, body: &str) {
 
 #[test]
 fn max_pool_gradients_match_central_differences() {
-    check("max_pool", "max_pool(x, 2)");
-    check("max_pool stride", "max_pool(x, 3, stride = 2, padding = 1)");
+    check("max_pool2d", "max_pool2d(x, 2)");
+    check(
+        "max_pool2d stride",
+        "max_pool2d(x, 3, stride = 2, padding = 1)",
+    );
 }
 
 #[test]
 fn avg_pool_gradients_match_central_differences() {
-    check("avg_pool", "avg_pool(x, 2)");
-    check("avg_pool pad", "avg_pool(x, 3, stride = 1, padding = 1)");
+    check("avg_pool2d", "avg_pool2d(x, 2)");
+    check(
+        "avg_pool2d pad",
+        "avg_pool2d(x, 3, stride = 1, padding = 1)",
+    );
 }

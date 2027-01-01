@@ -2099,7 +2099,7 @@ impl<'a> Writer<'a> {
                 }
                 format!("nn.functional.conv2d({})", given.join(", "))
             }
-            "max_pool" | "avg_pool" => {
+            "max_pool2d" | "avg_pool2d" => {
                 let mut given = vec![
                     self.expr(pos[0]),
                     format!("kernel_size={}", self.expr(pos[1])),
@@ -2108,7 +2108,7 @@ impl<'a> Writer<'a> {
                     let value = named(option).map(|e| self.expr(e));
                     given.extend(value.map(|v| format!("{option}={v}")));
                 }
-                format!("nn.functional.{name}2d({})", given.join(", "))
+                format!("nn.functional.{name}({})", given.join(", "))
             }
             "arange" => {
                 let n = self.expr(pos[0]);

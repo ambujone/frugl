@@ -928,9 +928,9 @@ fn joined_conditions_have_the_interpreters_bits() {
 #[test]
 fn pooling_has_the_interpreters_bits() {
     for (name, body) in [
-        ("max_pool", "max_pool(x, 2)"),
-        ("avg_pool", "avg_pool(x, 3, stride = 2, padding = 1)"),
-        ("max_pool_pad", "max_pool(x, 3, stride = 2, padding = 1)"),
+        ("max_pool2d", "max_pool2d(x, 2)"),
+        ("avg_pool2d", "avg_pool2d(x, 3, stride = 2, padding = 1)"),
+        ("max_pool_pad", "max_pool2d(x, 3, stride = 2, padding = 1)"),
     ] {
         let src = format!("fn f(x: f32[2, 3, 7, 8]) -> f32 {{\n  return sum({body});\n}}");
         let g = frugl_front::compile_fn(&src, "f").unwrap().graph;
