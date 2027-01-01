@@ -1,1 +1,1 @@
-- Plan a longer text on the same card: when nothing else fits, frugl computes each MLP for some tokens at a time. `frugl new` warns when the context is longer than the model is made for. [How it works](../docs/more-than-your-card-holds.md#texts-of-80-pages).
+- Plan a longer text on the same card: if a long text fits in no other way, frugl computes each MLP for some tokens at a time and tells you how long a step takes. `frugl new` warns when the context is longer than the model is made for. [How it works](../docs/more-than-your-card-holds.md#texts-of-80-pages).
