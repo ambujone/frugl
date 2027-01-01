@@ -2076,12 +2076,6 @@ fn syntax_from_python() {
             "`f` returns 2 values but its signature says 1",
         ),
         (
-            "fn norm(x: f32[2, 3], eps: f32 = 1e-6) -> f32[2, 3] { return x * eps; }".into(),
-            "= 1e-6",
-            "a parameter of a function has no default, write `const EPS = 1e-6;` above it \
-             and pass that, or pass `eps` in each call",
-        ),
-        (
             f("let h = tanh(x); h2 = h * 2.0; return h2;"),
             "h2 =",
             "`h2` is not declared, write `let h2 = ...;`, or `var` to assign it again later",

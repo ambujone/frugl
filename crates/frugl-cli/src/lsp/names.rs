@@ -125,6 +125,7 @@ impl<'a> Finder<'a> {
                 f.generics.iter().for_each(|g| self.declare(&g.name, None));
                 for p in &f.params {
                     self.ty(&p.ty);
+                    p.default.iter().for_each(|e| self.expr(e));
                     let model = match &p.ty.kind {
                         TypeKind::Named(m) => Some(m.name.as_str()),
                         _ => None,
