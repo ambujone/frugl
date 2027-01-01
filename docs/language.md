@@ -189,7 +189,9 @@ indices, slice bounds and constants are compile-time numbers.
   condition: true or false. `and`, `or` and `not` join conditions as in
   Python. The right side of `and` and `or` is read only when the left side
   does not decide, so `n > 0 and 8 % n == 0` is false for `n = 0`. A `let`
-  can name a condition and a function can return one.
+  can name a condition and a function can return one. A comparison of
+  tensors is a `bool` tensor. `and`, `or` and `not` join those too, see
+  [Comparisons, `where` and `as`](#comparisons-where-and-as).
 - `as` gives a number the value that a tensor of that dtype holds: `1.5 as i32`
   is 1, `7 as f32 / 2` is 3.5 and `2 as bool` is a condition that is true.
 - `pi` is the float 3.141592653589793.
@@ -207,7 +209,7 @@ the constant and compile again.
 | `bf16`, `f16` | 16-bit float storage. Arithmetic is still computed in f32 and rounded on store. |
 | `i32` | Token ids and other whole numbers: indices for a gather and targets for `cross_entropy`. |
 | `i8` | 8-bit integer storage. |
-| `bool` | The result of a comparison. Read by `where` and `as`. |
+| `bool` | The result of a comparison. Read by `where`, `and`, `or`, `not` and `as`. |
 
 Arithmetic (`+ - * / **`, unary `-`, `@` and the math builtins) needs
 float tensors. An `i32` tensor can only be compared, used as an index,
@@ -504,9 +506,9 @@ Operators, from loosest to tightest:
 
 | Operators | Notes |
 | --- | --- |
-| `or` | Joins compile-time conditions. |
-| `and` | Joins compile-time conditions. |
-| `not` | `not a < b` is `not (a < b)`. Before a `-` write the parentheses: `not (-1 < l)`, since `not -1` subtracts from a value named `not`. |
+| `or` | Joins compile-time conditions or `bool` tensors. Both sides of a tensor `or` are evaluated. |
+| `and` | Joins compile-time conditions or `bool` tensors. Both sides of a tensor `and` are evaluated. |
+| `not` | `not a < b` is `not (a < b)`. On a `bool` tensor it flips each value. Before a `-` write the parentheses: `not (-1 < l)`, since `not -1` subtracts from a value named `not`. |
 | `==` `!=` `<` `<=` `>` `>=` | Give a `bool` tensor, or a compile-time condition for two numbers. They do not chain: `a < x < b` is an error. |
 | `+` `-` | |
 | `*` `/` `%` `@` | `@` is matrix multiply. `%` takes integers. |
@@ -728,9 +730,19 @@ fn count_pad(idx: i32[8, 16]) -> f32 {
 
 `where(c, a, b)` takes a `bool` tensor and picks `a` where it is true and
 `b` elsewhere. The branches are tensors of one dtype or numbers. All
-three arguments broadcast. `and`, `or` and `not` take
-[compile-time conditions](#constants-and-compile-time-numbers). To join bool
-tensors nest `where` calls.
+three arguments broadcast. `and`, `or` and `not` join `bool` tensors as
+well as [compile-time conditions](#constants-and-compile-time-numbers).
+`x > 0.0 and x < 1.0` is true where both hold, `x < 0.0 or x > 1.0` where
+either holds and `not (x > 0.0)` where the comparison is false. The
+shapes broadcast as `where` does. Both sides of a tensor `and` or `or`
+are evaluated. Compile-time `and` and `or` still read the right side only
+when the left side does not decide.
+
+```frugl
+fn inside(x: f32[2, 4]) -> f32[2, 4] {
+  return where(x > 0.0 and x < 1.0, x, 0.0);
+}
+```
 
 `x as dtype` converts a tensor. A `bool` becomes 0 or 1. A float
 converted to an integer is truncated toward zero.

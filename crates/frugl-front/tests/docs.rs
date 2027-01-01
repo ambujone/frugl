@@ -39,12 +39,6 @@ const NOT_IN_FRUGL: &[(&str, &str, &str, &str)] = &[
     ),
     (
         LANGUAGE,
-        "To join bool tensors nest `where` calls.",
-        "h = where(x > 0.0 and x < 1.0, x, y);",
-        "h = where(x > 0.0, where(x < 1.0, x, y), y);",
-    ),
-    (
-        LANGUAGE,
         "No `stack`.",
         "let s = stack(x, y, axis = 0);",
         "let s = concat(reshape(x, 1, 2, 4), reshape(y, 1, 2, 4), axis = 0);",
