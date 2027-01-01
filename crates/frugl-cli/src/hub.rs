@@ -561,7 +561,7 @@ fn keep_hole(file: &File, before: u64) {
         }
         const F_PUNCHHOLE: i32 = 99;
         unsafe extern "C" {
-            fn fcntl(fd: i32, cmd: i32, hole: *mut Hole) -> i32;
+            fn fcntl(fd: i32, cmd: i32, ...) -> i32;
         }
         let mut hole = Hole {
             flags: 0,
