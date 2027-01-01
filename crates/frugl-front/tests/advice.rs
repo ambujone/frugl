@@ -751,7 +751,7 @@ fn functions_of_pytorch_say_code_that_compiles() {
 const TORCH: &str = "relu sigmoid transpose t swapaxes matmul bmm mm dot einsum view flatten \
     squeeze unsqueeze expand repeat expand_as split chunk size len numel clone copy pow clamp clip \
     embedding tril triu masked_fill to float type long int zeros_like ones_like log_softmax cat \
-    concatenate stack roll maximum tan sinh cosh log2 log10 log1p exp2 expm1 sign std var argmax \
+    concatenate roll maximum tan sinh cosh log2 log10 log1p exp2 expm1 sign std var argmax \
     sort argsort randint rand_like randn_like uniform lerp leaky_relu elu softplus mish \
     swish glu erf layer_norm rms_norm LayerNorm RMSNorm scaled_dot_product_attention \
     MultiheadAttention one_hot gather index_select take mse_loss MSELoss l1_loss L1Loss nll_loss \

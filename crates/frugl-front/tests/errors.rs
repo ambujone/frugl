@@ -305,6 +305,67 @@ fn concat_arguments() {
 }
 
 #[test]
+fn stack_arguments() {
+    let f = |body: &str| {
+        format!("fn f(x: f32[2, 3], y: f32[2, 3]) -> f32[2, 2, 3] {{ return {body}; }}")
+    };
+    compile(&f("stack(x, y, axis = 1)")).unwrap();
+    compile(&f("x.stack(y, axis = 0)")).unwrap();
+    compile("fn f(x: f32[2, 3], y: f32[2, 3]) -> f32[2, 3, 2] { return stack(x, y, -1); }")
+        .unwrap();
+    fails(
+        &f("stack(x, y)"),
+        "stack",
+        "`stack` needs an axis, as in `stack(a, b, axis = 0)`",
+    );
+    fails(
+        &f("stack(x, 1)"),
+        "stack",
+        "`stack` needs at least 2 tensors, got 1",
+    );
+    fails(
+        &f("stack(x, y, 1, axis = 1)"),
+        "1, axis",
+        "the axis is given twice",
+    );
+    fails(
+        &f("stack(x, 2.0, axis = 1)"),
+        "2.0",
+        "`stack` joins tensors, got the number 2.0",
+    );
+    fails(
+        &f("stack(x, y, 3)"),
+        "3)",
+        "axis 3 is out of range for f32[2,3], the new axis is 0 to 2",
+    );
+    fails(
+        "fn f(x: f32[], y: f32[]) -> f32[2] { return stack(x, y, 1); }",
+        "1)",
+        "axis 1 is out of range for f32, a scalar takes axis 0 or -1",
+    );
+    fails(
+        "fn f(x: f32[2, 3], y: f32[2, 1]) -> f32[2, 2, 3] { return stack(x, y, axis = 1); }",
+        "y, axis",
+        "shape mismatch in `stack`: f32[2,3] and f32[2,1]",
+    );
+    fails(
+        "fn f(x: f32[2, 3], y: f32[2]) -> f32[2, 2, 3] { return stack(x, y, axis = 1); }",
+        "y, axis",
+        "shape mismatch in `stack`: f32[2,3] and f32[2]",
+    );
+    fails(
+        "fn f(x: f32[2, 3], y: f32[2, 3]) -> f32[2, 2, 3] { return stack(x, y as f16, axis = 1); }",
+        "y as f16",
+        "dtype mismatch in `stack`: f32[2,3] and f16[2,3], convert one with `as`",
+    );
+    fails(
+        "optimizer O(lr: f32) { step(p, g, t) { p = stack(p, g, axis = 0); } }",
+        "stack",
+        "`stack` cannot be used in `step`",
+    );
+}
+
+#[test]
 fn conv2d_arguments() {
     let f = |body: &str| {
         format!(
@@ -1763,6 +1824,11 @@ fn calls_from_pytorch() {
             "`concat` has no argument named `dim`, write `axis = 1`",
         ),
         (
+            "stack(x, x, dim = 0)",
+            "dim",
+            "`stack` has no argument named `dim`, write `axis = 0`",
+        ),
+        (
             "mean(x, -1, keepdim = True)",
             "keepdim",
             "`mean` has no argument named `keepdim`, write `keep` as the last argument",
@@ -1805,6 +1871,11 @@ fn calls_from_pytorch() {
         (
             "reshape(x, (3, 2))",
             "(3, 2)",
+            "there are no tuples, write the values without the inner brackets",
+        ),
+        (
+            "stack((x, x), 0)",
+            "(x, x)",
             "there are no tuples, write the values without the inner brackets",
         ),
         (
@@ -2865,6 +2936,8 @@ fn hints_for_lists_ranges_and_dots() {
         ),
         ("concat((x, x), 1)", "concat(x, x, axis = 1)"),
         ("cat([x, x])", "concat(x, x, axis = 0)"),
+        ("stack([x, x], axis = 0)", "stack(x, x, axis = 0)"),
+        ("stack([x, x])", "stack(x, x, axis = 0)"),
         ("arange(0, T)", "arange(T)"),
         ("arange(1, T)", "(arange(T - 1) + 1)"),
         ("linear(x, w, b)", "linear(x, w) + b"),

@@ -397,6 +397,7 @@ class Odd(nn.Module):
             + i.permute(1, 0, 2, 3)[-1]
             + torch.sin(x) * torch.cos(math.pi * x)
             + torch.log(1.0 + x * x)
+            + torch.stack((x, y), 0)[0] * 0.0
         )
 
     # Equal values are picked in the order of their places.
