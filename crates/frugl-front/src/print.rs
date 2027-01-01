@@ -33,7 +33,10 @@ fn print_item(out: &mut String, item: &Item) {
         }
         Item::Fn(f) => {
             write!(out, "fn {}{}", f.name.name, generics(&f.generics)).unwrap();
-            let ps = commas(&f.params, |p| format!("{}: {}", p.name.name, ty(&p.ty)));
+            let ps = commas(&f.params, |p| match &p.default {
+                Some(d) => format!("{}: {} = {}", p.name.name, ty(&p.ty), expr(d)),
+                None => format!("{}: {}", p.name.name, ty(&p.ty)),
+            });
             write!(out, "({ps})").unwrap();
             if !f.ret.is_empty() {
                 write!(out, " -> {}", commas(&f.ret, ty)).unwrap();

@@ -294,6 +294,10 @@ fn one_style() {
         "fn relu(x: f32[2]) -> f32[2] {return max(x,0.0);}",
         "fn relu(x: f32[2]) -> f32[2] { return max(x, 0.0); }\n",
     );
+    formats(
+        "fn f(x:f32[2],scale:f32=1.0)->f32[2]{return x*scale;}",
+        "fn f(x: f32[2], scale: f32 = 1.0) -> f32[2] { return x*scale; }\n",
+    );
     formats("model M { }", "model M {}\n");
     formats("", "");
     formats("// alone", "// alone\n");
