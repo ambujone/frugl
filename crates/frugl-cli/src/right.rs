@@ -2,7 +2,7 @@
 //! `frugl app`.
 
 use frugl_train::json::{Json, quote};
-use frugl_train::{Message, Role};
+use frugl_train::{Message, Role, ToolCall};
 use std::collections::HashMap;
 
 /// The most characters of an answer that is a label.
@@ -145,6 +145,95 @@ pub fn shown(reply: &str, cut: bool) -> String {
     format!("{}{end}", reply.trim())
 }
 
+/// The tool calls of a reply as one JSON list, so that the score can show
+/// and compare them.
+pub fn calls_text(calls: &[ToolCall]) -> String {
+    let items: Vec<String> = (calls.iter())
+        .map(|c| {
+            let arguments = match Json::parse(c.arguments.as_bytes()) {
+                Ok(v) => v.tojson(),
+                Err(_) => quote(&c.arguments),
+            };
+            format!(
+                r#"{{"name": {}, "arguments": {arguments}}}"#,
+                quote(&c.name)
+            )
+        })
+        .collect();
+    format!("[{}]", items.join(", "))
+}
+
+/// Whether `given` calls the same tools with the same arguments as `right`.
+/// The order of the members of an argument object does not count. A reply
+/// that is no list of calls is wrong.
+pub fn same_calls(given: &str, right: &str) -> bool {
+    match (read_calls(given), read_calls(right)) {
+        (Some(given), Some(right)) => {
+            given.len() == right.len()
+                && given
+                    .iter()
+                    .zip(&right)
+                    .all(|((n, a), (m, b))| n == m && same_json(a, b))
+        }
+        _ => false,
+    }
+}
+
+/// Whether `text` is a JSON list of tool calls.
+pub fn is_calls(text: &str) -> bool {
+    read_calls(text).is_some()
+}
+
+/// Whether `given` is the same answer as `right`. Tool calls match by name
+/// and parsed arguments. Other answers match as [`meaning`] does.
+pub fn same_answer(given: &str, right: &str, calls: bool) -> bool {
+    match calls {
+        true => same_calls(given, right),
+        false => meaning(given) == meaning(right),
+    }
+}
+
+/// The name and parsed arguments of each call in `text`, if it is a JSON
+/// list of calls.
+fn read_calls(text: &str) -> Option<Vec<(String, Json)>> {
+    let Json::Arr(items) = Json::parse(text.trim().as_bytes()).ok()? else {
+        return None;
+    };
+    if items.is_empty() {
+        return None;
+    }
+    (items.iter())
+        .map(|v| {
+            let name = v.get("name")?.as_str()?.to_string();
+            let arguments = match v.get("arguments") {
+                Some(Json::Str(s)) => Json::parse(s.as_bytes()).ok()?,
+                Some(v) => v.clone(),
+                None => return None,
+            };
+            Some((name, arguments))
+        })
+        .collect()
+}
+
+/// Whether two JSON values are the same, whatever the order of the members
+/// of an object.
+fn same_json(a: &Json, b: &Json) -> bool {
+    match (a, b) {
+        (Json::Obj(a), Json::Obj(b)) => {
+            a.len() == b.len()
+                && a.iter().all(|(k, v)| {
+                    b.iter()
+                        .find(|(n, _)| n == k)
+                        .is_some_and(|(_, w)| same_json(v, w))
+                })
+        }
+        (Json::Arr(a), Json::Arr(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same_json(x, y))
+        }
+        _ => a == b,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -206,5 +295,32 @@ mod tests {
     fn the_most_common_answer_is_the_first_of_those() {
         assert_eq!(most_common(&["b", "A", "a.", "B"], plain), Some(("b", 2)));
         assert_eq!(most_common(&[], plain), None);
+    }
+
+    fn call(name: &str, arguments: &str) -> ToolCall {
+        ToolCall {
+            name: name.into(),
+            arguments: arguments.into(),
+        }
+    }
+
+    /// A call is right when the name and the parsed arguments match. The
+    /// order of the members of the arguments does not count.
+    #[test]
+    fn a_tool_call_is_right_when_the_name_and_arguments_match() {
+        let right = calls_text(&[call("get_weather", r#"{"city": "Paris", "n": 1}"#)]);
+        let same = calls_text(&[call("get_weather", r#"{"n": 1, "city": "Paris"}"#)]);
+        assert!(same_calls(&right, &right));
+        assert!(same_calls(&same, &right), "{same} {right}");
+        assert!(same_answer(&same, &right, true));
+        let other_name = calls_text(&[call("get_time", r#"{"city": "Paris", "n": 1}"#)]);
+        assert!(!same_calls(&other_name, &right));
+        let other_args = calls_text(&[call("get_weather", r#"{"city": "Lyon", "n": 1}"#)]);
+        assert!(!same_calls(&other_args, &right));
+        assert!(!same_calls("It is 18 degrees.", &right));
+        assert!(!same_answer(&other_name, &right, true));
+        // Capitals in an argument stay as they are.
+        let lower = calls_text(&[call("get_weather", r#"{"city": "paris", "n": 1}"#)]);
+        assert!(!same_calls(&lower, &right));
     }
 }

@@ -18,7 +18,10 @@ use crate::job::spelling;
 use crate::options::{Backend, Common, check_output, check_writable, parse_image_tokens};
 use crate::predict::{Texts, field_names};
 use crate::program::program_dir;
-use crate::right::{are_labels, fields, label_tokens, meaning, question, reply_tokens, shown};
+use crate::right::{
+    are_labels, calls_text, fields, label_tokens, meaning, question, reply_tokens, same_answer,
+    shown,
+};
 use crate::sample::{SAMPLE_ROWS, open_params, reply_rows, reply_to_pictures, with_logits};
 use crate::train::{chat_command, saved_command};
 use crate::{file_error, shell_arg};
@@ -48,6 +51,8 @@ struct Pair {
     line: usize,
     question: String,
     right: String,
+    /// Whether the right answer is a tool call, compared by name and arguments.
+    calls: bool,
 }
 
 /// The files of the program that the score reads.
@@ -412,20 +417,18 @@ fn pairs_of(chats: &[Conversation], path: &Path) -> Result<Vec<Pair>, String> {
                     ));
                 }
             };
-            if !right.tool_calls.is_empty() || !c.tools.is_empty() {
-                return Err(at(
-                    "this conversation has `tools` or `tool_calls` and frugl score does not \
-                     compare replies with tools yet. Leave it out of the file, or test with \
-                     another one: --test FILE",
-                ));
-            }
-            if right.content.trim().is_empty() {
+            let calls = !right.tool_calls.is_empty();
+            if right.content.trim().is_empty() && !calls {
                 return Err(at("the right answer is empty"));
             }
             Ok(Pair {
                 line: c.line,
                 question: question(asked),
-                right: right.content.clone(),
+                right: match calls {
+                    true => calls_text(&right.tool_calls),
+                    false => right.content.clone(),
+                },
+                calls,
             })
         })
         .collect()
@@ -465,7 +468,7 @@ fn answers_to(
     for p in theirs {
         let question = same_question(&p.question);
         match answers.get(&question) {
-            Some(q) if meaning(&q.right) != meaning(&p.right) => {
+            Some(q) if !same_answer(&q.right, &p.right, q.calls || p.calls) => {
                 return Err(format!(
                     "{}: lines {} and {} have two answers to the same question. Leave one of them \
                      out",
@@ -516,6 +519,7 @@ fn read_lines(path: &Path, separator: &str) -> Result<Vec<Pair>, String> {
                 line: i + 1,
                 question: question.into(),
                 right: right.into(),
+                calls: false,
             })
         })
         .collect::<Result<_, String>>()?;
@@ -610,10 +614,10 @@ struct Both {
 /// The `reply` of a model as the report gives it, next to the `right`
 /// answer. The right answer may fill the context to its last token. The
 /// model then has no room to end it, so it is not shown as cut off.
-fn given(reply: &str, end: End, right: &str) -> String {
+fn given(reply: &str, end: End, right: &str, calls: bool) -> String {
     let whole = match end {
         End::Stop => true,
-        End::Context => meaning(reply) == meaning(right),
+        End::Context => same_answer(reply, right, calls),
         End::Length => false,
     };
     shown(reply, !whole)
@@ -632,6 +636,8 @@ struct Questions {
     prompts: Vec<TokenSampling>,
     /// The pictures of each of these, or none if no question has one.
     pictures: Vec<Vec<Placed>>,
+    /// The chat template, to read tool calls from a reply.
+    template: Template,
 }
 
 impl Questions {
@@ -657,15 +663,24 @@ impl Questions {
         for (c, pair) in chats.iter().zip(&pairs) {
             let at = |e: String| format!("{}:{}: {e}", path.display(), c.line);
             let (_, messages) = last_learned(&c.messages).ok_or_else(|| at("no answer".into()))?;
-            let (prompt, _) = template.tokens(tk, messages, &[], true).map_err(at)?;
+            let (prompt, _) = template.tokens(tk, messages, &c.tools, true).map_err(at)?;
             let files = messages.iter().flat_map(|m| &m.pictures);
             let seen: Result<Vec<_>, _> = files.map(|(_, f)| Ok(see(&dir.join(f))?.0)).collect();
             let seen = seen.map_err(at)?;
             let (prompt, placed) = template.place(tk, prompt, &seen).map_err(at)?;
-            let encoded = encoder.encode(pair.right.trim());
-            let answer = encoded
-                .map_err(|c| at(format!("the tokenizer has no token for {c:?}")))?
-                .len();
+            let answer = match pair.calls {
+                true => {
+                    let end = messages.len() + 1;
+                    let (full, _) = template
+                        .tokens(tk, &c.messages[..end], &c.tools, false)
+                        .map_err(at)?;
+                    full.len().saturating_sub(prompt.len())
+                }
+                false => encoder
+                    .encode(pair.right.trim())
+                    .map_err(|c| at(format!("the tokenizer has no token for {c:?}")))?
+                    .len(),
+            };
             let needs = prompt.len() + answer;
             if needs > context {
                 most = most.max(needs);
@@ -708,6 +723,7 @@ impl Questions {
             pairs,
             skipped,
             most,
+            template: template.clone(),
         })
     }
 
@@ -746,20 +762,38 @@ impl Questions {
         }
         let tk = t.tokenizer().ok_or("the model has no tokenizer")?;
         let rights = self.rights();
+        let asked: Vec<(&Conversation, &Pair)> = (self.chats.iter().zip(&self.pairs))
+            .zip(&self.asked)
+            .filter(|(_, asked)| **asked)
+            .map(|((c, p), _)| (c, p))
+            .collect();
         let mut progress = Progress::new(what, all.len());
         let rows = all.len().min(SAMPLE_ROWS);
         let (mut last, mut late) = (Instant::now(), false);
         let each = |group: Vec<Sampled>| {
             progress.add(group.len());
             for r in group {
-                let prompt = &all[replies.len()].prompt;
-                let text = tk.decode_after(prompt, &r.tokens);
+                let i = replies.len();
+                let prompt = &all[i].prompt;
+                let mut text = tk.decode_after(prompt, &r.tokens);
+                let calls = match asked.get(i) {
+                    Some((chat, pair)) if pair.calls => {
+                        if let Ok(reply) = self.template.read_reply(&text, &chat.tools)
+                            && !reply.tool_calls.is_empty()
+                        {
+                            text = calls_text(&reply.tool_calls);
+                        }
+                        true
+                    }
+                    _ => false,
+                };
                 let end = match r.stop {
                     Stop::Token(_) => End::Stop,
                     Stop::Length if prompt.len() + r.tokens.len() == t.shape[1] => End::Context,
                     Stop::Length => End::Length,
                 };
-                replies.push(given(&text, end, rights[replies.len()]));
+                let right = rights.get(i).copied().unwrap_or("");
+                replies.push(given(&text, end, right, calls));
                 if all[0].logprob {
                     // Nothing is no answer to be sure of.
                     sure.push(match r.tokens.is_empty() {
@@ -1469,7 +1503,7 @@ fn score_lines(
                 .map(|(q, pair)| {
                     let reply = answers.say(q, logits, cache, &mut |_| ())?;
                     progress.add(1);
-                    Ok(given(&reply.text, reply.end, &pair.right))
+                    Ok(given(&reply.text, reply.end, &pair.right, false))
                 })
                 .collect();
             Ok(replies(texts?, start.elapsed()))
@@ -1592,7 +1626,13 @@ fn rights(pairs: &[Pair]) -> Vec<&str> {
 /// The question of each of `pairs` and what its answer means.
 fn questions(pairs: &[Pair]) -> Vec<(&str, String)> {
     (pairs.iter())
-        .map(|p| (p.question.as_str(), meaning(&p.right)))
+        .map(|p| {
+            let right = match p.calls {
+                true => p.right.clone(),
+                false => meaning(&p.right),
+            };
+            (p.question.as_str(), right)
+        })
         .collect()
 }
 
@@ -1617,6 +1657,9 @@ pub fn by_words(train: &str, val: &str) -> Option<ByWords> {
         pairs_of(&chats, Path::new("")).ok()
     };
     let (train, val) = (pairs(train)?, pairs(val)?);
+    if train.iter().chain(&val).any(|p| p.calls) {
+        return None;
+    }
     let (learned, right) = (rights(&train), rights(&val));
     if !report::few(&learned, &right) {
         return None;
@@ -1693,7 +1736,8 @@ impl Answered {
             .collect();
         let (train, rights) = (rights(&self.train), rights(&self.pairs));
         // On the lines it learned from there is nothing to compare.
-        let few = files.test.is_some() && report::few(&train, &rights);
+        let calls = self.pairs.iter().chain(&self.train).any(|p| p.calls);
+        let few = files.test.is_some() && !calls && report::few(&train, &rights);
         let words = few.then(|| {
             let asked: Vec<&str> = self.pairs.iter().map(|p| p.question.as_str()).collect();
             words::sort(&questions(&self.train), &asked)
@@ -1725,6 +1769,7 @@ impl Answered {
                 in_training: known.contains(&same_question(&p.question)),
                 question: p.question,
                 right: p.right.trim().to_string(),
+                calls: p.calls,
                 given: asked.then(|| given.next()).flatten(),
                 untrained: asked.then(|| before.next()).flatten(),
                 words: words.next(),
@@ -2245,5 +2290,25 @@ mod tests {
         };
         let want = -((3.0f64 / 4.0).ln() + (1.0f64 / 3.0).ln()) / 2.0;
         assert!((pairs_loss(&train, 2, &[batch]) - want).abs() < 1e-12);
+    }
+
+    fn chats(text: &str) -> Vec<Conversation> {
+        frugl_train::parse_chats(text.as_bytes()).unwrap()
+    }
+
+    /// A conversation with tools is scored on the last learned reply. A tool
+    /// call is kept as the call. Text after a tool result stays text.
+    #[test]
+    fn a_conversation_with_tools_keeps_the_last_learned_reply() {
+        let call = r#"{"tools": [{"type": "function", "function": {"name": "get_weather"}}], "messages": [{"role": "user", "content": "Weather in Paris?"}, {"role": "assistant", "tool_calls": [{"type": "function", "function": {"name": "get_weather", "arguments": "{\"city\": \"Paris\"}"}}]}]}"#;
+        let pairs = pairs_of(&chats(call), Path::new("t.jsonl")).unwrap();
+        assert!(pairs[0].calls);
+        assert!(pairs[0].right.contains("get_weather"), "{}", pairs[0].right);
+        assert!(pairs[0].right.contains("Paris"), "{}", pairs[0].right);
+
+        let after = r#"{"tools": [{"type": "function", "function": {"name": "get_weather"}}], "messages": [{"role": "user", "content": "Weather in Paris?"}, {"role": "assistant", "tool_calls": [{"type": "function", "function": {"name": "get_weather", "arguments": "{\"city\": \"Paris\"}"}}]}, {"role": "tool", "content": "18 degrees"}, {"role": "assistant", "content": "It is 18 degrees in Paris."}]}"#;
+        let pairs = pairs_of(&chats(after), Path::new("t.jsonl")).unwrap();
+        assert!(!pairs[0].calls);
+        assert_eq!(pairs[0].right, "It is 18 degrees in Paris.");
     }
 }

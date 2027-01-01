@@ -1053,6 +1053,7 @@ mod tests {
             line,
             question: question.into(),
             right: right.into(),
+            calls: false,
             given: Some(given.into()),
             untrained: Some("what".into()),
             words: None,

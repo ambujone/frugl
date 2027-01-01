@@ -2,7 +2,9 @@
 //! have to beat, where the model is wrong and a verdict in plain words.
 
 use crate::first_lines;
-use crate::right::{are_labels, come_again, fields, is_short, meaning, most_common, value};
+use crate::right::{
+    are_labels, come_again, fields, is_calls, is_short, meaning, most_common, same_answer, value,
+};
 use frugl_train::json::{Json, quote};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
@@ -45,6 +47,8 @@ pub struct Row {
     pub line: usize,
     pub question: String,
     pub right: String,
+    /// Whether the right answer is a tool call.
+    pub calls: bool,
     /// The answers of the model and of the model before training. `None` if
     /// it was not asked.
     pub given: Option<String>,
@@ -67,7 +71,7 @@ pub struct Row {
 
 impl Row {
     pub fn is_right(&self, answer: &Option<String>) -> bool {
-        (answer.as_ref()).is_some_and(|a| meaning(a) == meaning(&self.right))
+        (answer.as_ref()).is_some_and(|a| same_answer(a, &self.right, self.calls))
     }
 
     /// The line of `-o`.
@@ -137,13 +141,17 @@ pub struct Report<'a> {
 
 /// Whether the right answers are labels, by those of the training file too.
 pub fn labels(train: &[&str], rights: &[&str]) -> bool {
-    !rights.iter().all(|r| fields(r).is_some()) && are_labels(&[train, rights].concat())
+    !rights.iter().any(|r| is_calls(r))
+        && !rights.iter().all(|r| fields(r).is_some())
+        && are_labels(&[train, rights].concat())
 }
 
 /// Whether the right answers are a few that come again, short or not. Then
 /// counting words can pick one of them.
 pub fn few(train: &[&str], rights: &[&str]) -> bool {
-    !rights.iter().all(|r| fields(r).is_some()) && come_again(&[train, rights].concat())
+    !rights.iter().any(|r| is_calls(r))
+        && !rights.iter().all(|r| fields(r).is_some())
+        && come_again(&[train, rights].concat())
 }
 
 /// The name of the model before training.
@@ -264,7 +272,7 @@ pub fn exported(rights: &[&str], [ours, theirs]: [&[String]; 2], file: &str, ggu
     }
     let right = |given: &[String]| -> Vec<bool> {
         let rows = given.iter().zip(rights);
-        rows.map(|(a, r)| meaning(a) == meaning(r)).collect()
+        rows.map(|(a, r)| same_answer(a, r, is_calls(r))).collect()
     };
     let (ours, theirs) = (right(ours), right(theirs));
     let mut s = format!(
@@ -359,7 +367,8 @@ impl Report<'_> {
     /// before training.
     pub fn rivals(&self, rows: &[&Row]) -> Vec<Rival> {
         let mut rivals = Vec::new();
-        if let Some((common, 2..)) = most_common(self.train, meaning) {
+        let calls = rows.iter().any(|r| r.calls) || self.train.iter().any(|a| is_calls(a));
+        if !calls && let Some((common, 2..)) = most_common(self.train, meaning) {
             let same = meaning(common);
             rivals.push(Rival {
                 name: format!("always {}", quoted(common)),
@@ -404,6 +413,12 @@ impl Report<'_> {
         let n = all.len();
         let model: Vec<bool> = all.iter().map(|r| r.is_right(&r.given)).collect();
         writeln!(s, "{} of {n} right", count(&model))?;
+        if all.iter().any(|r| r.calls) || self.train.iter().any(|a| is_calls(a)) {
+            writeln!(
+                s,
+                "The most common tool call is no baseline: each question can need another call."
+            )?;
+        }
         for r in self.rivals(&all) {
             write!(s, "{}: {} of {n}", r.name, count(&r.right))?;
             if r.name == UNTRAINED {
@@ -1018,7 +1033,7 @@ fn write_mixed_up(s: &mut String, rows: &[&Row]) -> std::fmt::Result {
             continue;
         };
         let same = |m: &(String, String, usize)| {
-            meaning(&m.0) == meaning(&r.right) && meaning(&m.1) == meaning(given)
+            same_answer(&m.0, &r.right, r.calls) && same_answer(&m.1, given, r.calls)
         };
         match mixed.iter_mut().find(|m| same(m)) {
             Some(m) => m.2 += 1,
@@ -1134,6 +1149,7 @@ mod tests {
             line,
             question: format!("q{line}"),
             right: right.into(),
+            calls: false,
             given: Some(given.into()),
             untrained: Some(untrained.into()),
             words: None,
@@ -1448,6 +1464,38 @@ mod tests {
             text.contains("  right:    shop: \"Aldi\"\n  given:    shop: \"Lidl\"\n"),
             "{text}"
         );
+    }
+
+    /// Tool calls are counted by name and arguments. The most common call is
+    /// no baseline, so the trained model is compared with the untrained one.
+    #[test]
+    fn tool_calls_are_counted_and_the_most_common_call_is_left_out() {
+        let right = r#"[{"name": "get_weather", "arguments": {"city": "Paris", "n": 1}}]"#;
+        let same = r#"[{"name": "get_weather", "arguments": {"n": 1, "city": "Paris"}}]"#;
+        let wrong_name = r#"[{"name": "get_time", "arguments": {"city": "Paris", "n": 1}}]"#;
+        let wrong_args = r#"[{"name": "get_weather", "arguments": {"city": "Lyon", "n": 1}}]"#;
+        let mut rows = vec![
+            row(1, right, same, "no"),
+            row(2, right, wrong_name, "no"),
+            row(3, right, wrong_args, "no"),
+        ];
+        for r in &mut rows {
+            r.calls = true;
+        }
+        let train = [right, right, right];
+        let text = report(&rows, &train).text();
+        assert!(text.starts_with("1 of 3 right\n"), "{text}");
+        assert!(
+            text.contains(
+                "The most common tool call is no baseline: each question can need another call."
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("always "), "{text}");
+        assert!(text.contains("before training: 0 of 3"), "{text}");
+        assert!(rows[0].is_right(&rows[0].given));
+        assert!(!rows[1].is_right(&rows[1].given));
+        assert!(!rows[2].is_right(&rows[2].given));
     }
 
     #[test]

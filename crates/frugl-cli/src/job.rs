@@ -1096,8 +1096,8 @@ fn no_tools(o: &Options, model: &str, at: &[usize]) -> String {
     };
     format!(
         "{} has {} with \"tools\", \"tool_calls\" or the role \"tool\", which {model} does not read, \
-         so nothing was written. Leave them out:\n  {}\n{WITH_TOOLS} learns them but frugl score \
-         does not compare replies with tools yet:\n  {}",
+         so nothing was written. Leave them out:\n  {}\n{WITH_TOOLS} learns them. Then `frugl \
+         score` counts a call as right when it has the same tool and the same arguments:\n  {}",
         o.data,
         rows_on(at),
         o.skipping(),
