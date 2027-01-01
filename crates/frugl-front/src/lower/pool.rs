@@ -12,7 +12,7 @@ use super::{CallArg, Lowerer, R, err, positional};
 use crate::ast::{Expr, Ident};
 use crate::diag::Span;
 use crate::num::Num;
-use frugl_ir::{BinaryOp, NodeId, Op, TensorType};
+use frugl_ir::{BinaryOp, NodeId, Op};
 
 impl Lowerer<'_> {
     /// `max_pool` or `avg_pool` of images `[N, C, H, W]`. `kernel` is a
