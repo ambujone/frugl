@@ -22,9 +22,9 @@ not in the table that it learned from. They ask for the same facts in other word
 10](docs/cafe/README.md).
 
 <a id="try-it-in-5-minutes"></a>
-**Teach yours about the cafe.** The cafe is made up, so no AI can know it. You need a Mac with Apple
-silicon or Linux, [Homebrew](https://brew.sh) and [Ollama](https://ollama.com/download). Paste this
-into the terminal:
+**Teach yours about the cafe.** The cafe is made up, so no AI can know it. You need
+[Ollama](https://ollama.com/download). On a Mac with Apple silicon or on Linux you also need
+[Homebrew](https://brew.sh). Paste this into the terminal:
 
 ```
 brew install ambujone/tap/frugl
@@ -34,6 +34,19 @@ frugl new cafe.csv --job answers --model ollama:qwen3:0.6b
 frugl train cafe
 ollama run cafe "Which bus goes to Cafe Lumo?"
 ```
+
+On Windows paste this into PowerShell:
+
+```
+pip install frugl
+ollama pull qwen3:0.6b
+curl.exe -fLO https://ambujone.github.io/frugl/cafe/cafe.csv
+frugl new cafe.csv --job answers --model ollama:qwen3:0.6b
+frugl train cafe
+ollama run cafe "Which bus goes to Cafe Lumo?"
+```
+
+No Python? Take the [Windows download](docs/install.md#windows) and paste the last five lines.
 
 The table teaches it to say `Take bus 58 to Cafe Lumo.` It learns on the graphics chip of your Mac, on
 your NVIDIA card after [this setup](docs/guide.md#cuda) or on your processor.
