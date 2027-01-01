@@ -1,0 +1,1 @@
+- `frugl new` reads a live call log and writes a job folder that trains, scores and serves.

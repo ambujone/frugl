@@ -30,6 +30,7 @@ Then run the commands from the top without the `curl` line. Write `my-chats` in 
 pirate.
 
 - A table with a question and its answer in each row works too.
+- A JSONL of live calls works too. [You have a live call log](teach-your-data.md#you-have-a-live-call-log) names the shapes.
 - Start with 250 chats. Chats teach your AI how to answer. To teach it facts [turn your handbook into
   questions](teach-your-data.md#teach-a-model-facts-from-your-own-text).
 - A chat may begin with a `system` message that says what the task is.
