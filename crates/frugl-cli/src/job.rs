@@ -323,14 +323,39 @@ fn file_arg(path: &str) -> String {
     }
 }
 
-/// The error for data without a job.
-pub fn choose(data: &str) -> String {
+/// The job that the names of `data` ask for, so that an error can name it.
+pub fn suggested_job(data: &str) -> &'static str {
     let files = names_in(data);
-    let job = match () {
+    match () {
         _ if files.iter().any(|f| is_picture(f)) => "fields",
         _ if files.iter().any(|f| ends_in(f, &["json", "jsonl"])) => "answers",
-        _ => "labels",
+        _ if ends_in(data, &["json", "jsonl"]) => "answers",
+        _ => job_of_table(data).unwrap_or("labels"),
+    }
+}
+
+/// `answers` if the table of `data` has a question and its answer. Other
+/// tables keep the job that [`choose`] already named.
+fn job_of_table(data: &str) -> Option<&'static str> {
+    if !ends_in(data, &["csv", "tsv"]) {
+        return None;
+    }
+    let text = std::fs::read_to_string(data).ok()?;
+    let line = text.lines().find(|l| !l.trim().is_empty())?;
+    let names: Vec<&str> = line.split([',', ';', '\t', '|']).map(str::trim).collect();
+    let has = |list: &[&str]| {
+        names
+            .iter()
+            .any(|n| list.iter().any(|k| n.eq_ignore_ascii_case(k)))
     };
+    let asks = ["question", "prompt", "instruction", "query"];
+    let replies = ["answer", "response", "completion", "output"];
+    (has(&asks) && has(&replies)).then_some("answers")
+}
+
+/// The error for data without a job.
+pub fn choose(data: &str) -> String {
+    let job = suggested_job(data);
     format!(
         "{data} is data, so say with --job what the model has to learn:\n{}\nSuch as:\n  frugl new \
          {} --job {job} -o my-{job}",
