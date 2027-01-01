@@ -1378,7 +1378,7 @@ impl Build<'_> {
 
     /// The node `what` of a prefill or a step, made the first time it is
     /// needed. Positions are added and clamped in f32, which holds them
-    /// exactly, since the IR has no integer arithmetic.
+    /// exactly, since the IR has no `max` of i32.
     fn lazy(&mut self, what: Lazy) -> Result<NodeId, String> {
         if let Some(&v) = self.lazy.get(&what) {
             return Ok(v);
