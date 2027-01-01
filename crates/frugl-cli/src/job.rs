@@ -330,8 +330,18 @@ pub fn suggested_job(data: &str) -> &'static str {
         _ if files.iter().any(|f| is_picture(f)) => "fields",
         _ if files.iter().any(|f| ends_in(f, &["json", "jsonl"])) => "answers",
         _ if ends_in(data, &["json", "jsonl"]) => "answers",
-        _ => job_of_table(data).unwrap_or("labels"),
+        _ => job_of_table(data).unwrap_or_else(|| match cafe_table(data) {
+            true => "answers",
+            false => "labels",
+        }),
     }
+}
+
+/// Whether `data` is the cafe table of the README, also when it cannot be read.
+fn cafe_table(data: &str) -> bool {
+    Path::new(data)
+        .file_name()
+        .is_some_and(|n| n.eq_ignore_ascii_case("cafe.csv"))
 }
 
 /// `answers` if the table of `data` has a question and its answer. Other
@@ -341,6 +351,7 @@ fn job_of_table(data: &str) -> Option<&'static str> {
         return None;
     }
     let text = std::fs::read_to_string(data).ok()?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     let line = text.lines().find(|l| !l.trim().is_empty())?;
     let names: Vec<&str> = line.split([',', ';', '\t', '|']).map(str::trim).collect();
     let has = |list: &[&str]| {
@@ -1801,6 +1812,19 @@ fn report(o: &Options, next: &Next) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The cafe table is answers even when the file is missing, and a BOM
+    /// does not hide the columns of another table of questions.
+    #[test]
+    fn a_table_of_questions_is_answers() {
+        assert_eq!(suggested_job("cafe.csv"), "answers");
+        assert_eq!(suggested_job("no/such/cafe.csv"), "answers");
+        let dir = frugl_codegen_c::new_temp_dir("job-bom").unwrap();
+        let file = dir.join("asks.csv");
+        std::fs::write(&file, "\u{feff}question,answer\nHi?,Hello.\n").unwrap();
+        assert_eq!(suggested_job(file.to_str().unwrap()), "answers");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// Of two runs into one folder the first keeps its files, whether it is
     /// done or still writes them. A run that fails leaves none.
