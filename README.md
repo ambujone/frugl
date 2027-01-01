@@ -84,8 +84,6 @@ works](docs/run-qwen.md#teach-a-35b-model-in-6-gib-of-memory).
 Qwen3.5-122B-A10B learned from 1,536 requests to a home assistant and its loss on 128 others went from 6.50
 to 0.28. [How it works](docs/run-qwen.md#teach-a-122b-model-in-12-gib-of-memory).
 
-This needs the newest code. `pip install --force-reinstall git+https://github.com/ambujone/frugl` [builds it with Rust](docs/install.md#the-newest-code) in about two minutes.
-
 **Check that a small AI was trained on the data they say.** `frugl train --record 20` records a training on
 the processor and `frugl audit` repeats parts drawn at random. [Check a training](docs/check-a-training.md).
 
