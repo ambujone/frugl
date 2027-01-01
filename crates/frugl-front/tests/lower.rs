@@ -1397,3 +1397,20 @@ fn matrix_matmul_keeps_its_transpose_flags() {
     assert!(g.contains("tb"), "{g}");
     assert!(!g.contains("reshape"), "{g}");
 }
+
+/// `+`, `-` and `*` of i32 tensors give i32 values. Comparisons still work.
+#[test]
+fn i32_tensors_take_add_sub_and_mul() {
+    let src = "fn f(i: i32[3]) -> i32[3], bool[3] {\n\
+               return (i + 1) * (i - 2), i + 1 == 4;\n\
+               }\n";
+    let f = compile_fn(src, "f")
+        .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "t", src)));
+    let g = &f.graph;
+    let mut env = Env::<f64>::new(g, 0);
+    env.set(g, "i", Tensor::from_f64([3], &[0.0, 3.0, 5.0]))
+        .unwrap();
+    let out = eval_graph(g, &mut env).unwrap();
+    assert_eq!(out[0].to_f64(), [-2.0, 4.0, 18.0]);
+    assert_eq!(out[1].to_f64(), [0.0, 1.0, 0.0]);
+}
