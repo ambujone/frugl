@@ -16894,3 +16894,101 @@ fn the_cafe_commands_name_the_next_step() {
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// `frugl new` reads a live call log and writes the same conversations as
+/// from a training file. A line with no reply names the line and the field.
+#[test]
+fn new_job_reads_call_logs() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-job-calls-{}", std::process::id()));
+    let answers = ["--job", "answers", "-o", "out"];
+    let asked = |i: usize| format!("q{i:02}");
+    let reply = |i: usize| format!("a{i:02}");
+    let train = |i: usize| {
+        format!(
+            r#"{{"messages": [{{"role": "user", "content": "{}"}}, {{"role": "assistant", "content": "{}"}}]}}"#,
+            asked(i),
+            reply(i)
+        )
+    };
+    let openai = |i: usize| {
+        format!(
+            r#"{{"messages": [{{"role": "user", "content": "{}"}}], "choices": [{{"message": {{"role": "assistant", "content": "{}", "refusal": null}}}}]}}"#,
+            asked(i),
+            reply(i)
+        )
+    };
+    let nested = |i: usize| {
+        format!(
+            r#"{{"request": {{"messages": [{{"role": "user", "content": "{}"}}]}}, "response": {{"choices": [{{"message": {{"role": "assistant", "content": "{}"}}}}]}}}}"#,
+            asked(i),
+            reply(i)
+        )
+    };
+    let litellm = |i: usize| {
+        format!(
+            r#"{{"id": "chatcmpl-{i}", "call_type": "completion", "model": "gpt", "messages": [{{"role": "user", "content": "{}"}}], "response": {{"choices": [{{"message": {{"role": "assistant", "content": "{}"}}}}]}}}}"#,
+            asked(i),
+            reply(i)
+        )
+    };
+    let file = |row: &dyn Fn(usize) -> String| (0..12).map(|i| row(i) + "\n").collect::<String>();
+    let e = {
+        let rows = file(&openai)
+            + r#"{"messages": [{"role": "user", "content": "q12"}], "choices": []}"#
+            + "\n";
+        let out = new_job(&dir, "bad.jsonl", rows.as_bytes(), &answers);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        String::from_utf8(out.stderr).unwrap()
+    };
+    assert!(e.contains("Line 13: \"choices\" is empty."), "{e}");
+    assert!(e.contains("--skip-bad"), "{e}");
+    assert!(!dir.join("out").exists());
+
+    untrained_model(&dir);
+    let new = |data: &str, text: &str, out: &str, extra: &[&str]| {
+        let args = [
+            &["--job", "answers", "--model", "model", "-o", out][..],
+            extra,
+        ]
+        .concat();
+        new_job(&dir, data, text.as_bytes(), &args)
+    };
+    let all = |out: &str| {
+        let part = |name: &str| contents(&dir.join(out).join(name));
+        let mut all = [part("train.jsonl"), part("val.jsonl")].concat();
+        all.sort();
+        all
+    };
+    let want: Vec<Vec<String>> = (0..12).map(|i| vec![asked(i), reply(i)]).collect();
+    for (name, rows, out) in [
+        ("openai.jsonl", file(&openai), "openai"),
+        ("nested.jsonl", file(&nested), "nested"),
+        ("lite.jsonl", file(&litellm), "lite"),
+        ("train.jsonl", file(&train), "train"),
+    ] {
+        let said = stdout(new(name, &rows, out, &[]));
+        assert!(said.contains("Wrote "), "{said}");
+        assert!(said.contains("frugl train "), "{said}");
+        assert!(said.contains("frugl score "), "{said}");
+        assert_eq!(all(out), want, "{name}");
+    }
+    let mixed: String = (0..12)
+        .map(|i| match i % 3 {
+            0 => train(i),
+            1 => openai(i),
+            _ => litellm(i),
+        } + "\n")
+        .collect();
+    stdout(new("mixed.jsonl", &mixed, "mixed", &[]));
+    assert_eq!(all("mixed"), want);
+    let skipped = file(&openai)
+        + r#"{"messages": [{"role": "user", "content": "q12"}], "choices": []}"#
+        + "\n";
+    let said = stdout(new("skip.jsonl", &skipped, "skip", &["--skip-bad"]));
+    assert!(
+        said.contains("Left out 1 row (line 13) with a problem."),
+        "{said}"
+    );
+    assert_eq!(all("skip"), want);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
