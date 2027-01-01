@@ -689,21 +689,31 @@ fn features(x: f32[8, 3, 96, 96], w: f32[16, 3, 3, 3], b: f32[16]) -> f32[8, 16,
 }
 ```
 
-`conv2d(x, w, b, stride = S, padding = P)` slides filters over a batch of
-images, as `torch.nn.functional.conv2d` does. It gives the same numbers as
-PyTorch up to rounding.
+`conv2d(x, w, b, stride = S, padding = P, groups = G)` slides filters over a
+batch of images, as `torch.nn.functional.conv2d` does. It gives the same
+numbers as PyTorch up to rounding.
 
 - `x` has the shape `[N, C, H, W]`: images, channels, rows and columns. For
   images with the channels last write `permute(x, 0, 3, 1, 2)` first.
 - `w` has the shape `[O, C, KH, KW]`: a filter of `KH` by `KW` for each of `O`
-  output channels. `b` is `f32[O]` and optional.
-- `stride` and `padding` are compile-time integers, 1 and 0 if you leave them
-  out. Each is used for the rows and the columns. The padding is zeros on all
-  four sides.
+  output channels. With `groups = G` it is `[O, C/G, KH, KW]`. `b` is `f32[O]`
+  and optional.
+- `stride`, `padding` and `groups` are compile-time integers, 1, 0 and 1 if
+  you leave them out. Stride and padding are used for the rows and the
+  columns. The padding is zeros on all four sides.
+- With `groups = G`, `C` and `O` are multiples of `G` and `w` has the shape
+  `[O, C/G, KH, KW]`. Each group of `C/G` channels is a convolution of its
+  own. `groups = C` with `O` a multiple of `C` is a depthwise convolution.
 - The result has `(H + 2 * P - KH) / S + 1` rows, rounded down. The columns
   follow the same rule.
 
-There is no dilation, no groups and no transposed convolution. To average over
+```frugl
+fn depthwise(x: f32[8, 16, 32, 32], w: f32[16, 1, 3, 3]) -> f32[8, 16, 32, 32] {
+  return conv2d(x, w, padding = 1, groups = 16);
+}
+```
+
+There is no dilation and no transposed convolution. To average over
 the whole image write `mean(reshape(x, N, C, H * W), -1)`. To make the image
 smaller use a `stride` of 2. `conv2d` runs in the interpreter and on the C and
 CUDA backends.
@@ -759,7 +769,7 @@ This is the full list, taken from `BUILTINS` in
 | `concat(a, b, ..., axis)` | Joins tensors along an axis. The axis may be written `axis = n`. |
 | `shift(x, n, axis)` | Moves `x` by `n` places toward the end of an axis and fills the first `n` places with 0. `n` is a compile-time integer of at least 0. The axis may be written `axis = k`. Use it for a causal convolution. Not allowed in `step`. |
 | `decay_mul(a, b, x, g)` `decay_solve(a, b, x, g)` | Sums over earlier steps with a decay, see [above](#recurrences-with-decay_mul-and-decay_solve). |
-| `conv2d(x, w, b, stride = S, padding = P)` | 2D convolution of images `[N, C, H, W]` with filters `[O, C, KH, KW]`, see [below](#convolutions-with-conv2d). `b`, `stride` and `padding` are optional. Not allowed in `step`. |
+| `conv2d(x, w, b, stride = S, padding = P, groups = G)` | 2D convolution of images `[N, C, H, W]` with filters `[O, C, KH, KW]`, see [below](#convolutions-with-conv2d). `b`, `stride`, `padding` and `groups` are optional. With `groups = G` the filters are `[O, C/G, KH, KW]`. Not allowed in `step`. |
 | `reshape(x, d0, d1, ...)` | Same elements, new shape. Every dim is given: there is no `-1`. |
 | `permute(x, a0, a1, ...)` | Reorders the axes, as `permute` does in PyTorch. |
 | `arange(n)` | `f32[n]` holding `0, 1, ..., n - 1`. |
@@ -1641,7 +1651,7 @@ Language:
 
 - No `while`, recursion or `+=`.
 - No integer arithmetic on tensors.
-- `conv2d` has no dilation and no groups. There is no pooling and no transposed
+- `conv2d` has no dilation. There is no pooling and no transposed
   convolution.
 - No `stack`. Reshape each tensor to have a new axis of size 1 and
   `concat` them.
