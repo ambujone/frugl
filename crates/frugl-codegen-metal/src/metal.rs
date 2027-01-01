@@ -56,8 +56,11 @@ pub fn host(p: &KernelProgram, addr: &[u64], name: &str, launches: &[Option<Laun
             KernelBody::Gemm(g) if *launch == Launch::Gemv => gemv(p, addr, g),
             KernelBody::Gemm(g) => gemm(p, addr, g),
             KernelBody::Conv(_) => unreachable!("the scheduler refuses a convolution on Metal"),
-            KernelBody::Fetch(_) | KernelBody::Attention(_) | KernelBody::Masked(_) => {
+            KernelBody::Fetch(_) | KernelBody::Attention(_) => {
                 unreachable!("only a step for CUDA has these")
+            }
+            KernelBody::Masked(a) => {
+                crate::masked::kernel(addr, a).expect("launch refused a shape this kernel takes")
             }
         };
         let f = *seen.entry(text).or_insert_with_key(|text| {
@@ -384,7 +387,7 @@ fn kernel(
         Launch::Threads => in_order(&mut w, p, &ptrs, l, l.outer.len()),
         Launch::Scan => in_order(&mut w, p, &ptrs, l, l.outer.len() - l.ordered),
         Launch::Serial => in_order(&mut w, p, &ptrs, l, 0),
-        Launch::Gemm | Launch::Gemv | Launch::TiledGemm | Launch::MpsGemm => {
+        Launch::Gemm | Launch::Gemv | Launch::TiledGemm | Launch::MpsGemm | Launch::Masked => {
             unreachable!("a loop kernel is not a GEMM")
         }
     }

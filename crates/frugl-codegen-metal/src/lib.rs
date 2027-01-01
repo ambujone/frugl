@@ -28,7 +28,12 @@
 //! embeddings is, runs 32 threads per column, each with every 32nd row of
 //! the table. A kernel whose outer iterations may depend on
 //! each other runs on one thread. Programs for the GPU should be scheduled
-//! for [`frugl_sched::Target::Gpu`], so that few kernels need one thread.
+//! for [`frugl_sched::Target::Gpu`] or [`frugl_sched::Target::Metal`], so
+//! that few kernels need one thread.
+//! Attention with a mask of its own, of a training step scheduled for
+//! [`frugl_sched::Target::Metal`], runs as three kernels that keep the
+//! scores of a tile and store none of the others (see `masked.rs`). A
+//! shape that those kernels refuse runs as C.
 //! A GEMM runs as 64x64 tiles of C, one threadgroup per tile, with the
 //! GPU's 8x8 matrix multiply units on tiles of A and B staged in
 //! threadgroup memory. Each element of C sums its products in a fixed order,
@@ -68,6 +73,7 @@
 //! before it and before every kernel after it.
 
 mod group;
+mod masked;
 mod merge;
 mod metal;
 mod order;
@@ -75,8 +81,8 @@ mod order;
 use frugl_codegen_c::{CSource, CgError, Options, addresses, emit_external};
 use frugl_ir::{DType, ReduceOp};
 use frugl_sched::{
-    Access, Gemm, Inst, Kernel, KernelBody, KernelProgram, Layout, LoopNest, Pass, Reduction, Reg,
-    Store,
+    Access, Gemm, Inst, Kernel, KernelBody, KernelProgram, Layout, LoopNest, Part, Pass, Reduction,
+    Reg, SIDE, Store,
 };
 use std::sync::Arc;
 
@@ -259,6 +265,9 @@ enum Launch {
     /// The GEMM runs in Metal Performance Shaders, outside the kernels'
     /// compute encoder.
     MpsGemm,
+    /// One threadgroup per tile of [`SIDE`] queries, or of keys for the
+    /// gradients of the keys and the values, of a [`Masked`] attention.
+    Masked,
 }
 
 impl Launch {
@@ -273,8 +282,15 @@ impl Launch {
             KernelBody::Gemm(g) if self == Launch::Gemv => return metal::gemv_groups(g),
             KernelBody::Gemm(g) => g.batch * g.m * g.n,
             KernelBody::Conv(_) => unreachable!("the scheduler refuses a convolution on Metal"),
-            KernelBody::Fetch(_) | KernelBody::Attention(_) | KernelBody::Masked(_) => {
+            KernelBody::Fetch(_) | KernelBody::Attention(_) => {
                 unreachable!("only a step for CUDA has these")
+            }
+            KernelBody::Masked(a) => {
+                let rows = match a.part {
+                    Part::Keys => a.keys,
+                    _ => a.m,
+                };
+                return a.batch * rows / SIDE;
             }
             KernelBody::Loop(l) => {
                 let rows: usize = l.outer.iter().product();
@@ -289,7 +305,8 @@ impl Launch {
                     | Launch::Gemm
                     | Launch::Gemv
                     | Launch::TiledGemm
-                    | Launch::MpsGemm => 1,
+                    | Launch::MpsGemm
+                    | Launch::Masked => 1,
                 }
             }
         };
@@ -316,10 +333,10 @@ fn launch(p: &KernelProgram, addr: &[u64], k: &Kernel, gemm: GemmKernel) -> Opti
             return (l.parallel && threads <= max).then_some(Launch::Scan);
         }
         KernelBody::Loop(l) => l,
-        KernelBody::Conv(_)
-        | KernelBody::Fetch(_)
-        | KernelBody::Attention(_)
-        | KernelBody::Masked(_) => return None,
+        KernelBody::Conv(_) | KernelBody::Fetch(_) | KernelBody::Attention(_) => return None,
+        KernelBody::Masked(a) => {
+            return masked::fits(a).then_some(Launch::Masked);
+        }
         KernelBody::Gemm(g @ Gemm { batch, m, n, .. }) => {
             // A GEMM that picks its B from a table has no kernel yet.
             if batch.checked_mul(*m)?.checked_mul(*n)? > max || g.pick.is_some() {
