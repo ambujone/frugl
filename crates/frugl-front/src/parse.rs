@@ -2249,9 +2249,10 @@ impl<'a> Parser<'a> {
             }
         }
         let msg = match self.callee.as_deref() {
-            Some("sum" | "mean" | "max" | "min") => {
-                "there are no tuples, reduce one axis and then the next"
+            Some("sum" | "mean") => {
+                "there are no tuples, write the axes without the inner brackets"
             }
+            Some("max" | "min") => "there are no tuples, reduce one axis as `axis = n`",
             Some(
                 "reshape" | "permute" | "view" | "concat" | "cat" | "stack" | "ones" | "zeros"
                 | "tokens" | "lines",
@@ -2261,7 +2262,7 @@ impl<'a> Parser<'a> {
         let d = Diagnostic::new(span, msg);
         let sizes = matches!(
             self.callee.as_deref(),
-            Some("reshape" | "permute" | "view" | "ones" | "zeros")
+            Some("sum" | "mean" | "reshape" | "permute" | "view" | "ones" | "zeros")
         );
         match self.values(span).filter(|_| sizes) {
             Some((all, text)) => d.with_fix(all, text),

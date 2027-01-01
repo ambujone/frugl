@@ -706,6 +706,89 @@ fn programs_without_train_check_their_functions() {
 }
 
 #[test]
+fn sum_and_mean_take_several_axes() {
+    let src = "\
+fn f(x: f32[2, 3, 4]) -> f32[3] { return sum(x, 2, 0); }
+fn g(x: f32[2, 3, 4]) -> f32[1, 3, 1] { return sum(x, 0, 2, keep); }
+fn h(x: f32[2, 3]) -> f32 { return mean(x, 0, 1); }
+fn r(x: f32[2, 3]) -> f32[2, 3] { return max(x, 0.0); }
+";
+    let sum = compile_fn(src, "f")
+        .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "t", src)));
+    let axes: Vec<_> = sum
+        .graph
+        .nodes
+        .iter()
+        .filter_map(|n| match &n.op {
+            Op::Reduce {
+                op: ReduceOp::Sum,
+                axes,
+                keep,
+            } => Some((axes.clone(), *keep)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(axes, [(vec![0, 2], false)]);
+    let mut env = Env::<f64>::new(&sum.graph, 0);
+    let xs: Vec<f64> = (1..=24).map(|n| n as f64).collect();
+    env.set(&sum.graph, "x", Tensor::from_f64([2, 3, 4], &xs))
+        .unwrap();
+    let got = eval_graph(&sum.graph, &mut env).unwrap()[0].data.clone();
+    // Axis 1 stays, axes 0 and 2 are summed: each of the 3 rows has 8 values.
+    let want: Vec<f64> = (0..3)
+        .map(|j| {
+            (0..2)
+                .flat_map(|i| (0..4).map(move |k| (i * 12 + j * 4 + k + 1) as f64))
+                .sum()
+        })
+        .collect();
+    assert_eq!(got, want);
+    let kept = compile_fn(src, "g").unwrap();
+    let out = kept.graph.outputs[0].node;
+    assert_eq!(&kept.graph.ty(out).shape, &[1, 3, 1]);
+    let kept_axes: Vec<_> = kept
+        .graph
+        .nodes
+        .iter()
+        .filter_map(|n| match &n.op {
+            Op::Reduce { axes, keep, .. } => Some((axes.clone(), *keep)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(kept_axes, [(vec![0, 2], true)]);
+    let mean = compile_fn(src, "h").unwrap();
+    let divisor = mean.graph.nodes.iter().find_map(|n| match n.op {
+        Op::Const(v) => Some(v),
+        _ => None,
+    });
+    assert_eq!(divisor, Some(6.0));
+    let mut env = Env::<f64>::new(&mean.graph, 0);
+    env.set(
+        &mean.graph,
+        "x",
+        Tensor::from_f64([2, 3], &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]),
+    )
+    .unwrap();
+    let got = eval_graph(&mean.graph, &mut env).unwrap()[0].data[0];
+    assert!((got - 3.5).abs() < 1e-12, "{got}");
+    let relu = compile_fn(src, "r").unwrap();
+    let mut env = Env::<f64>::new(&relu.graph, 0);
+    env.set(
+        &relu.graph,
+        "x",
+        Tensor::from_f64([2, 3], &[-1.0, 2.0, 0.0, 3.0, -4.0, 1.0]),
+    )
+    .unwrap();
+    let got = eval_graph(&relu.graph, &mut env).unwrap()[0].data.clone();
+    assert_eq!(got, [0.0, 2.0, 0.0, 3.0, 0.0, 1.0]);
+    let parsed = "fn f(x: f32[2, 3]) -> f32 { return sum(x, 0, 1); }\n";
+    frugl_front::parse(parsed)
+        .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&[e], "t", parsed)));
+    compile_fn(parsed, "f")
+        .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "t", parsed)));
+}
+
+#[test]
 fn max_and_min_take_a_value_or_a_named_axis() {
     let src = "\
 model M { param w: f32[2, 3] = zeros; }
