@@ -1039,18 +1039,8 @@ impl<'a> Parser<'a> {
                 return Err(Diagnostic::new(name.span, msg));
             }
             let ty = p.ty()?;
-            if p.is("=") {
-                let at = p.bump().span;
-                let value = p.compared()?;
-                let (n, v) = (&name.name, crate::print::expr(&value));
-                let msg = format!(
-                    "a parameter of a function has no default, write `const {} = {v};` above \
-                     it and pass that, or pass `{n}` in each call",
-                    n.to_uppercase()
-                );
-                return Err(Diagnostic::new(at, msg));
-            }
-            Ok(FnParam { name, ty })
+            let default = if p.eat("=") { Some(p.expr()?) } else { None };
+            Ok(FnParam { name, ty, default })
         })?;
         let ret = if self.eat("->") {
             if self.is("(") {

@@ -98,6 +98,8 @@ pub struct Generic {
 pub struct FnParam {
     pub name: Ident,
     pub ty: TypeExpr,
+    /// A value used when a call leaves this parameter out, as in `s: f32 = 1.0`.
+    pub default: Option<Expr>,
 }
 
 /// `fn linear[..N, I, O](x: f32[..N, I], ...) -> f32[..N, O] { ... }`
@@ -149,7 +151,11 @@ impl OptDecl {
         Some(FnDecl {
             name: self.name.clone(),
             generics: self.generics.clone(),
-            params: vec![FnParam { name: p, ty }],
+            params: vec![FnParam {
+                name: p,
+                ty,
+                default: None,
+            }],
             ret: Vec::new(),
             body: Block {
                 stmts: vec![ret],

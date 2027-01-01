@@ -147,3 +147,9 @@ fn tensor_names_of_params_round_trip() {
     let src = "model M {\n  param w: f32[2, 3] = normal(0.02) from \"layers.{}.w\";\n  param b: f32[3] = zeros;\n}\n";
     assert_eq!(print(&parse(src).unwrap()), src);
 }
+
+#[test]
+fn default_arguments_round_trip() {
+    let src = "fn f(x: f32[2], scale: f32 = 1.0) -> f32[2] {\n  return x * scale;\n}\n";
+    assert_eq!(print(&parse(src).unwrap()), src);
+}
