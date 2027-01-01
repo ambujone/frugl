@@ -1381,7 +1381,7 @@ impl<'a> Lowerer<'a> {
             {
                 let mut vals = Vec::new();
                 for a in args {
-                    vals.push((self.expr(a.value)?, a.value.span));
+                    vals.push(Some((self.expr(a.value)?, a.value.span)));
                 }
                 return self.call_fn(decl, vals, span);
             }
@@ -1394,10 +1394,7 @@ impl<'a> Lowerer<'a> {
             for (i, a) in args.iter().enumerate() {
                 vals[i] = Some((self.expr(a.value)?, a.value.span));
             }
-            let vals = order
-                .into_iter()
-                .map(|i| vals[i].take().expect("each argument fills one parameter"))
-                .collect();
+            let vals = order.into_iter().map(|i| vals[i?].take()).collect();
             return self.call_fn(decl, vals, span);
         }
         self.builtin(f, args, span)
@@ -2299,18 +2296,19 @@ impl<'a> Lowerer<'a> {
 
     /// Inlines a call of `f`: binds its shape variables from the argument
     /// types, lowers the body and checks the result against the signature.
-    fn call_fn(&mut self, f: &FnDecl, args: Vec<(Val, Span)>, span: Span) -> R<Val> {
+    /// A parameter without an argument has its default.
+    fn call_fn(&mut self, f: &FnDecl, args: Vec<Option<(Val, Span)>>, span: Span) -> R<Val> {
         let name = &f.name.name;
         if name == "linear"
             && f.name.span.in_part()
-            && let [x, w, b] = &args[..]
+            && let [Some(x), Some(w), Some(b)] = &args[..]
         {
             let [x, w, b] = [x, w, b].map(|a| self.cx.text(a.1));
             let write = format!("linear({x}, {w}) + {b}");
             let msg = format!("`linear` has no bias, write `{write}`");
             return Err(Diagnostic::new(span, msg).with_fix(span, write));
         }
-        if args.len() < least(f) || args.len() > f.params.len() {
+        if args.len() != f.params.len() {
             return err(span, wrong_count(f, args.len()));
         }
         if self.calls.contains(name) {
@@ -2347,7 +2345,7 @@ impl<'a> Lowerer<'a> {
     pub fn lower_fn(&mut self, f: &FnDecl, args: Vec<(Val, Span)>) -> R<Val> {
         self.calls.push(f.name.name.clone());
         self.scope.push(f.name.name.clone());
-        self.inline(f, args, None)
+        self.inline(f, args.into_iter().map(Some).collect(), None)
     }
 
     /// Binds the shape variables of `f` from the types of `args`, as a call
@@ -2368,7 +2366,7 @@ impl<'a> Lowerer<'a> {
     fn inline(
         &mut self,
         f: &FnDecl,
-        args: Vec<(Val, Span)>,
+        args: Vec<Option<(Val, Span)>>,
         site: Option<(Span, Option<String>)>,
     ) -> R<Val> {
         let (site, layer) = site.map_or((None, None), |(s, l)| (Some(s), l));
@@ -2381,8 +2379,10 @@ impl<'a> Lowerer<'a> {
                 _ => false,
             };
             let stacked = f.params.iter().any(pack)
-                && each.any(|(p, (v, _))| match (&p.ty.kind, v) {
-                    (TypeKind::Tensor { dims, .. }, Val::Tensor(t)) => self.all_layers(*t, dims),
+                && each.any(|(p, a)| match (&p.ty.kind, a) {
+                    (TypeKind::Tensor { dims, .. }, Some((Val::Tensor(t), _))) => {
+                        self.all_layers(*t, dims)
+                    }
                     _ => false,
                 });
             if !stacked && let Some((a, b)) = self.swapped(f, args) {
@@ -2482,49 +2482,21 @@ impl<'a> Lowerer<'a> {
     fn match_params(
         &mut self,
         f: &FnDecl,
-        args: &[(Val, Span)],
+        args: &[Option<(Val, Span)>],
         layer: Option<&str>,
     ) -> R<HashMap<String, Vec<usize>>> {
         let mut packs = HashMap::new();
-        for (i, p) in f.params.iter().enumerate() {
-            if let Some(d) = &p.default {
-                self.default_value(p, d)?;
-            }
-            let (v, vspan) = match args.get(i) {
-                Some((v, s)) => (v.clone(), *s),
-                None => {
-                    let Some(d) = &p.default else {
-                        return err(p.name.span, wrong_count(f, args.len()));
-                    };
-                    (self.default_value(p, d)?, d.span)
-                }
+        for (p, arg) in f.params.iter().zip(args) {
+            let (v, vspan) = match (arg, &p.default) {
+                (Some(a), _) => a.clone(),
+                (None, Some(d)) => (Val::Num(self.num(d)?), d.span),
+                (None, None) => unreachable!("`filled` checked the call"),
             };
             let v = self.match_param(f, p, v, vspan, &mut packs, layer)?;
             self.note(p.name.span, &v);
             self.bind(&p.name.name, v, Binding::Param);
         }
-        if args.len() > f.params.len() {
-            return err(args[f.params.len()].1, wrong_count(f, args.len()));
-        }
         Ok(packs)
-    }
-
-    /// The value of a default: a compile-time number or a value already
-    /// bound, with no new graph node.
-    fn default_value(&mut self, p: &FnParam, d: &Expr) -> R<Val> {
-        let before = self.g.nodes.len();
-        let v = self.expr(d)?;
-        if self.g.nodes.len() != before {
-            return err(
-                d.span,
-                format!(
-                    "the default of `{}` must be a compile-time constant or a value already known, got {}",
-                    p.name.name,
-                    self.describe(&v)
-                ),
-            );
-        }
-        Ok(v)
     }
 
     /// Whether `t` is a param with one axis more than `dims`, which often
@@ -2538,10 +2510,18 @@ impl<'a> Lowerer<'a> {
     /// The two parameters of `f` whose arguments fit when they change
     /// places, if there is one such pair. Only for an error, as it leaves
     /// the parameters bound.
-    fn swapped<'f>(&mut self, f: &'f FnDecl, args: Vec<(Val, Span)>) -> Option<(&'f str, &'f str)> {
+    fn swapped<'f>(
+        &mut self,
+        f: &'f FnDecl,
+        args: Vec<Option<(Val, Span)>>,
+    ) -> Option<(&'f str, &'f str)> {
         let mut found = None;
         for j in 1..args.len() {
             for i in 0..j {
+                // A default has no place in the call.
+                if args[i].is_none() || args[j].is_none() {
+                    continue;
+                }
                 let mut args = args.clone();
                 args.swap(i, j);
                 self.locals.clear();
@@ -3012,7 +2992,7 @@ fn exact(i: i64, f: f64) -> Option<std::cmp::Ordering> {
 }
 
 /// How many arguments a call of `f` must give: those without a default.
-pub(crate) fn least(f: &FnDecl) -> usize {
+fn least(f: &FnDecl) -> usize {
     f.params.iter().take_while(|p| p.default.is_none()).count()
 }
 
@@ -3045,12 +3025,13 @@ pub(crate) fn signature(f: &FnDecl) -> String {
 
 /// The argument that fills each parameter of `f`. A method call puts the
 /// receiver first as a positional argument. Positional arguments come first
-/// and each parameter is filled once.
+/// and each parameter is filled once. `None` is for a parameter that has its
+/// default.
 pub(crate) fn filled(
     f: &FnDecl,
     args: &[(Option<&Ident>, Span)],
     call: Span,
-) -> Result<Vec<usize>, Diagnostic> {
+) -> Result<Vec<Option<usize>>, Diagnostic> {
     let n = f.params.len();
     let mut slot: Vec<Option<usize>> = vec![None; n];
     let mut next = 0;
@@ -3093,7 +3074,8 @@ pub(crate) fn filled(
             }
         }
     }
-    if let Some(k) = slot.iter().position(Option::is_none) {
+    let missing = |(s, p): (&Option<usize>, &FnParam)| s.is_none() && p.default.is_none();
+    if let Some(k) = slot.iter().zip(&f.params).position(missing) {
         if !named {
             return Err(Diagnostic::new(call, wrong_count(f, args.len())));
         }
@@ -3104,10 +3086,7 @@ pub(crate) fn filled(
         );
         return Err(Diagnostic::new(call, msg));
     }
-    Ok(slot
-        .into_iter()
-        .map(|s| s.expect("every parameter"))
-        .collect())
+    Ok(slot)
 }
 
 /// The source of operand `e` of `@` with a `.T` more, or without the one it

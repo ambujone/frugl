@@ -1146,6 +1146,9 @@ impl<'a> Writer<'a> {
             let mut indexed = HashSet::new();
             walk(e, &mut |e| {
                 reads.sizes = either(reads.sizes, self.needs_of(callee(e)).sizes);
+                for d in self.defaults(e) {
+                    names_in(d, &mut names);
+                }
                 let (x, items) = match &e.kind {
                     ExprKind::Index(x, items) => (&**x, &items[..]),
                     ExprKind::Field(..) if !indexed.contains(&e.span) => (e, &[][..]),
@@ -1176,6 +1179,23 @@ impl<'a> Writer<'a> {
             }
         }
         reads
+    }
+
+    /// The defaults that the call `e` of a function of the program takes.
+    fn defaults(&self, e: &Expr) -> Vec<&'a Expr> {
+        let (f, x, args) = match &e.kind {
+            ExprKind::Call(f, args) => (f, None, args),
+            ExprKind::Method(x, f, args) => (f, Some((None, x.span)), args),
+            _ => return Vec::new(),
+        };
+        let Some(f) = self.fns.get(&*f.name).copied() else {
+            return Vec::new();
+        };
+        let args = args.iter().map(|a| (a.name.as_ref(), a.value.span));
+        let given: Vec<_> = x.into_iter().chain(args).collect();
+        let order = filled(f, &given, e.span).unwrap_or_default();
+        let unfilled = f.params.iter().zip(order).filter(|(_, i)| i.is_none());
+        unfilled.filter_map(|(p, _)| p.default.as_ref()).collect()
     }
 
     /// What function `f` of the program needs besides its parameters.
@@ -1905,7 +1925,8 @@ impl<'a> Writer<'a> {
                 .map(|(n, e)| (*n, n.map_or(e.span, |i| i.span)))
                 .collect();
             let order = filled(decl, &given, f.span).expect("a compiled call fills each parameter");
-            let ordered: Vec<&Expr> = order.into_iter().map(|i| args[i].1).collect();
+            let ordered: Vec<Option<&Expr>> =
+                (order.into_iter()).map(|i| Some(args[i?].1)).collect();
             return (self.call_fn(decl, &ordered), POSTFIX);
         }
         let named = |n: &str| {
@@ -2058,20 +2079,23 @@ impl<'a> Writer<'a> {
         helper
     }
 
-    fn call_fn(&mut self, f: &'a FnDecl, args: &[&'a Expr]) -> String {
+    /// A call of `f`. A parameter without an argument has its default, which
+    /// reads the constants of the program and none of the names here.
+    fn call_fn(&mut self, f: &'a FnDecl, args: &[Option<&'a Expr>]) -> String {
         let method = receiver(f);
         let mut given = Vec::new();
-        for (i, p) in f.params.iter().enumerate() {
-            let e = match args.get(i) {
-                Some(e) => *e,
-                None => p
-                    .default
-                    .as_ref()
-                    .expect("a call gives every parameter without a default"),
-            };
+        for (i, (p, e)) in f.params.iter().zip(args).enumerate() {
             if method.is_none_or(|(at, _)| at != i) {
                 let scalar = dims(&p.ty).is_empty().then_some(&p.ty);
-                given.push(self.scalar(e, scalar));
+                given.push(match (e, &p.default) {
+                    (None, Some(d)) => {
+                        let inside = std::mem::replace(&mut self.outside, true);
+                        let text = self.scalar(d, scalar);
+                        self.outside = inside;
+                        text
+                    }
+                    (e, _) => self.scalar(e.expect("frugl checked the call"), scalar),
+                });
             }
         }
         let needs = self.needs[&*f.name.name];
@@ -2087,10 +2111,11 @@ impl<'a> Writer<'a> {
         given.extend(needs.training.then(|| self.training.clone()));
         given.extend(needs.device.then(|| self.device.clone()));
         let name = self.globals[&*f.name.name].clone();
-        let name = match method {
+        let model = method.map(|(at, _)| args[at].expect("a model has no default"));
+        let name = match model {
             // Calling the model runs its hooks too.
-            Some((at, _)) if name == "forward" => self.prec(args[at], POSTFIX),
-            Some((at, _)) => format!("{}.{name}", self.prec(args[at], POSTFIX)),
+            Some(m) if name == "forward" => self.prec(m, POSTFIX),
+            Some(m) => format!("{}.{name}", self.prec(m, POSTFIX)),
             None => name,
         };
         format!("{name}({})", given.join(", "))

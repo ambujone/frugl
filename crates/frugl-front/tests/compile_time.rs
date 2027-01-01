@@ -810,3 +810,26 @@ fn named_arguments_fill_the_same_parameters() {
     same(&positional, &f("g(w = z, x = y)"));
     same(&positional, &f("y.g(w = z)"));
 }
+
+/// A call that leaves out a parameter passes its default, also in the middle.
+#[test]
+fn defaults_fill_the_parameters_left_out() {
+    let g = "const K = 4;\n\
+             fn g(x: f32[2], a: f32 = 2.0, n: int = K / 2, b: f32 = 3.0) -> f32[2] { return x * a * n + b; }\n";
+    let f = |call: &str| format!("{g}fn f(y: f32[2], K: f32) -> f32[2] {{ return {call} * K; }}");
+    for (short, whole) in [
+        ("g(y)", "g(y, 2.0, 2, 3.0)"),
+        ("g(y, 5.0)", "g(y, 5.0, 2, 3.0)"),
+        ("g(y, b = 7.0)", "g(y, 2.0, 2, 7.0)"),
+        ("g(y, n = 1)", "g(y, 2.0, 1, 3.0)"),
+        ("g(b = 7.0, x = y)", "g(y, 2.0, 2, 7.0)"),
+        ("y.g(n = 1)", "g(y, 2.0, 1, 3.0)"),
+    ] {
+        same(&f(short), &f(whole));
+    }
+    // A block that is not built is checked too.
+    let g = "fn g(x: f32[2, 3], a: f32 = 2.0, b: f32 = 3.0) -> f32[2, 3] { return x * a + b; }\n";
+    let skipped = |call: &str| format!("{g}{}", turns(&format!("  if L > 8 {{ h = {call}; }}")));
+    compile(&skipped("g(h, b = 1.0)")).unwrap();
+    fails(&skipped("g(a = 1.0)"), "g(a", "`g` is missing argument `x`");
+}

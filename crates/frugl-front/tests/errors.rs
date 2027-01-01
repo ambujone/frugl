@@ -3264,12 +3264,6 @@ fn default_arguments() {
          fn f(x: f32[2]) -> f32[2] { return rows(x); }",
     )
     .unwrap();
-    compile(
-        "fn copy(x: f32[2], y: f32[2] = x) -> f32[2] { return y; }\n\
-         fn f(x: f32[2]) -> f32[2] { return copy(x); }",
-    )
-    .unwrap();
-
     fails(
         &format!("{scale}fn f(x: f32[2]) -> f32[2] {{ return scale(); }}"),
         "scale()",
@@ -3286,23 +3280,44 @@ fn default_arguments() {
         "`t` has no default, but a parameter before it has one",
     );
     fails(
-        "fn f(a: f32 = b, b: f32 = 1.0) -> f32 { return a; }",
-        "b, b",
-        "the default of `a` cannot refer to `b` or a later parameter",
+        &format!("{scale}fn f(x: f32[2]) -> f32[2] {{ return scale(s = 1.0); }}"),
+        "scale(s",
+        "`scale` is missing argument `x`, write `scale(x, s)`",
+    );
+    for (params, at, own) in [
+        ("a: f32 = b, b: f32 = 1.0", "b, b", "`a` cannot use `b`"),
+        ("a: f32 = a", "a) ->", "`a` cannot use `a`"),
+        ("x: f32[2], a: f32 = sum(x)", "x))", "`a` cannot use `x`"),
+        (
+            "x: f32[2], a: f32 = one()",
+            "one())",
+            "`a` cannot use `one`",
+        ),
+    ] {
+        fails(
+            &format!("fn f({params}) -> f32 {{ return 1.0 * a; }}\nfn one() {{ return 1; }}"),
+            at,
+            &format!("the default of {own}, write a number or a constant of the program"),
+        );
+    }
+    fails(
+        "fn f[N](x: f32[N], n: int = N) -> f32[N] { return x * n; }",
+        "N) ->",
+        "the default of `n` cannot use `N`, write a number or a constant of the program",
     );
     fails(
-        "fn f(s: f32 = s) -> f32 { return s; }",
-        "s) ->",
-        "the default of `s` cannot refer to `s` or a later parameter",
+        "fn f(x: f32[2], y: f32[2] = 1.0) -> f32[2] { return y; }",
+        "f32[2] = 1.0",
+        "`y` has a default, so its type must be `int` or a scalar such as `f32`",
     );
     fails(
-        "fn f(x: f32[2], y: f32[2] = x * 2.0) -> f32[2] { return y; }",
-        "x * 2.0",
-        "the default of `y` must be a compile-time constant or a value already known, got f32[2]",
+        "fn f(x: f32[2], n: int = 1.5) -> f32[2] { return x * n; }",
+        "1.5",
+        "`n` is an `int`, so its default cannot be 1.5",
     );
     fails(
-        &format!("{scale}fn f(x: f32[2]) -> f32[2] {{ return scale(x, s = 1.0); }}"),
-        "s = 1.0",
-        "`scale` takes no named arguments, write `scale(x, s)`",
+        "fn f(x: f32[2], s: f32 = sum(ones(2))) -> f32[2] { return x * s; }",
+        "sum(",
+        "expected a compile-time number, got f32[]",
     );
 }
