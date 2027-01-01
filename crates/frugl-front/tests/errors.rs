@@ -2162,15 +2162,41 @@ fn a_number_as_the_first_value() {
 fn calls_with_wrong_arguments() {
     let g = "fn g(x: f32[2], w: f32[2]) -> f32[2] { return x * w; }\n";
     let f = |call: &str| format!("{g}fn f(y: f32[2]) -> f32[2] {{ return {call}; }}");
-    fails(
-        &f("g(y, w = y)"),
-        "w = y",
-        "`g` takes no named arguments, write `g(x, w)`",
-    );
+    let two = |call: &str| format!("{g}fn f(y: f32[2], z: f32[2]) -> f32[2] {{ return {call}; }}");
+    compile(&f("g(y, w = y)")).unwrap();
+    compile(&f("g(x = y, w = y)")).unwrap();
+    compile(&f("g(w = y, x = y)")).unwrap();
+    compile(&f("y.g(w = y)")).unwrap();
     fails(
         &f("g(y)"),
         "g(y)",
         "`g` takes 2 arguments, got 1, write `g(x, w)`",
+    );
+    fails(
+        &f("g(w = y)"),
+        "g(w = y)",
+        "`g` is missing argument `x`, write `g(x, w)`",
+    );
+    fails(
+        &f("g(y, x = y)"),
+        "x = y",
+        "`x` is given twice in this call to `g`",
+    );
+    fails(
+        &two("g(x = y, x = z)"),
+        "x = z",
+        "`x` is given twice in this call to `g`",
+    );
+    fails(&f("g(y, z = y)"), "z = y", "`g` has no argument named `z`");
+    fails(
+        &f("g(ww = y, x = y)"),
+        "ww = y",
+        "`g` has no argument named `ww`, did you mean `w`?",
+    );
+    fails(
+        &two("g(x = y, z)"),
+        "z);",
+        "a positional argument comes after a named one in this call to `g`",
     );
     // A param with the weights of all layers, in a loop and in a function
     // that takes the number of its layer.
