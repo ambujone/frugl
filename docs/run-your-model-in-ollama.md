@@ -9,6 +9,12 @@ newer. Both are free and open source. Take our table of questions and answers ab
 curl -fLO https://ambujone.github.io/frugl/cafe/cafe.csv
 ```
 
+On Windows, in PowerShell:
+
+```
+curl.exe -fLO https://ambujone.github.io/frugl/cafe/cafe.csv
+```
+
 Then teach your model and ask it:
 
 ```

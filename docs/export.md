@@ -110,6 +110,8 @@ frugl train cafe
 ollama run cafe "Which bus goes to Cafe Lumo?"
 ```
 
+On Windows, in PowerShell, write `curl.exe` in place of `curl`.
+
 [Teach the model that you run in Ollama](run-your-model-in-ollama.md) shows what you see. This is every
 detail:
 
