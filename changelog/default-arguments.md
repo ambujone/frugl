@@ -1,0 +1,1 @@
+- A function parameter can have a default, as in `fn f(x: f32[C], scale: f32 = 1.0)`, and a call may leave out the trailing values that have one.

@@ -354,9 +354,28 @@ An `int` parameter can also size the parameters after it, as in
 
 Calls take positional arguments only. `x.f(a)` is another way to write
 `f(x, a)`, for builtins and for your own functions. A number can be passed
-where the parameter is a scalar such as `s: f32`. A parameter has no
-default: a value that Python gives as one, such as `eps=1e-6`, is a
-`const`.
+where the parameter is a scalar such as `s: f32`. A parameter may have a
+default, as optimizer parameters already do:
+
+```frugl
+fn scale(x: f32[2], s: f32 = 1.0) -> f32[2] {
+  return x * s;
+}
+
+fn twice(x: f32[2]) -> f32[2] {
+  return scale(x, 2.0);
+}
+
+fn same(x: f32[2]) -> f32[2] {
+  return scale(x);
+}
+```
+
+The default is a compile-time constant, or another value known without
+building the graph, such as a parameter before it. A default cannot refer
+to its own parameter or to a later one. After a parameter with a default,
+each later parameter needs a default too. A call may leave out trailing
+parameters that have defaults, so `scale(x)` uses `1.0`.
 
 `let` names each value of a function that returns more than one, in order.
 This one turns both halves of a head by the angles of rotary position
@@ -1651,5 +1670,4 @@ Language:
 - `@` needs rank 2 or more on both sides. A vector must be reshaped first.
 - No dynamic shapes. Batch size and context length are fixed at compile
   time.
-- Positional arguments only in calls to your functions and no default
-  arguments.
+- Positional arguments only in calls to your functions.
