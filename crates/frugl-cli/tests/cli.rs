@@ -16633,6 +16633,8 @@ fn the_cafe_commands_name_the_next_step() {
     let dir = std::env::temp_dir().join(format!("frugl-cafe-first-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let csv = include_str!("../../../docs/cafe/cafe.csv");
+    let curl = if cfg!(windows) { "curl.exe" } else { "curl" };
+    let get = format!("{curl} -fLO https://ambujone.github.io/frugl/cafe/cafe.csv");
     let run = |args: &[&str], path: Option<&str>| {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_frugl"));
         cmd.args(args).current_dir(&dir);
@@ -16656,14 +16658,12 @@ fn the_cafe_commands_name_the_next_step() {
         None,
     );
     assert!(!ok, "{err}");
-    assert!(
-        err.contains("curl -fLO https://ambujone.github.io/frugl/cafe/cafe.csv"),
-        "{err}"
-    );
+    assert!(err.contains(&get), "{err}");
     let (ok, err) = run(&["train", "cafe"], None);
     assert!(!ok, "{err}");
     assert!(
-        err.contains("frugl new cafe.csv --job answers --model ollama:qwen3:0.6b")
+        err.contains(&get)
+            && err.contains("frugl new cafe.csv --job answers --model ollama:qwen3:0.6b")
             && err.contains("frugl train cafe"),
         "{err}"
     );
@@ -16717,6 +16717,14 @@ fn the_cafe_commands_name_the_next_step() {
     assert!(!ok, "{err}");
     assert!(
         err.contains("Put gone.csv in this folder, or run this in the folder that has it"),
+        "{err}"
+    );
+    let bom = format!("\u{feff}{csv}");
+    std::fs::write(dir.join("cafe.csv"), bom).unwrap();
+    let (ok, err) = run(&["new", "cafe.csv"], None);
+    assert!(!ok, "{err}");
+    assert!(
+        err.contains("frugl new cafe.csv --job answers -o my-answers"),
         "{err}"
     );
     std::fs::remove_dir_all(&dir).unwrap();
