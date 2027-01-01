@@ -359,29 +359,29 @@ An `int` parameter can also size the parameters after it, as in
 A call of your function takes positional arguments first and then named
 ones. `linear(h, m.w, b = m.b)` fills `b` by name. Each parameter is
 filled once. `x.f(a)` is another way to write `f(x, a)`, for builtins and
-for your own functions. A number can be passed
-where the parameter is a scalar such as `s: f32`. A parameter may have a
-default, as optimizer parameters already do:
+for your own functions. A number can be passed where the parameter is a
+scalar such as `s: f32`.
+
+An `int` or a scalar parameter can have a default, as the parameters of an
+optimizer do, and a call may leave it out:
 
 ```frugl
-fn scale(x: f32[2], s: f32 = 1.0) -> f32[2] {
-  return x * s;
-}
-
-fn twice(x: f32[2]) -> f32[2] {
-  return scale(x, 2.0);
+fn scale(x: f32[2], s: f32 = 1.0, add: f32 = 0.0) -> f32[2] {
+  return x * s + add;
 }
 
 fn same(x: f32[2]) -> f32[2] {
   return scale(x);
 }
+
+fn moved(x: f32[2]) -> f32[2] {
+  return scale(x, add = 3.0);
+}
 ```
 
-The default is a compile-time constant, or another value known without
-building the graph, such as a parameter before it. A default cannot refer
-to its own parameter or to a later one. After a parameter with a default,
-each later parameter needs a default too. A call may leave out trailing
-parameters that have defaults, so `scale(x)` uses `1.0`.
+A default is a number or reads constants of the program, such as `C / 2`. It
+cannot use the other parameters, the shape variables or a function of yours.
+Each parameter after one with a default needs a default too.
 
 `let` names each value of a function that returns more than one, in order.
 This one turns both halves of a head by the angles of rotary position

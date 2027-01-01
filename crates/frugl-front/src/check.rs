@@ -12,7 +12,7 @@ use crate::diag::{Diagnostic, Span};
 use crate::idiom;
 use crate::lower::{Ctx, Lowerer, Model, Val, Value, Watch};
 use crate::near::did_you_mean;
-use crate::num::{MATH, math_fn};
+use crate::num::{MATH, Num, math_fn};
 use crate::train::{self, Module};
 use frugl_ir::{Graph, Init, Phase, TensorType};
 use std::collections::{HashMap, HashSet};
@@ -845,37 +845,13 @@ fn check_fn(cx: &Ctx, f: &FnDecl, kw: &str, errs: &mut Vec<Diagnostic>) -> bool 
         }
     }
     let mut had_default = false;
-    for (i, p) in f.params.iter().enumerate() {
+    for p in &f.params {
         match &p.default {
             Some(d) => {
                 had_default = true;
-                let mut used = Vec::new();
-                names_in(d, &mut used);
-                for (v, sp) in used {
-                    if f.params[i..].iter().any(|q| q.name.name == v) {
-                        errs.push(Diagnostic::new(
-                            sp,
-                            format!(
-                                "the default of `{}` cannot refer to `{v}` or a later parameter",
-                                p.name.name
-                            ),
-                        ));
-                    }
+                if let Some(Err(e)) = cx.part(|| default(cx, f, p, d)) {
+                    errs.push(e);
                 }
-                let mut scope: Vec<String> = f
-                    .generics
-                    .iter()
-                    .filter(|g| !g.pack)
-                    .map(|g| g.name.name.clone())
-                    .collect();
-                scope.extend(f.params.iter().map(|q| q.name.name.clone()));
-                let packs = f
-                    .generics
-                    .iter()
-                    .filter(|g| g.pack)
-                    .map(|g| g.name.name.clone())
-                    .collect();
-                Resolver::new(cx, scope, packs).expr(d, errs);
             }
             None if had_default => errs.push(Diagnostic::new(
                 p.name.span,
@@ -1339,6 +1315,55 @@ pub(crate) fn parts_of(e: &Expr) -> Vec<&Expr> {
             }))
             .collect(),
     }
+}
+
+/// Checks `e`, the default of parameter `p` of `f`. It is a number that is the
+/// same in every call.
+fn default(cx: &Ctx, f: &FnDecl, p: &FnParam, e: &Expr) -> Result<(), Diagnostic> {
+    let name = &p.name.name;
+    let scalar = match &p.ty.kind {
+        TypeKind::Tensor { dims, .. } => dims.is_empty(),
+        TypeKind::Int => true,
+        TypeKind::Named(_) => false,
+    };
+    if !scalar {
+        let msg =
+            format!("`{name}` has a default, so its type must be `int` or a scalar such as `f32`");
+        return Err(Diagnostic::new(p.ty.span, msg));
+    }
+    let mut names = Vec::new();
+    names_in(e, &mut names);
+    let own = |n: &str| {
+        f.params.iter().any(|q| q.name.name == n) || f.generics.iter().any(|g| g.name.name == n)
+    };
+    let own = names.into_iter().find(|n| own(n.0));
+    if let Some((n, span)) = own.or_else(|| own_function(cx, e)) {
+        let msg = format!(
+            "the default of `{name}` cannot use `{n}`, write a number or a constant of the program"
+        );
+        return Err(Diagnostic::new(span, msg));
+    }
+    resolved(cx, e)?;
+    match (
+        Lowerer::new(cx, "default", Phase::Forward).num(e)?,
+        &p.ty.kind,
+    ) {
+        (v @ Num::Float(_), TypeKind::Int) => Err(Diagnostic::new(
+            e.span,
+            format!("`{name}` is an `int`, so its default cannot be {v}"),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// The first function of the program that `e` calls.
+fn own_function<'e>(cx: &Ctx, e: &'e Expr) -> Option<(&'e str, Span)> {
+    let of = match &e.kind {
+        ExprKind::Call(f, _) | ExprKind::Method(_, f, _) => Some((&*f.name, f.span)),
+        _ => None,
+    };
+    of.filter(|f| cx.fns.contains_key(f.0))
+        .or_else(|| parts_of(e).into_iter().find_map(|x| own_function(cx, x)))
 }
 
 /// Names in `e`, with their spans, in source order.
