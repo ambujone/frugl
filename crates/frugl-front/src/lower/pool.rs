@@ -1,0 +1,236 @@
+//! `max_pool(x, k, stride = S, padding = P)` and `avg_pool` of images
+//! `[N, C, H, W]`. Both lower to pad, slice, reshape and the comparisons or
+//! sums a program would write, so every backend already runs them.
+//!
+//! The windows follow the `place` of the PyTorch bridge: a slice of
+//! `h * s` by `w * s`, a reshape and the first of each stride. `max_pool`
+//! pads with the most negative `f32` and keeps the first of equal values
+//! with `where(z > y, z, y)`, as that bridge does. `avg_pool` pads with 0
+//! and divides by `k * k`, padding included.
+
+use super::{CallArg, Lowerer, R, err, positional};
+use crate::ast::{Expr, Ident};
+use crate::diag::Span;
+use crate::num::Num;
+use frugl_ir::{BinaryOp, NodeId, Op, TensorType};
+
+impl Lowerer<'_> {
+    /// `max_pool` or `avg_pool` of images `[N, C, H, W]`. `kernel` is a
+    /// square window. `stride` is the kernel if it is left out and
+    /// `padding` is 0.
+    pub(super) fn pool(
+        &mut self,
+        f: &Ident,
+        args: &[CallArg],
+        span: Span,
+        max: bool,
+    ) -> R<super::Val> {
+        let name = f.name.as_str();
+        self.arity(f, args, 2, 2, &["stride", "padding"])?;
+        let pos = positional(args);
+        let mut x = self.float_tensor(pos[0], &format!("`{name}`"))?;
+        let xt = self.ty(x).clone();
+        let [n, c, h, width] = xt.shape[..] else {
+            let hint = match xt.shape[..] {
+                [n, h, w] => format!(": for one channel write `reshape(x, {n}, 1, {h}, {w})`"),
+                _ => String::new(),
+            };
+            return err(
+                pos[0].span,
+                format!("`{name}` needs images of shape [N, C, H, W], got {xt}{hint}"),
+            );
+        };
+        let mut number = |e: &Expr, least: i64, what: &str| match self.int(e)? {
+            v if v >= least => Ok(v as usize),
+            v => err(e.span, format!("{what} = {v} must be at least {least}")),
+        };
+        let k = number(pos[1], 1, "kernel")?;
+        let named = |this: &Self, key: &str| {
+            args.iter()
+                .find(|a| a.name.is_some_and(|n| n.name == key))
+                .map(|a| a.value)
+        };
+        let stride = match named(self, "stride") {
+            Some(e) => number(e, 1, "stride")?,
+            None => k,
+        };
+        let pad = match named(self, "padding") {
+            Some(e) => number(e, 0, "padding")?,
+            None => 0,
+        };
+        let both = pad.saturating_mul(2);
+        let padded = [n, c, h.saturating_add(both), width.saturating_add(both)];
+        let short = k.saturating_sub(h).max(k.saturating_sub(width));
+        if short > both {
+            return err(
+                span,
+                format!(
+                    "the window of {k} x {k} is larger than the image of {h} x {width} with padding = {pad}: use a smaller window or padding = {}",
+                    short.div_ceil(2)
+                ),
+            );
+        }
+        let (hp, wp) = (padded[2], padded[3]);
+        let (oh, ow) = ((hp - k) / stride + 1, (wp - k) / stride + 1);
+        let need = |out: usize| (k - 1).checked_add(out.checked_mul(stride)?);
+        let (Some(need_h), Some(need_w)) = (need(oh), need(ow)) else {
+            return err(span, format!("`{name}` of {xt} needs a smaller window"));
+        };
+        let (extra_h, extra_w) = (need_h.saturating_sub(hp), need_w.saturating_sub(wp));
+        let work = [n, c, oh, ow, k, k]
+            .iter()
+            .try_fold(1u64, |all, &d| all.checked_mul(d as u64));
+        if work.is_none_or(|all| all > 1 << 60) {
+            return err(
+                span,
+                format!("`{name}` of {xt} with a window of {k} needs more than 2^60 values"),
+            );
+        }
+        x = self.pad_pool(x, &xt, pad, extra_h, extra_w, max, span)?;
+        let mut y = None;
+        for i in 0..k {
+            for j in 0..k {
+                let z = self.window(x, n, c, i, j, stride, oh, ow, span)?;
+                y = Some(match (y, max) {
+                    (None, _) => z,
+                    (Some(prev), true) => {
+                        let gt = self.emit(Op::Binary(BinaryOp::Gt), &[z, prev], None, span)?;
+                        self.emit(Op::Where, &[gt, z, prev], None, span)?
+                    }
+                    (Some(prev), false) => {
+                        self.emit(Op::Binary(BinaryOp::Add), &[prev, z], None, span)?
+                    }
+                });
+            }
+        }
+        let y = y.expect("a window of at least 1");
+        if max {
+            return Ok(super::Val::Tensor(y));
+        }
+        let cells = (k as i64).saturating_mul(k as i64);
+        let d = self.constant(Num::Int(cells), self.ty(y).clone(), span)?;
+        self.emit(Op::Binary(BinaryOp::Div), &[y, d], None, span)
+            .map(super::Val::Tensor)
+    }
+
+    /// Pads `x` by `pad` on every side and by `extra_h` and `extra_w` after
+    /// the last row and column. `max_pool` fills with the most negative
+    /// `f32` and `avg_pool` with 0.
+    fn pad_pool(
+        &mut self,
+        x: NodeId,
+        xt: &TensorType,
+        pad: usize,
+        extra_h: usize,
+        extra_w: usize,
+        max: bool,
+        span: Span,
+    ) -> R<NodeId> {
+        let [n, c, h, w] = xt.shape[..] else {
+            unreachable!("images of rank 4")
+        };
+        let after_h = pad.saturating_add(extra_h);
+        let after_w = pad.saturating_add(extra_w);
+        if pad == 0 && extra_h == 0 && extra_w == 0 {
+            return Ok(x);
+        }
+        if !max {
+            let shape = [
+                n,
+                c,
+                h.saturating_add(pad).saturating_add(after_h),
+                w.saturating_add(pad).saturating_add(after_w),
+            ];
+            return self.emit(
+                Op::Pad {
+                    start: vec![0, 0, pad, pad],
+                },
+                &[x],
+                Some(xt.with_shape(shape)),
+                span,
+            );
+        }
+        let fill = f32::MIN as f64;
+        let mut y = x;
+        let mut hh = h;
+        if pad > 0 || after_h > 0 {
+            let mut parts = Vec::new();
+            if pad > 0 {
+                parts.push(self.constant(Num::Float(fill), xt.with_shape([n, c, pad, w]), span)?);
+            }
+            parts.push(y);
+            if after_h > 0 {
+                parts.push(self.constant(
+                    Num::Float(fill),
+                    xt.with_shape([n, c, after_h, w]),
+                    span,
+                )?);
+            }
+            y = self.emit(Op::Concat { axis: 2 }, &parts, None, span)?;
+            hh += pad + after_h;
+        }
+        if pad > 0 || after_w > 0 {
+            let mut parts = Vec::new();
+            if pad > 0 {
+                parts.push(self.constant(
+                    Num::Float(fill),
+                    xt.with_shape([n, c, hh, pad]),
+                    span,
+                )?);
+            }
+            parts.push(y);
+            if after_w > 0 {
+                parts.push(self.constant(
+                    Num::Float(fill),
+                    xt.with_shape([n, c, hh, after_w]),
+                    span,
+                )?);
+            }
+            y = self.emit(Op::Concat { axis: 3 }, &parts, None, span)?;
+        }
+        Ok(y)
+    }
+
+    /// The number at row `i` and column `j` of each window of `x`. There
+    /// are `oh` by `ow` windows, `stride` apart.
+    fn window(
+        &mut self,
+        x: NodeId,
+        n: usize,
+        c: usize,
+        i: usize,
+        j: usize,
+        stride: usize,
+        oh: usize,
+        ow: usize,
+        span: Span,
+    ) -> R<NodeId> {
+        let h_end = i + oh * stride;
+        let w_end = j + ow * stride;
+        let sliced = self.emit(
+            Op::Slice {
+                start: vec![0, 0, i, j],
+                end: vec![n, c, h_end, w_end],
+            },
+            &[x],
+            None,
+            span,
+        )?;
+        if stride == 1 {
+            return Ok(sliced);
+        }
+        let six = self.ty(sliced).with_shape([n, c, oh, stride, ow, stride]);
+        let reshaped = self.emit(Op::Reshape, &[sliced], Some(six), span)?;
+        let picked = self.emit(
+            Op::Slice {
+                start: vec![0, 0, 0, 0, 0, 0],
+                end: vec![n, c, oh, 1, ow, 1],
+            },
+            &[reshaped],
+            None,
+            span,
+        )?;
+        let four = self.ty(picked).with_shape([n, c, oh, ow]);
+        self.emit(Op::Reshape, &[picked], Some(four), span)
+    }
+}
