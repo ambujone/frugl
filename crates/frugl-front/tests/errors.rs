@@ -2373,7 +2373,7 @@ fn dtypes_and_axes_say_what_to_write() {
         ),
         (
             "x[0:1, i]",
-            "0:1",
+            "x[0:1, i]",
             "a tensor index keeps the other axes whole, write `:` for each of them",
         ),
         (
