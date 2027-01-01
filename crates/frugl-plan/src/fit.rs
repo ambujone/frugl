@@ -297,12 +297,12 @@ impl Fit {
         Ok(self)
     }
 
-    /// Whether this plan recomputes a short stretch at a time or keeps values
-    /// for the backward pass in host memory, as only a step does that fits in no
-    /// other way.
+    /// Whether this plan recomputes a short stretch at a time, keeps values
+    /// for the backward pass in host memory, or computes an MLP in pieces of
+    /// tokens, as only a step does that fits in no other way.
     pub fn last_resort(&self) -> bool {
         let values = self.hosted.as_ref().is_some_and(|h| h.values > 0);
-        values || !self.recompute.apart.is_empty()
+        values || !self.recompute.apart.is_empty() || self.tokens.is_some()
     }
 
     /// This plan with every frozen weight that may wait in host memory there,
@@ -1182,10 +1182,8 @@ impl<'a> Planner<'a> {
         if let Some(budget) = budget.filter(|&b| self.scores_alone() > b) {
             // The comparison with the whole step needs its first plan.
             self.reach();
-            match self.fit_longs(budget, allow, None)? {
-                Ok(fit) => return Ok(fit),
-                Err(Some(best)) => return Err(too_big(budget, best)),
-                Err(None) => {}
+            if let Ok(fit) = self.fit_longs(budget, allow, None)? {
+                return Ok(fit);
             }
         }
         let (budget, best) = match self.search(budget, allow)? {
