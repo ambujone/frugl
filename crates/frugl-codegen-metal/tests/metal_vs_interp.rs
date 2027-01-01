@@ -148,6 +148,18 @@ fn check_for(case: Case, target: Target) -> Counts {
 /// Checks `case` scheduled for `target` with GEMMs run by `gemm` and
 /// returns how many of its kernels ran where.
 fn check_with(case: Case, target: Target, gemm: GemmKernel) -> Counts {
+    // MPS adds the products of a GEMM in its own order.
+    let tol = if gemm == GemmKernel::Mps {
+        GEMM_TOL
+    } else {
+        TOL
+    };
+    check_tol(case, target, gemm, tol)
+}
+
+/// As [`check_with`], with a bound of its own. A GEMM of many terms adds
+/// in a different order on the GPU than the interpreter.
+fn check_tol(case: Case, target: Target, gemm: GemmKernel, tol: f64) -> Counts {
     if !have_cc() || !have_metal() {
         eprintln!("{}: skipped, needs `cc` and a Metal device", case.name);
         return Counts::default();
@@ -190,8 +202,6 @@ fn check_with(case: Case, target: Target, gemm: GemmKernel) -> Counts {
         assert!(first == dump("2.dump"), "{n}: two GPU runs differ");
     }
     let got = parse_dump(&p, &first, case.steps);
-    // MPS adds the products of a GEMM in its own order.
-    let tol = if twice { TOL } else { GEMM_TOL };
     let err = errors(&got, &expect, |what, i, cv, rv, e| {
         assert!(
             e.norm <= tol,
@@ -422,17 +432,23 @@ fn softmax_xent_long_rows() {
 }
 
 /// Matmuls that read matrices gathered from a table as B run on the GPU.
-/// Each batch reads the matrix that its index picks.
+/// Each batch reads the matrix that its index picks. The wide q8 products
+/// add 1024 terms, so they use the GEMM bound.
 #[test]
 fn matmuls_pick_their_b_from_a_table() {
-    let n = check(Case {
-        name: "picked",
-        src: include_str!("../../frugl-codegen-c/tests/graphs/picked.fgir"),
-        steps: 2,
-        seed: 9,
-        int_bounds: &[("idx", 5), ("idxp", 5), ("one", 5), ("idxw", 3)],
-        scalars: &[],
-    });
+    let n = check_tol(
+        Case {
+            name: "picked",
+            src: include_str!("../../frugl-codegen-c/tests/graphs/picked.fgir"),
+            steps: 2,
+            seed: 9,
+            int_bounds: &[("idx", 5), ("idxp", 5), ("one", 5), ("idxw", 3)],
+            scalars: &[],
+        },
+        Target::Gpu,
+        GemmKernel::Tiled,
+        GEMM_TOL,
+    );
     assert_eq!(n.gpu, n.all());
 }
 
