@@ -4476,7 +4476,7 @@ fn a_query_without_keys_gives_nan() {
         eprintln!("masked_hidden: skipped, no `cc` found");
         return;
     }
-    let src = include_str!("graphs/masked_hidden.fgir");
+    let src = include_str!("support/masked_hidden.fgir");
     let p = schedule_for(&text::parse(src).unwrap(), Target::Metal).unwrap();
     let mut kernels = p.kernels.iter();
     assert!(kernels.any(|k| matches!(k.body, KernelBody::Masked(_))));

@@ -1915,7 +1915,7 @@ fn masked_attention_learns_by_tiles() {
 /// interpreter.
 #[test]
 fn a_query_without_keys_gives_nan() {
-    let src = include_str!("../../frugl-codegen-c/tests/graphs/masked_hidden.fgir");
+    let src = include_str!("../../frugl-codegen-c/tests/support/masked_hidden.fgir");
     let p = schedule_for(&text::parse(src).unwrap(), Target::Metal).unwrap();
     let mut kernels = p.kernels.iter();
     assert!(kernels.any(|k| matches!(k.body, KernelBody::Masked(_))));
