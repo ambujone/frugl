@@ -223,6 +223,38 @@ fn topk_errors() {
 }
 
 #[test]
+fn stack_builds_what_reshape_and_concat_write() {
+    let pair = |body: &str, ty: &str| {
+        format!("fn f(x: f32[2, 3], y: f32[2, 3]) -> {ty} {{\n  return {body};\n}}")
+    };
+    same(
+        &pair("stack(x, y, axis = 0)", "f32[2, 2, 3]"),
+        &pair(
+            "concat(reshape(x, 1, 2, 3), reshape(y, 1, 2, 3), axis = 0)",
+            "f32[2, 2, 3]",
+        ),
+    );
+    same(
+        &pair("stack(x, y, axis = 1)", "f32[2, 2, 3]"),
+        &pair(
+            "concat(reshape(x, 2, 1, 3), reshape(y, 2, 1, 3), axis = 1)",
+            "f32[2, 2, 3]",
+        ),
+    );
+    same(
+        &pair("stack(x, y, axis = -1)", "f32[2, 3, 2]"),
+        &pair(
+            "concat(reshape(x, 2, 3, 1), reshape(y, 2, 3, 1), axis = 2)",
+            "f32[2, 3, 2]",
+        ),
+    );
+    same(
+        "fn f(x: f32[], y: f32[]) -> f32[2] {\n  return stack(x, y, axis = 0);\n}",
+        "fn f(x: f32[], y: f32[]) -> f32[2] {\n  return concat(reshape(x, 1), reshape(y, 1), axis = 0);\n}",
+    );
+}
+
+#[test]
 fn ones_errors() {
     let f = |body: &str| format!("fn f(x: f32[2, 3]) -> f32[2, 3] {{ {body} }}");
     fails(
