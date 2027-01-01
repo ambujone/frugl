@@ -82,11 +82,12 @@ impl Lowerer<'_> {
                 format!("`{name}` of {xt} with a window of {k} needs more than 2^60 values"),
             );
         }
-        x = self.pad_pool(x, &xt, pad, extra_h, extra_w, max, span)?;
+        x = self.pad_pool(x, pad, extra_h, extra_w, max, span)?;
+        let win = Windows { stride, oh, ow };
         let mut y = None;
         for i in 0..k {
             for j in 0..k {
-                let z = self.window(x, n, c, i, j, stride, oh, ow, span)?;
+                let z = self.window(x, i, j, win, span)?;
                 y = Some(match (y, max) {
                     (None, _) => z,
                     (Some(prev), true) => {
@@ -122,13 +123,13 @@ impl Lowerer<'_> {
     fn pad_pool(
         &mut self,
         x: NodeId,
-        xt: &TensorType,
         pad: usize,
         extra_h: usize,
         extra_w: usize,
         max: bool,
         span: Span,
     ) -> R<NodeId> {
+        let xt = self.ty(x).clone();
         let [n, c, h, w] = xt.shape[..] else {
             unreachable!("images of rank 4")
         };
@@ -196,18 +197,11 @@ impl Lowerer<'_> {
 
     /// The number at row `i` and column `j` of each window of `x`. There
     /// are `oh` by `ow` windows, `stride` apart.
-    fn window(
-        &mut self,
-        x: NodeId,
-        n: usize,
-        c: usize,
-        i: usize,
-        j: usize,
-        stride: usize,
-        oh: usize,
-        ow: usize,
-        span: Span,
-    ) -> R<NodeId> {
+    fn window(&mut self, x: NodeId, i: usize, j: usize, win: Windows, span: Span) -> R<NodeId> {
+        let [n, c, ..] = self.ty(x).shape[..] else {
+            unreachable!("images of rank 4")
+        };
+        let Windows { stride, oh, ow } = win;
         let h_end = i + oh * stride;
         let w_end = j + ow * stride;
         let sliced = self.emit(
@@ -236,4 +230,12 @@ impl Lowerer<'_> {
         let four = self.ty(picked).with_shape([n, c, oh, ow]);
         self.emit(Op::Reshape, &[picked], Some(four), span)
     }
+}
+
+/// How the windows of a pool sit on the padded image.
+#[derive(Clone, Copy)]
+struct Windows {
+    stride: usize,
+    oh: usize,
+    ow: usize,
 }
