@@ -1372,6 +1372,19 @@ impl<'a> Lowerer<'a> {
     fn call(&mut self, f: &Ident, args: &[CallArg], span: Span) -> R<Val> {
         let cx = self.cx;
         if let Some(decl) = cx.fns.get(f.name.as_str()) {
+            // The part `linear` takes `x` and `w`. A third argument is a
+            // bias, and `call_fn` says to write `linear(x, w) + b`.
+            if decl.name.name == "linear"
+                && decl.name.span.in_part()
+                && args.len() == 3
+                && args.iter().all(|a| a.name.is_none())
+            {
+                let mut vals = Vec::new();
+                for a in args {
+                    vals.push((self.expr(a.value)?, a.value.span));
+                }
+                return self.call_fn(decl, vals, span);
+            }
             let given: Vec<_> = args
                 .iter()
                 .map(|a| (a.name, a.name.map_or(a.value.span, |n| n.span)))
