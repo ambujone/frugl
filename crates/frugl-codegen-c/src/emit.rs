@@ -5,8 +5,8 @@ use crate::expr::{element, inst, literal, reg_ty, storage_ty, store};
 use frugl_ir::{BinaryOp, DType, Init, Origin, ReduceOp, UnaryOp};
 use frugl_sched::{
     ALIGN, Access, Arena, BufKind, BufferId, Conv, ConvOf, DISK_ALIGN, Gemm, Inst, Kernel,
-    KernelBody, KernelProgram, Layout, LoopNest, Pass, Reduction, Store, bytes_on_disk, moves,
-    parts_on_disk,
+    KernelBody, KernelProgram, Layout, LoopNest, Masked, Matrix, Part, Pass, Reduction, SIDE,
+    Store, bytes_on_disk, moves, parts_on_disk,
 };
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
@@ -835,8 +835,17 @@ impl<'a> Model<'a> {
                 self.gemm(w, &mut at, g, rows.is_some(), pool);
                 writeln!(w, "}}\n").unwrap();
             }
-            KernelBody::Fetch(_) | KernelBody::Attention(_) | KernelBody::Masked(_) => {
+            KernelBody::Fetch(_) | KernelBody::Attention(_) => {
                 unreachable!("only a step for CUDA has these")
+            }
+            KernelBody::Masked(a) => {
+                writeln!(
+                    w,
+                    "{KIND} void {NAME}(uint8_t *A_, const ptrdiff_t *o_)\n{{"
+                )
+                .unwrap();
+                self.masked(w, &mut at, a);
+                writeln!(w, "}}\n").unwrap();
             }
             KernelBody::Conv(c) => {
                 let call = self.conv(&mut at, c, pool);
@@ -1076,6 +1085,294 @@ impl<'a> Model<'a> {
             writeln!(w, "    for (p = 0; p < {}; p++)", g.batch).unwrap();
             writeln!(w, "        {}", call("p")).unwrap();
         }
+    }
+
+    /// The C of a [`Masked`] kernel, for a shape that Metal refused. Each
+    /// query, or each key, walks the tiles of the other side and stores no
+    /// score.
+    fn masked(&self, w: &mut String, at: &mut Offsets, a: &Masked) {
+        let names: &[&str] = match a.part {
+            Part::Values => &["mask", "any", "q", "k", "v", "to", "logs"],
+            Part::Queries => &["mask", "any", "q", "k", "v", "logs", "o", "g", "dq", "sums"],
+            Part::Keys => &[
+                "mask", "any", "q", "k", "v", "logs", "sums", "g", "dk", "dv",
+            ],
+        };
+        let matrices: Vec<&Matrix> = a
+            .reads
+            .iter()
+            .chain(a.writes.iter().map(|x| &x.0))
+            .collect();
+        for (i, (name, m)) in names.iter().zip(&matrices).enumerate() {
+            let q = if i >= a.reads.len() { "" } else { "const " };
+            let ty = storage_ty(m.dtype);
+            let first = self.addr(m.buf) + (m.offset * m.dtype.size()) as u64;
+            writeln!(
+                w,
+                "    {q}{ty} *{name}_ = ({q}{ty} *)({});",
+                self.at(at, first)
+            )
+            .unwrap();
+        }
+        let mut matrix = String::from("0");
+        for (i, &(n, moves)) in a.batches.iter().enumerate() {
+            let below: usize = a.batches[i + 1..].iter().map(|b| b.0).product();
+            if n > 1 && moves != 0 {
+                write!(matrix, " + p_ / {below} % {n} * {moves}").unwrap();
+            }
+        }
+        let scale = literal(a.scale as f64, DType::F32);
+        let load = |m: &Matrix, name: &str, idx: &str| match m.dtype {
+            DType::F16 => format!("frugl_f16_load({name}_[{idx}])"),
+            _ => format!("{name}_[{idx}]"),
+        };
+        let at_of = |m: &Matrix, p: &str, r: &str, c: &str| {
+            format!("{p} * {} + ({r}) * {} + ({c})", m.batch_stride, m.ld)
+        };
+        let vars = match a.part {
+            Part::Keys => "unsigned tile, t, j;",
+            _ => "unsigned i_, key, tile, t, j;",
+        };
+        writeln!(w, "    ptrdiff_t p_;\n    {vars}").unwrap();
+        writeln!(w, "    for (p_ = 0; p_ < {}; p_++) {{", a.batch).unwrap();
+        writeln!(w, "        ptrdiff_t w_ = {matrix};").unwrap();
+        match a.part {
+            Part::Values => {
+                let (q, key, v) = (&a.reads[2], &a.reads[3], &a.reads[4]);
+                let (o, logs) = (&a.writes[0].0, &a.writes[1].0);
+                writeln!(w, "        for (i_ = 0; i_ < {}; i_++) {{", a.m).unwrap();
+                writeln!(
+                    w,
+                    "            float qv[{k}], ov[{n}], top = -INFINITY, sum = 0.0f;",
+                    k = a.k,
+                    n = a.n
+                )
+                .unwrap();
+                writeln!(
+                    w,
+                    "            for (j = 0; j < {k}; j++)\n                qv[j] = {q_load};",
+                    k = a.k,
+                    q_load = load(q, "q", &at_of(q, "p_", "i_", "j"))
+                )
+                .unwrap();
+                writeln!(
+                    w,
+                    "            for (j = 0; j < {n}; j++)\n                ov[j] = 0.0f;",
+                    n = a.n
+                )
+                .unwrap();
+                writeln!(
+                    w,
+                    "            for (tile = 0; tile < {tiles}; tile++) {{
+                if (any_[(w_ * {high} + i_ / {SIDE}) * {wide} + tile] == 0.0f)
+                    continue;
+                for (t = 0; t < {SIDE}; t++) {{
+                    key = tile * {SIDE} + t;
+                    if (!mask_[{mask}])
+                        continue;
+                    float s = 0.0f;
+                    for (j = 0; j < {k}; j++)
+                        s = s + qv[j] * {k_load};
+                    s = s * {scale};
+                    top = s > top ? s : top;
+                }}
+            }}",
+                    tiles = a.keys / SIDE,
+                    high = a.m / SIDE,
+                    wide = a.keys / SIDE,
+                    mask = at_of(&a.reads[0], "w_", "i_", "key"),
+                    k = a.k,
+                    k_load = load(key, "k", &at_of(key, "p_", "key", "j")),
+                )
+                .unwrap();
+                writeln!(
+                    w,
+                    "            if (top == -INFINITY) {{
+                for (j = 0; j < {n}; j++) {{
+                    float *d = to_ + {o_at};
+                    *d = {add}0.0f;
+                }}
+                logs_[{logs}] = -INFINITY;
+                continue;
+            }}",
+                    n = a.n,
+                    o_at = at_of(o, "p_", "i_", "j"),
+                    add = if a.writes[0].1 { "*d + " } else { "" },
+                    logs = at_of(logs, "p_", "i_", "0"),
+                )
+                .unwrap();
+                writeln!(
+                    w,
+                    "            for (tile = 0; tile < {tiles}; tile++) {{
+                if (any_[(w_ * {high} + i_ / {SIDE}) * {wide} + tile] == 0.0f)
+                    continue;
+                for (t = 0; t < {SIDE}; t++) {{
+                    key = tile * {SIDE} + t;
+                    if (!mask_[{mask}])
+                        continue;
+                    float s = 0.0f;
+                    for (j = 0; j < {k}; j++)
+                        s = s + qv[j] * {k_load};
+                    float p = frugl_expf(s * {scale} - top);
+                    sum = sum + p;
+                    for (j = 0; j < {n}; j++)
+                        ov[j] = ov[j] + p * {v_load};
+                }}
+            }}
+            for (j = 0; j < {n}; j++) {{
+                float *d = to_ + {o_at};
+                *d = {add}ov[j] / sum;
+            }}
+            logs_[{logs}] = top + frugl_logf(sum);
+        }}",
+                    tiles = a.keys / SIDE,
+                    high = a.m / SIDE,
+                    wide = a.keys / SIDE,
+                    mask = at_of(&a.reads[0], "w_", "i_", "key"),
+                    k = a.k,
+                    n = a.n,
+                    k_load = load(key, "k", &at_of(key, "p_", "key", "j")),
+                    v_load = load(v, "v", &at_of(v, "p_", "key", "j")),
+                    o_at = at_of(o, "p_", "i_", "j"),
+                    add = if a.writes[0].1 { "*d + " } else { "" },
+                    logs = at_of(logs, "p_", "i_", "0"),
+                )
+                .unwrap();
+            }
+            Part::Queries => {
+                let (q, key, v) = (&a.reads[2], &a.reads[3], &a.reads[4]);
+                let (logs, o, g) = (&a.reads[5], &a.reads[6], &a.reads[7]);
+                let (dq, sums) = (&a.writes[0].0, &a.writes[1].0);
+                writeln!(w, "        for (i_ = 0; i_ < {}; i_++) {{", a.m).unwrap();
+                writeln!(
+                    w,
+                    "            float qv[{k}], gv[{n}], dqv[{k}], go = 0.0f;
+            float L = logs_[{log}];
+            for (j = 0; j < {k}; j++) {{
+                qv[j] = {q_load};
+                dqv[j] = 0.0f;
+            }}
+            for (j = 0; j < {n}; j++) {{
+                gv[j] = g_[{g_at}];
+                go = go + gv[j] * o_[{o_at}];
+            }}
+            for (tile = 0; tile < {tiles}; tile++) {{
+                if (any_[(w_ * {high} + i_ / {SIDE}) * {wide} + tile] == 0.0f)
+                    continue;
+                for (t = 0; t < {SIDE}; t++) {{
+                    key = tile * {SIDE} + t;
+                    if (!mask_[{mask}])
+                        continue;
+                    float s = 0.0f, gvdot = 0.0f;
+                    for (j = 0; j < {k}; j++)
+                        s = s + qv[j] * {k_load};
+                    for (j = 0; j < {n}; j++)
+                        gvdot = gvdot + gv[j] * {v_load};
+                    float p = frugl_expf(s * {scale} - L);
+                    float ds = p * (gvdot - go) * {scale};
+                    for (j = 0; j < {k}; j++)
+                        dqv[j] = dqv[j] + ds * {k_load};
+                }}
+            }}
+            for (j = 0; j < {k}; j++) {{
+                float *d = dq_ + {dq_at};
+                *d = {add}dqv[j];
+            }}
+            sums_[{sum0}] = go;
+            sums_[{sum1}] = 1.0f;
+        }}",
+                    k = a.k,
+                    n = a.n,
+                    log = at_of(logs, "p_", "i_", "0"),
+                    q_load = load(q, "q", &at_of(q, "p_", "i_", "j")),
+                    g_at = at_of(g, "p_", "i_", "j"),
+                    o_at = at_of(o, "p_", "i_", "j"),
+                    tiles = a.keys / SIDE,
+                    high = a.m / SIDE,
+                    wide = a.keys / SIDE,
+                    mask = at_of(&a.reads[0], "w_", "i_", "key"),
+                    k_load = load(key, "k", &at_of(key, "p_", "key", "j")),
+                    v_load = load(v, "v", &at_of(v, "p_", "key", "j")),
+                    dq_at = at_of(dq, "p_", "i_", "j"),
+                    add = if a.writes[0].1 { "*d + " } else { "" },
+                    sum0 = at_of(sums, "p_", "i_", "0"),
+                    sum1 = at_of(sums, "p_", "i_", "1"),
+                )
+                .unwrap();
+            }
+            Part::Keys => {
+                let (q, keym, v) = (&a.reads[2], &a.reads[3], &a.reads[4]);
+                let (logs, sums, g) = (&a.reads[5], &a.reads[6], &a.reads[7]);
+                let (dk, dv) = (&a.writes[0].0, &a.writes[1].0);
+                writeln!(
+                    w,
+                    "        unsigned key_;\n        for (key_ = 0; key_ < {}; key_++) {{",
+                    a.keys
+                )
+                .unwrap();
+                writeln!(
+                    w,
+                    "            float kv[{k}], vv[{n}], dkv[{k}], dvv[{n}];
+            for (j = 0; j < {k}; j++) {{
+                kv[j] = {k_load};
+                dkv[j] = 0.0f;
+            }}
+            for (j = 0; j < {n}; j++) {{
+                vv[j] = {v_load};
+                dvv[j] = 0.0f;
+            }}
+            for (tile = 0; tile < {tiles}; tile++) {{
+                if (any_[(w_ * {high} + tile) * {wide} + key_ / {SIDE}] == 0.0f)
+                    continue;
+                for (t = 0; t < {SIDE}; t++) {{
+                    unsigned i = tile * {SIDE} + t;
+                    if (!mask_[{mask}])
+                        continue;
+                    float s = 0.0f, gvdot = 0.0f;
+                    for (j = 0; j < {k}; j++)
+                        s = s + {q_load} * kv[j];
+                    for (j = 0; j < {n}; j++)
+                        gvdot = gvdot + g_[{g_at}] * vv[j];
+                    float L = logs_[{log}];
+                    float go = sums_[{sum}];
+                    float p = frugl_expf(s * {scale} - L);
+                    float ds = p * (gvdot - go) * {scale};
+                    for (j = 0; j < {n}; j++)
+                        dvv[j] = dvv[j] + p * g_[{g_at}];
+                    for (j = 0; j < {k}; j++)
+                        dkv[j] = dkv[j] + ds * {q_load};
+                }}
+            }}
+            for (j = 0; j < {k}; j++) {{
+                float *d = dk_ + {dk_at};
+                *d = {dk_add}dkv[j];
+            }}
+            for (j = 0; j < {n}; j++) {{
+                float *d = dv_ + {dv_at};
+                *d = {dv_add}dvv[j];
+            }}
+        }}",
+                    k = a.k,
+                    n = a.n,
+                    k_load = load(keym, "k", &at_of(keym, "p_", "key_", "j")),
+                    v_load = load(v, "v", &at_of(v, "p_", "key_", "j")),
+                    tiles = a.m / SIDE,
+                    high = a.m / SIDE,
+                    wide = a.keys / SIDE,
+                    mask = at_of(&a.reads[0], "w_", "i", "key_"),
+                    q_load = load(q, "q", &at_of(q, "p_", "i", "j")),
+                    g_at = at_of(g, "p_", "i", "j"),
+                    log = at_of(logs, "p_", "i", "0"),
+                    sum = at_of(sums, "p_", "i", "0"),
+                    dk_at = at_of(dk, "p_", "key_", "j"),
+                    dv_at = at_of(dv, "p_", "key_", "j"),
+                    dk_add = if a.writes[0].1 { "*d + " } else { "" },
+                    dv_add = if a.writes[1].1 { "*d + " } else { "" },
+                )
+                .unwrap();
+            }
+        }
+        writeln!(w, "    }}").unwrap();
     }
 
     /// The call that runs `c`, on the thread pool if it has enough work.
