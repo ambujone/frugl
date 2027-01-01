@@ -83,6 +83,9 @@ Take a model that can call tools: Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8, Qwen 4 or
 frugl new chats.jsonl --job answers --model Qwen/Qwen3-0.6B -o my-tool-ai
 ```
 
+Then `frugl score my-tool-ai` counts a call as right when it has the same tool
+and the same arguments.
+
 [How frugl reads your chats](teach-your-data.md#fine-tuning-on-conversations) lists every field that a chat can
 have.
 

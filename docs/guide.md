@@ -36,6 +36,7 @@ A command that names `examples/` runs in the folder that [holds it](install.md#g
 
 - before you train, what it will learn from a chat: [See what it learns](see-what-it-learns.md)
 - after you train, if it learned something: [Did it learn?](did-it-learn.md#did-it-learn)
+- after it learned to call tools, how many calls are right: [Did it learn?](did-it-learn.md#did-it-learn)
 - when the loss is NaN: [When the loss turns NaN](stop-and-go-on.md#when-the-loss-turns-nan)
 - when a training stopped and you want to go on: [Checkpoints](stop-and-go-on.md#checkpoints-and-sampling)
 

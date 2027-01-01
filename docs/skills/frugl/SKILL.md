@@ -73,6 +73,7 @@ frugl score tickets
 
 It shows three of them with the answers before and after the training and counts the right ones. Next to that
 it counts what the model has to beat: always the same answer, the model before training and counting words.
+If the file has tool calls, a call is right when it has the same tool and the same arguments.
 
 **4. Tell the person**, in one message: the three answers before and after, the count, the counts it has to beat, where it
 is still wrong and how to use the files that they asked for. This message ends your work, also if the score is weak.
