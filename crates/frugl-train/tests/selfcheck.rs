@@ -18,7 +18,7 @@ use frugl_autodiff::StepOptions;
 use frugl_front::Step;
 use frugl_ir::{DType, Graph, Op};
 use frugl_plan::{Allow, Fit, FitError, fit, fit_for};
-use frugl_sched::Target;
+use frugl_sched::{KernelBody, Target};
 use frugl_train::{
     COptions, Checked, Device, Weights, Wrong, build_step, check_program, check_step,
 };
@@ -442,7 +442,7 @@ fn plans_for_a_gpu_raise_no_alarm() {
     let opt = m.step.as_ref().unwrap();
     let step = build_step(&m.graph, "loss", opt, &options, Weights::F32).unwrap();
     let c = have_cc().then(COptions::default);
-    for target in [Target::Gpu, Target::Cuda] {
+    for target in [Target::Gpu, Target::Metal, Target::Cuda] {
         let whole = fit_for(&step, None, Allow::default(), target).unwrap();
         let allow = Allow {
             activations: Some(DType::BF16),
@@ -456,9 +456,49 @@ fn plans_for_a_gpu_raise_no_alarm() {
             let done = check_program(TINY, Weights::F32, &like, c.as_ref().map(|c| (ON, c)));
             let done = done.unwrap_or_else(|e| panic!("{target:?}: {e}"));
             assert_eq!((done.gradients, done.trained), (16, 16));
-            assert_eq!(done.compiled, c.is_some() && target == Target::Gpu);
+            assert_eq!(done.compiled, c.is_some() && target != Target::Cuda);
         }
     }
+}
+
+/// Attention with a mask from the data runs by tiles on Metal, which adds in
+/// another order than the interpreter. Its sizes are no `const`, so the small
+/// copy keeps the tiles.
+#[test]
+fn masked_attention_on_metal_raises_no_alarm() {
+    let src = "model M {
+           param q: f32[64, 16] = normal(0.5);
+           param k: f32[64, 16] = normal(0.5);
+           param v: f32[64, 16] = normal(0.5);
+         }
+         fn forward(m: M, id: i32[64]) -> f32 {
+           let see = id.reshape(64, 1) <= id.reshape(1, 64);
+           let q = (m.q + 1.0).reshape(64, 2, 8).permute(1, 0, 2);
+           let k = (m.k + 1.0).reshape(64, 2, 8).permute(1, 0, 2);
+           let v = (m.v + 1.0).reshape(64, 2, 8).permute(1, 0, 2);
+           let o = softmax(where(see, q @ k.T * 0.3, -1e39), -1) @ v;
+           return sum(o * o * o);
+         }
+         optimizer Sgd(lr: f32) { step(p, g, t) { p = p - lr * g; } }
+         train t {
+           model M;
+           data train = columns(\"train.safetensors\");
+           batch id: i32[64];
+           loss forward(model, batch.id);
+           optimizer Sgd(lr = 1e-2);
+           steps 4;
+         }";
+    let m = frugl_front::compile(src).unwrap_or_else(|e| panic!("{e:?}"));
+    let options = frugl_train::step_options(m.train.as_ref().unwrap());
+    let opt = m.step.as_ref().unwrap();
+    let step = build_step(&m.graph, "loss", opt, &options, Weights::F32).unwrap();
+    let like = fit_for(&step, None, Allow::default(), Target::Metal).unwrap();
+    let mut kernels = like.program.kernels.iter();
+    assert!(kernels.any(|k| matches!(k.body, KernelBody::Masked(_))));
+    let c = have_cc().then(COptions::default);
+    let done = check_program(src, Weights::F32, &like, c.as_ref().map(|c| (ON, c)));
+    let done = done.unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!((done.trained, done.compiled), (3, false));
 }
 
 /// `g` with the first `gelu` or division by a constant made a bit wrong.

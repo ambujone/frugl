@@ -1035,13 +1035,14 @@ impl Small<'_> {
         let run_c = || {
             // The kernels of a Metal plan give the same bits as C. Those of a
             // CUDA plan add in the order that is best for cuBLAS. The GEMM of
-            // C reads no f16, which that of a GPU does.
-            let f16 = fit
-                .program
-                .kernels
-                .iter()
-                .any(|k| matches!(&k.body, KernelBody::Gemm(g) if g.b.dtype == DType::F16));
-            let exact = !fit.target.cuda() && !f16;
+            // C reads no f16, which that of a GPU does. Attention by tiles
+            // sums its softmax in f32, which the interpreter does in f64.
+            let other = fit.program.kernels.iter().any(|k| match &k.body {
+                KernelBody::Gemm(g) => g.b.dtype == DType::F16,
+                KernelBody::Masked(_) => true,
+                _ => false,
+            });
+            let exact = !fit.target.cuda() && !other;
             let Some(opts) = native.filter(|n| exact || n.0 == Device::Vulkan) else {
                 return Ok(None);
             };
