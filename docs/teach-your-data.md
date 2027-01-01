@@ -30,6 +30,20 @@ To make a small AI model that sorts texts, pulls out fields or answers questions
 The JSONL file that you trained with at OpenAI also trains a small model of your own.
 [Use your OpenAI fine-tuning file](openai-fine-tuning-file.md) has the commands and says what works.
 
+## You have a live call log
+
+A JSONL file of live calls also trains a small model of your own. Each line keeps the request and the
+reply in separate fields. `frugl new` writes the same conversations as from a training file:
+
+```
+frugl new calls.jsonl --job answers -o my-model
+```
+
+It reads an OpenAI chat completion with `messages` and `choices`, a stored call with `request` and
+`response` and a LiteLLM log with `messages` and `response`. A line that is already a conversation
+still works. If a line has no reply the error names the line and the field. Add `--skip-bad` to leave
+those lines out.
+
 ## Fine-tuning on conversations
 
 [Fine-tune an LLM on your chats](fine-tune-on-your-chats.md) has the commands. Here is what happens in
