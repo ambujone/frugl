@@ -716,9 +716,19 @@ fn views_and_axes() {
         "index -3 is out of bounds for axis 0 of size 2",
     );
     fails(
-        "fn f(x: f32[2, 3]) -> f32[2] { return sum(x, 0, 1); }",
+        "fn f(x: f32[2, 3]) -> f32 { return sum(x, 0, 0); }",
+        "0); }",
+        "axis 0 is given twice",
+    );
+    fails(
+        "fn f(x: f32[2, 3]) -> f32[2, 3] { return max(x, 0, 1); }",
         "1); }",
-        "`sum` takes one axis, call it once for each axis to reduce",
+        "`max` reduces one axis, write `axis = 0`",
+    );
+    fails(
+        "fn f(x: f32[2, 3]) -> f32[2, 3] { return min(x, 1, 0); }",
+        "0); }",
+        "`min` reduces one axis, write `axis = 1`",
     );
     fails(
         "fn f(x: f32[2, 6]) -> f32[2, 3, 2] { return x.reshape(2, -1, -1); }",
@@ -1885,7 +1895,12 @@ fn calls_from_pytorch() {
         (
             "mean(x, (0, 1))",
             "(0, 1)",
-            "there are no tuples, reduce one axis and then the next",
+            "there are no tuples, write the axes without the inner brackets",
+        ),
+        (
+            "max(x, (0, 1))",
+            "(0, 1)",
+            "there are no tuples, reduce one axis as `axis = n`",
         ),
         (
             "reshape(x, (3, 2))",
