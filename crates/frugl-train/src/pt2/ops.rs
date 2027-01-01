@@ -2030,16 +2030,24 @@ impl<'j> Writer<'j> {
             }
             "softmax" | "log_softmax" => {
                 let x = self.whole(op, "self")?;
-                if op.axis("dim", -1, rank)? + 1 != rank {
-                    return Err(
-                        "frugl takes the softmax of the last axis: transpose the tensor \
-                                before and after it"
-                            .into(),
-                    );
-                }
+                let dim = op.axis("dim", -1, rank)?;
                 match op.name {
-                    "softmax" => join(ATOM, "softmax({}, -1)", &[(&x.expr, SUM)]),
+                    "softmax" => {
+                        let d = if dim + 1 == rank {
+                            "-1".into()
+                        } else {
+                            dim.to_string()
+                        };
+                        join(ATOM, &format!("softmax({{}}, {d})"), &[(&x.expr, SUM)])
+                    }
                     _ => {
+                        if dim + 1 != rank {
+                            return Err(
+                                "frugl takes the log softmax of the last axis: transpose the tensor \
+                                before and after it"
+                                    .into(),
+                            );
+                        }
                         self.call(LOG_SOFTMAX);
                         join(ATOM, "log_softmax({})", &[(&x.expr, SUM)])
                     }
