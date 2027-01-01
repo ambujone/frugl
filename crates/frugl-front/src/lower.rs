@@ -1745,28 +1745,45 @@ impl<'a> Lowerer<'a> {
                 self.arity(f, args, 1, usize::MAX, &[])?;
                 let x = self.tensor(pos[0])?;
                 let ty = self.ty(x).clone();
-                let mut given = Vec::new();
-                for e in &pos[1..] {
-                    given.push(self.int(e)?);
-                }
-                if let Some(k) = given.iter().position(|&d| d == -1) {
-                    let rest = (given.iter().filter(|&&d| d != -1))
-                        .try_fold(1i64, |n, &d| n.checked_mul(d));
-                    let n = ty.elems() as i64;
-                    let hint = match rest {
-                        Some(rest) if rest > 0 && n % rest == 0 => {
-                            format!(", write {} here", n / rest)
-                        }
-                        _ => String::new(),
-                    };
-                    return err(
-                        pos[1 + k].span,
-                        format!("`reshape` does not infer -1{hint}"),
-                    );
-                }
                 let mut shape = Vec::new();
-                for e in &pos[1..] {
-                    shape.push(self.dim(e)?);
+                let mut infer = None;
+                for (k, e) in pos[1..].iter().enumerate() {
+                    if self.int(e)? == -1 {
+                        if infer.is_some() {
+                            return err(e.span, "`reshape` takes at most one -1");
+                        }
+                        infer = Some(k);
+                        shape.push(1);
+                    } else {
+                        shape.push(self.dim(e)?);
+                    }
+                }
+                if let Some(k) = infer {
+                    let rest = shape
+                        .iter()
+                        .enumerate()
+                        .filter(|&(i, _)| i != k)
+                        .try_fold(1u64, |n, (_, &d)| n.checked_mul(d as u64));
+                    let n = ty.elems() as u64;
+                    match rest {
+                        Some(rest) if rest > 0 && n % rest == 0 => {
+                            shape[k] = (n / rest) as usize;
+                        }
+                        Some(rest) => {
+                            return err(
+                                pos[1 + k].span,
+                                format!(
+                                    "cannot infer -1 in `reshape`: {n} is not a multiple of {rest}"
+                                ),
+                            );
+                        }
+                        None => {
+                            return err(
+                                pos[1 + k].span,
+                                "cannot infer -1 in `reshape`: the other dims overflow",
+                            );
+                        }
+                    }
                 }
                 if shape == ty.shape {
                     return Ok(Val::Tensor(x));
@@ -1785,6 +1802,13 @@ impl<'a> Lowerer<'a> {
                 }
                 let x = self.emit(Op::Reshape, &[x], Some(to), span)?;
                 self.write_sizes(x, 0, &pos[1..]);
+                // `-1` is not a size, and an expression that equals -1 is not
+                // the name of the axis that reshape fills in.
+                if let Some(k) = infer
+                    && let Some(sizes) = self.written.get_mut(&x)
+                {
+                    sizes[k] = None;
+                }
                 Ok(Val::Tensor(x))
             }
             "permute" => {
