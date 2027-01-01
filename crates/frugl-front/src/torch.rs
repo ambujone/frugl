@@ -14,7 +14,7 @@
 use crate::ast::*;
 use crate::check::{Analysis, is_whole, names_in, parts_of};
 use crate::diag::{Diagnostic, Span};
-use crate::lower::Value;
+use crate::lower::{Value, filled};
 use crate::num::math_fn;
 use crate::parts;
 use crate::print::{self, ADD, CMP, MUL, NOT, OR, POSTFIX, POW, UNARY, level};
@@ -1900,7 +1900,13 @@ impl<'a> Writer<'a> {
         let name = &*f.name;
         let pos: Vec<&Expr> = args.iter().filter(|a| a.0.is_none()).map(|a| a.1).collect();
         if let Some(decl) = self.fns.get(name).copied() {
-            return (self.call_fn(decl, &pos), POSTFIX);
+            let given: Vec<_> = args
+                .iter()
+                .map(|(n, e)| (*n, n.map_or(e.span, |i| i.span)))
+                .collect();
+            let order = filled(decl, &given, f.span).expect("a compiled call fills each parameter");
+            let ordered: Vec<&Expr> = order.into_iter().map(|i| args[i].1).collect();
+            return (self.call_fn(decl, &ordered), POSTFIX);
         }
         let named = |n: &str| {
             let arg = args.iter().find(|a| a.0.is_some_and(|i| i.name == n));

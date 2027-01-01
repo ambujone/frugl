@@ -1372,17 +1372,32 @@ impl<'a> Lowerer<'a> {
     fn call(&mut self, f: &Ident, args: &[CallArg], span: Span) -> R<Val> {
         let cx = self.cx;
         if let Some(decl) = cx.fns.get(f.name.as_str()) {
-            if let Some(a) = args.iter().find_map(|a| a.name) {
-                let write = signature(decl);
-                return err(
-                    a.span,
-                    format!("`{}` takes no named arguments, write `{write}`", f.name),
-                );
+            // The part `linear` takes `x` and `w`. A third argument is a
+            // bias, and `call_fn` says to write `linear(x, w) + b`.
+            if decl.name.name == "linear"
+                && decl.name.span.in_part()
+                && args.len() == 3
+                && args.iter().all(|a| a.name.is_none())
+            {
+                let mut vals = Vec::new();
+                for a in args {
+                    vals.push((self.expr(a.value)?, a.value.span));
+                }
+                return self.call_fn(decl, vals, span);
             }
-            let mut vals = Vec::new();
-            for a in args {
-                vals.push((self.expr(a.value)?, a.value.span));
+            let given: Vec<_> = args
+                .iter()
+                .map(|a| (a.name, a.name.map_or(a.value.span, |n| n.span)))
+                .collect();
+            let order = filled(decl, &given, span)?;
+            let mut vals: Vec<Option<(Val, Span)>> = (0..args.len()).map(|_| None).collect();
+            for (i, a) in args.iter().enumerate() {
+                vals[i] = Some((self.expr(a.value)?, a.value.span));
             }
+            let vals = order
+                .into_iter()
+                .map(|i| vals[i].take().expect("each argument fills one parameter"))
+                .collect();
             return self.call_fn(decl, vals, span);
         }
         self.builtin(f, args, span)
@@ -3026,6 +3041,73 @@ pub(crate) fn no_param(model: &ModelDecl, name: &Ident) -> Diagnostic {
 pub(crate) fn signature(f: &FnDecl) -> String {
     let params: Vec<&str> = f.params.iter().map(|p| p.name.name.as_str()).collect();
     format!("{}({})", f.name.name, params.join(", "))
+}
+
+/// The argument that fills each parameter of `f`. A method call puts the
+/// receiver first as a positional argument. Positional arguments come first
+/// and each parameter is filled once.
+pub(crate) fn filled(
+    f: &FnDecl,
+    args: &[(Option<&Ident>, Span)],
+    call: Span,
+) -> Result<Vec<usize>, Diagnostic> {
+    let n = f.params.len();
+    let mut slot: Vec<Option<usize>> = vec![None; n];
+    let mut next = 0;
+    let mut named = false;
+    for (i, (name, span)) in args.iter().enumerate() {
+        match name {
+            None => {
+                if named {
+                    let msg = format!(
+                        "a positional argument comes after a named one in this call to `{}`",
+                        f.name.name
+                    );
+                    return Err(Diagnostic::new(*span, msg));
+                }
+                if next >= n {
+                    return Err(Diagnostic::new(call, wrong_count(f, args.len())));
+                }
+                slot[next] = Some(i);
+                next += 1;
+            }
+            Some(id) => {
+                named = true;
+                let Some(k) = f.params.iter().position(|p| p.name.name == id.name) else {
+                    let names = f.params.iter().map(|p| p.name.name.as_str());
+                    let hint = did_you_mean(&id.name, names);
+                    let msg = format!(
+                        "`{}` has no argument named `{}`{hint}",
+                        f.name.name, id.name
+                    );
+                    return Err(Diagnostic::new(id.span, msg));
+                };
+                if slot[k].is_some() {
+                    let msg = format!(
+                        "`{}` is given twice in this call to `{}`",
+                        id.name, f.name.name
+                    );
+                    return Err(Diagnostic::new(id.span, msg));
+                }
+                slot[k] = Some(i);
+            }
+        }
+    }
+    if let Some(k) = slot.iter().position(Option::is_none) {
+        if !named {
+            return Err(Diagnostic::new(call, wrong_count(f, args.len())));
+        }
+        let write = signature(f);
+        let msg = format!(
+            "`{}` is missing argument `{}`, write `{write}`",
+            f.name.name, f.params[k].name.name
+        );
+        return Err(Diagnostic::new(call, msg));
+    }
+    Ok(slot
+        .into_iter()
+        .map(|s| s.expect("every parameter"))
+        .collect())
 }
 
 /// The source of operand `e` of `@` with a `.T` more, or without the one it

@@ -352,8 +352,10 @@ fn forward(m: M, x: f32[8, C]) -> f32[8, C] {
 An `int` parameter can also size the parameters after it, as in
 `fn rows(n: int, x: f32[n, C])`.
 
-Calls take positional arguments only. `x.f(a)` is another way to write
-`f(x, a)`, for builtins and for your own functions. A number can be passed
+A call of your function takes positional arguments first and then named
+ones. `linear(h, m.w, b = m.b)` fills `b` by name. Each parameter is
+filled once. `x.f(a)` is another way to write `f(x, a)`, for builtins and
+for your own functions. A number can be passed
 where the parameter is a scalar such as `s: f32`. A parameter may have a
 default, as optimizer parameters already do:
 
@@ -1670,4 +1672,3 @@ Language:
 - `@` needs rank 2 or more on both sides. A vector must be reshaped first.
 - No dynamic shapes. Batch size and context length are fixed at compile
   time.
-- Positional arguments only in calls to your functions.

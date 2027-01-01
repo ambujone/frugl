@@ -51,18 +51,6 @@ const NOT_IN_FRUGL: &[(&str, &str, &str, &str)] = &[
     ),
     (
         LANGUAGE,
-        "Calls take positional arguments only.",
-        "h = twice(a = x);",
-        "h = twice(x);",
-    ),
-    (
-        LANGUAGE,
-        "Positional arguments only in calls to your functions",
-        "h = twice(a = x);",
-        "h = twice(x);",
-    ),
-    (
-        LANGUAGE,
         "`idx + 1` is an error.",
         "let n = idx + 1;",
         "let n = idx as f32 + 1;",
