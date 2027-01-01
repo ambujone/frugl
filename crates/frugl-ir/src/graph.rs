@@ -90,8 +90,9 @@ impl UnaryOp {
 /// Elementwise operations of two operands with identical types.
 ///
 /// Arithmetic ops (`add` to `pow`) take float operands and return the operand
-/// type. Comparisons take any non-bool dtype and return `bool` with the
-/// operand shape.
+/// type. `add`, `sub` and `mul` also take `i32` operands. Those three wrap
+/// modulo 2^32. `div`, `max`, `min` and `pow` stay float. Comparisons take
+/// any non-bool dtype and return `bool` with the operand shape.
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
 pub enum BinaryOp {
     Add,
