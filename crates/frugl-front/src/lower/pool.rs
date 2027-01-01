@@ -40,22 +40,18 @@ impl Lowerer<'_> {
                 format!("`{name}` needs images of shape [N, C, H, W], got {xt}{hint}"),
             );
         };
-        let mut number = |e: &Expr, least: i64, what: &str| match self.int(e)? {
-            v if v >= least => Ok(v as usize),
-            v => err(e.span, format!("{what} = {v} must be at least {least}")),
-        };
-        let k = number(pos[1], 1, "kernel")?;
-        let named = |this: &Self, key: &str| {
+        let k = self.pool_int(pos[1], 1, "kernel")?;
+        let named = |key: &str| {
             args.iter()
                 .find(|a| a.name.is_some_and(|n| n.name == key))
                 .map(|a| a.value)
         };
-        let stride = match named(self, "stride") {
-            Some(e) => number(e, 1, "stride")?,
+        let stride = match named("stride") {
+            Some(e) => self.pool_int(e, 1, "stride")?,
             None => k,
         };
-        let pad = match named(self, "padding") {
-            Some(e) => number(e, 0, "padding")?,
+        let pad = match named("padding") {
+            Some(e) => self.pool_int(e, 0, "padding")?,
             None => 0,
         };
         let both = pad.saturating_mul(2);
@@ -111,6 +107,13 @@ impl Lowerer<'_> {
         let d = self.constant(Num::Int(cells), self.ty(y).clone(), span)?;
         self.emit(Op::Binary(BinaryOp::Div), &[y, d], None, span)
             .map(super::Val::Tensor)
+    }
+
+    fn pool_int(&mut self, e: &Expr, least: i64, what: &str) -> R<usize> {
+        match self.int(e)? {
+            v if v >= least => Ok(v as usize),
+            v => err(e.span, format!("{what} = {v} must be at least {least}")),
+        }
     }
 
     /// Pads `x` by `pad` on every side and by `extra_h` and `extra_w` after
