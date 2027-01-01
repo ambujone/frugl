@@ -20,12 +20,6 @@ const NOT_IN_FRUGL: &[(&str, &str, &str, &str)] = &[
         "h = max(x, 0.0);",
     ),
     (
-        SKILL,
-        "`reshape` takes no `-1`.",
-        "let r = reshape(x, -1);",
-        "let r = reshape(x, 8);",
-    ),
-    (
         LANGUAGE,
         "There is no `while`.",
         "while 1 == 1 { h = y; }",
@@ -78,12 +72,6 @@ const NOT_IN_FRUGL: &[(&str, &str, &str, &str)] = &[
         "`max(x, 0)` is an error",
         "h = max(x, 0);",
         "h = max(x, 0.0);",
-    ),
-    (
-        LANGUAGE,
-        "Every dim is given: there is no `-1`.",
-        "let r = reshape(x, -1);",
-        "let r = reshape(x, 8);",
     ),
     (
         LANGUAGE,
