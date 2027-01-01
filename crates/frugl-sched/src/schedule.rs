@@ -259,7 +259,7 @@ impl Lb {
         let dt = if b.is_comparison() {
             DType::Bool
         } else {
-            DType::F32
+            self.regs[x.index()]
         };
         self.def(dt, Inst::Binary(b, x, y))
     }
