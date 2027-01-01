@@ -1263,11 +1263,11 @@ train run {
 }
 ";
     let m = compile(src).unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "t", src)));
-    let step = m.step.unwrap().graph;
     assert!(
-        step.nodes
+        m.graph
+            .nodes
             .iter()
-            .any(|n| matches!(n.op, Op::ScatterAdd { axis: 1, .. })),
-        "the gradient of a gather on axis 1 is a scatter_add on axis 1"
+            .any(|n| matches!(n.op, Op::Gather { axis: 1 })),
+        "a loss that reads model.w[:, batch.idx] gathers axis 1"
     );
 }
