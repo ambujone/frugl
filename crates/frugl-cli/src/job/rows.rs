@@ -144,7 +144,10 @@ pub fn read(o: &Options, source: Source) -> Result<Found, String> {
                     free("chats.jsonl")
                 ));
             }
-            if lines.iter().any(|l| l.2.get("messages").is_some()) {
+            if lines
+                .iter()
+                .any(|l| l.2.get("messages").is_some() || datafile::is_call(&l.2))
+            {
                 return chats(o, lines, bad);
             }
             // One text for the question and one for the answer are columns.
@@ -337,6 +340,17 @@ fn chats(
     }
     let (mut rows, mut all) = (Vec::new(), Vec::new());
     for (line, json, value) in lines {
+        let (json, value) = if datafile::is_call(&value) {
+            match datafile::from_call(&value) {
+                Ok(chat) => (chat.tojson(), chat),
+                Err(what) => {
+                    bad.push(Bad { line, what });
+                    continue;
+                }
+            }
+        } else {
+            (json, value)
+        };
         let messages = match chat(&value).and_then(|m| whole(o.job, m, &value)) {
             Ok(messages) => messages,
             Err(what) => {

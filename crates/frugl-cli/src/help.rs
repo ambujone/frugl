@@ -877,7 +877,8 @@ options for new:
                                others are its fields. The model answers
                                with a JSON object
   --job answers                answer questions: each row has a question
-                               and its answer, or is a conversation
+                               and its answer, is a conversation or is a
+                               call log
   --job tiny                   a tiny model from nothing, with no download.
                                It learns the answers of DATA by heart and
                                knows nothing else. A .txt file has a
