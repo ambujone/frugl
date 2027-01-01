@@ -1,0 +1,1 @@
+- Pool images with `max_pool` and `avg_pool`.
