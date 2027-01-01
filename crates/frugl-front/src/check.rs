@@ -1510,13 +1510,18 @@ impl<'c, 'a> Resolver<'c, 'a> {
         else {
             return;
         };
-        if let Some(n) = args.iter().find_map(|a| a.name.as_ref()) {
-            let write = crate::lower::signature(decl);
-            let msg = format!("`{}` takes no named arguments, write `{write}`", f.name);
-            errs.push(Diagnostic::new(n.span, msg));
-        } else if before + args.len() != decl.params.len() {
-            let msg = crate::lower::wrong_count(decl, before + args.len());
-            errs.push(Diagnostic::new(span, msg));
+        let mut given = Vec::new();
+        if before == 1 {
+            given.push((None, span));
+        }
+        given.extend(args.iter().map(|a| {
+            (
+                a.name.as_ref(),
+                a.name.as_ref().map_or(a.value.span, |n| n.span),
+            )
+        }));
+        if let Err(d) = crate::lower::filled(decl, &given, span) {
+            errs.push(d);
         }
     }
 
