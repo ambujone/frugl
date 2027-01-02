@@ -1,0 +1,32 @@
+/* The look of both pages: the colours and the logo of frugl, light or dark as the computer is set. */
+:root {
+  color-scheme: light dark;
+  --fg: light-dark(#17171b, #f4f4f5); --muted: light-dark(#5b5b66, #a9a9b0); --bg: light-dark(#ffffff, #0f0f11); --card: light-dark(#f4f5f7, #19191d);
+  --line: light-dark(#dfe1e6, #2e2e34); --axis: light-dark(#848893, #66666e); --link: light-dark(#1259b3, #8fc1f7); --focus: light-dark(#1b66c4, #3f8fe8);
+}
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.6 system-ui, sans-serif; }
+header::after { content: ""; display: block; height: 3px; background: linear-gradient(90deg, #3f8fe8 0 40%, #f47230 40% 80%, #00b894 80%); }
+.wrap { box-sizing: border-box; max-width: 44rem; margin: 0 auto; padding: 0 1rem; }
+.brand { display: inline-flex; align-items: center; gap: 8px; min-height: 56px; color: var(--fg); font-size: 24px; font-weight: 800; letter-spacing: -0.02em; text-decoration: none; }
+.brand svg { width: 34px; height: 34px; }
+.brand rect:last-child { fill: var(--fg); }
+h1 { margin: 2rem 0 .5rem; font-size: 2rem; line-height: 1.2; letter-spacing: -0.02em; }
+a { color: var(--link); }
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+#checks { padding: 0; list-style: none; }
+#checks li { margin: .4rem 0; padding: .5rem .8rem; border-left: 4px solid #00b894; border-radius: 4px; background: var(--card); }
+#checks .no { border-color: #f47230; }
+textarea, input, button { font: inherit; color: var(--fg); background: var(--card); border: 1px solid var(--axis); border-radius: 10px; }
+textarea, input[type=text] { box-sizing: border-box; width: 100%; padding: .6rem .8rem; }
+textarea { height: 10rem; }
+input[type=number] { width: 5rem; padding: .4rem .6rem; }
+input[type=file] { border: 0; background: none; }
+button { margin: .3rem .3rem .3rem 0; padding: .55rem 1.1rem; cursor: pointer; }
+button:hover { border-color: var(--fg); }
+button:disabled { opacity: .5; cursor: default; }
+#go { border-color: #1b66c4; background: #1b66c4; color: #fff; font-weight: 700; }
+progress { width: 100%; height: 12px; accent-color: #3f8fe8; }
+blockquote { margin: .3rem 0 1rem; padding: .6rem 1rem; border-left: 4px solid var(--axis); border-radius: 4px; background: var(--card); white-space: pre-wrap; }
+#after { border-color: #00b894; }
+footer { margin-top: 3rem; padding: 1rem 0 2rem; border-top: 1px solid var(--line); color: var(--muted); font-size: 15px; }

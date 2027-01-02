@@ -12,7 +12,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PAGE = ["page.js", "tokenizer.js", "index.html"]  # The last one says that the model is built.
+PAGE = ["page.js", "tokenizer.js", "style.css", "index.html"]  # The last one says that the model is built.
 # The port, the model, the bytes of its files, those of its weights on the page, the bytes of its largest buffer on the
 # graphics chip and the options of `frugl new` and `frugl download`. A browser keeps what it has for each port.
 MODELS = {
@@ -53,6 +53,7 @@ class Run:
         self.port, self.model, self.download, self.weights, self.chip, self.new, self.get = MODELS[kind]
         self.out = Path("tab-" + self.model.split("/")[1]).resolve()
         self.start, self.line, self.failed = threading.Event(), "", ""
+        self.to = None  # The folder that `frugl download` fills now.
 
     def built(self):
         return (self.out / PAGE[-1]).exists()
@@ -71,6 +72,10 @@ class Run:
             if line.strip():
                 said.append(line.strip())
                 self.line = line.strip()
+                to = re.match(r"Downloading .+? to (.+)\. If it stops", self.line)
+                if to and not self.get:  # The weights of a large model come later, in the build.
+                    self.to = Path(to[1])
+        self.to = None
         if run.wait():
             raise RuntimeError(next((s for s in said if s.startswith("error")), self.line))
         return said[-1]
@@ -89,6 +94,13 @@ class Run:
             self.failed = str(e)
             print(f"It stopped. Start it again after you read this: {e}", flush=True)
 
+    def have(self):
+        """The bytes of the download that are here, or 0 when none runs."""
+        try:
+            return sum(f.stat().st_size for f in self.to.iterdir()) if self.to else 0
+        except OSError:
+            return 0  # A file got its final name just now.
+
     def state(self):
         free = min(shutil.disk_usage(p).free for p in (Path.home(), Path.cwd()))
         # The files of a large model go again one by one. Those of a small one stay.
@@ -100,7 +112,7 @@ class Run:
             # Its room is taken at the start, before the file has its size. Windows does not say it.
             needs -= min(getattr(at, "st_blocks", 0) * 512 or at.st_size, self.weights)
         return {"model": self.model, "download": self.download, "weights": self.weights, "chip": self.chip, "free": free,
-                "needs": needs, "started": self.start.is_set(), "line": self.line, "failed": self.failed, "built": self.built()}
+                "needs": needs, "started": self.start.is_set(), "line": self.line, "have": self.have(), "failed": self.failed, "built": self.built()}
 
 
 class Handler(SimpleHTTPRequestHandler):

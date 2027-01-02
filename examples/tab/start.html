@@ -2,23 +2,25 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width">
-<title>An AI learns your text in this tab</title>
-<style>
-  body { max-width: 40rem; margin: 2rem auto; padding: 0 1rem; font: 1.1rem/1.5 system-ui; }
-  button, progress { font: inherit; }
-  progress { width: 100%; }
-</style>
-<h1>First the model has to come</h1>
+<title>Teach an AI your text in this tab | frugl</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect x=%222%22 y=%2211%22 width=%228%22 height=%2210%22 rx=%222%22 fill=%22%23257de0%22/%3E%3Crect x=%2211%22 y=%2211%22 width=%2210%22 height=%2210%22 rx=%222%22 fill=%22%23f47230%22/%3E%3Crect x=%2222%22 y=%2211%22 width=%225%22 height=%2210%22 rx=%222%22 fill=%22%2300b894%22/%3E%3Crect x=%2228.5%22 y=%226%22 width=%222%22 height=%2220%22 rx=%221%22 fill=%22%236e6e6e%22/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+<header><div class="wrap"><a class="brand" href="https://ambujone.github.io/frugl/" target="_blank" rel="noopener"><svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect x="2" y="11" width="8" height="10" rx="2" fill="#257de0"/><rect x="11" y="11" width="10" height="10" rx="2" fill="#f47230"/><rect x="22" y="11" width="5" height="10" rx="2" fill="#00b894"/><rect x="28.5" y="6" width="2" height="20" rx="1" fill="#6e6e6e"/></svg>frugl</a></div></header>
+<main class="wrap">
+<h1>Teach an AI your text in this tab</h1>
+<p>It learns on this computer and your text never leaves it. Get the model first. You do this once.</p>
 <p id="what"></p>
 <ul id="checks"></ul>
 <p><button id="go" hidden></button></p>
 <progress id="bar" hidden></progress>
 <p id="line" role="status"></p>
+<footer>Build an AI that you own. <a href="https://github.com/ambujone/frugl" target="_blank" rel="noopener">frugl</a> is free and open source.</footer>
+</main>
 <script type="module">
 // The first page of start.py: it says if this computer is enough, starts the download and shows how far it is.
 const $ = (id) => document.getElementById(id), GB = (bytes) => `${(bytes / 1e9).toFixed(1)} GB`;
 const state = async () => (await fetch("state")).json();
-const check = (good, text) => ($("checks").append(Object.assign(document.createElement("li"), { textContent: `${good ? "Yes" : "No"}: ${text}` })), good);
+const check = (good, text) => ($("checks").append(Object.assign(document.createElement("li"), { className: good ? "" : "no", textContent: `${good ? "Yes" : "No"}: ${text}` })), good);
 
 let now = await state();
 const files = await navigator.storage?.getDirectory?.().then(() => true, () => false);
@@ -48,7 +50,10 @@ async function follow() {
     // frugl says `3 of 26 files after 2.0 minutes`.
     const [, done, all] = /(\d+) of (\d+) files/.exec(now.line) ?? [];
     if (done) Object.assign($("bar"), { max: +all, value: +done });
-    $("line").textContent = `${Math.floor((Date.now() - began) / 60e3)} min: ${now.line}`;
+    else if (now.have) Object.assign($("bar"), { max: now.download, value: now.have });
+    else $("bar").removeAttribute("value");
+    const what = now.have ? `${GB(now.have)} of ${GB(now.download)} is here` : now.line;
+    $("line").textContent = `${Math.floor((Date.now() - began) / 60e3)} min: ${what}`;
   }
   $("bar").hidden = true;
   $("line").textContent = `It stopped: ${now.failed}. Run start.py again.`;

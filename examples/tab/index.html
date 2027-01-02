@@ -2,15 +2,12 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width">
-<title>An AI learns your text in this tab</title>
-<style>
-  body { max-width: 40rem; margin: 2rem auto; padding: 0 1rem; font: 1.1rem/1.5 system-ui; }
-  textarea, input[type=text], progress { box-sizing: border-box; width: 100%; font: inherit; }
-  textarea { height: 12rem; }
-  button { font: inherit; margin: .3rem .3rem .3rem 0; }
-  blockquote { margin: .3rem 0 1rem; padding-left: 1rem; border-left: 3px solid; white-space: pre-wrap; }
-</style>
-<h1>An AI learns your text in this tab</h1>
+<title>Teach an AI your text in this tab | frugl</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect x=%222%22 y=%2211%22 width=%228%22 height=%2210%22 rx=%222%22 fill=%22%23257de0%22/%3E%3Crect x=%2211%22 y=%2211%22 width=%2210%22 height=%2210%22 rx=%222%22 fill=%22%23f47230%22/%3E%3Crect x=%2222%22 y=%2211%22 width=%225%22 height=%2210%22 rx=%222%22 fill=%22%2300b894%22/%3E%3Crect x=%2228.5%22 y=%226%22 width=%222%22 height=%2220%22 rx=%221%22 fill=%22%236e6e6e%22/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+<header><div class="wrap"><a class="brand" href="https://ambujone.github.io/frugl/" target="_blank" rel="noopener"><svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect x="2" y="11" width="8" height="10" rx="2" fill="#257de0"/><rect x="11" y="11" width="10" height="10" rx="2" fill="#f47230"/><rect x="22" y="11" width="5" height="10" rx="2" fill="#00b894"/><rect x="28.5" y="6" width="2" height="20" rx="1" fill="#6e6e6e"/></svg>frugl</a></div></header>
+<main class="wrap">
+<h1>Teach an AI your text in this tab</h1>
 <p>It learns on this computer. Nothing to install and your text never leaves it.</p>
 <p id="takes">Looking at the model</p>
 <p><label for="text">Paste a text or pick one:</label> <input id="file" type="file" accept=".txt,.md,text/*"></p>
@@ -24,5 +21,7 @@
 <div hidden>Before:<blockquote id="before"></blockquote></div>
 <div hidden>After:<blockquote id="after"></blockquote></div>
 <p><button id="save" hidden>Save what it learned</button><button id="numbers" hidden>Save the times, the memory and the losses</button><button id="forget" hidden>Remove the model from this browser</button></p>
+<footer>Build an AI that you own. <a href="https://github.com/ambujone/frugl" target="_blank" rel="noopener">frugl</a> is free and open source.</footer>
+</main>
 <script type="module" src="page.js"></script>
 </html>
