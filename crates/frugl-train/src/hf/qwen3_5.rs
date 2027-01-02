@@ -316,11 +316,15 @@ pub(super) fn read(j: &Json) -> Result<Config, String> {
     };
     readable_weights(j, |v| quantized::known(reads, v))?;
 
-    // transformers writes the kind of a sparse attention as either name.
+    // transformers writes the kind of a sparse attention as either name and
+    // Agnes 3.1 has names of its own.
     let mut types = Vec::new();
     if let (true, Some(Json::Arr(all))) = (qwen4, j.get("layer_types")) {
         types.extend(all.iter().map(|t| match t.as_str() {
-            Some("indexed_attention") => Json::Str("full_attention".into()),
+            Some("indexed_attention" | "agnes_global_attention") => {
+                Json::Str("full_attention".into())
+            }
+            Some("agnes_delta_attention") => Json::Str("linear_attention".into()),
             _ => t.clone(),
         }));
     }
@@ -1577,6 +1581,17 @@ mod tests {
         for full in ["\"full_attention\"", "\"indexed_attention\""] {
             assert_eq!(hf_program(named(full).as_bytes(), &o).unwrap(), src);
         }
+        // Agnes 3.1 has the same model under names of its own.
+        let agnes = named("\"agnes_global_attention\"")
+            .replace("linear_attention", "agnes_delta_attention")
+            .replace("Qwen4Moe", "AgnesMoe")
+            .replace("qwen4_moe", "agnes_moe");
+        let class = src.replace("Qwen4MoeForCond", "AgnesMoeForCond");
+        let agnes = hf_program(agnes.as_bytes(), &o).unwrap();
+        // The note above says that no test ran the class itself.
+        let program = |s: &str| s.split_once("\n//\n").unwrap().1.to_string();
+        assert_eq!(program(&agnes), program(&class));
+        assert!(agnes.replace("\n// ", " ").contains("never ran AgnesMoe"));
 
         let from_text = |from: &str, to: &str| {
             assert!(QWEN4_35B_A3B.contains(from), "{from}");
