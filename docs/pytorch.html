@@ -1,0 +1,168 @@
+<!doctype html>
+<!-- Written by scripts/answer-pages.py from pytorch.md. Change that file and run the script. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Train a PyTorch model in less memory: give frugl the limit | frugl</title>
+<link rel="canonical" href="https://ambujone.github.io/frugl/pytorch.html">
+<link rel="alternate" type="text/markdown" href="https://ambujone.github.io/frugl/pytorch.md">
+<meta name="description" content="Train a PyTorch model in the memory that you give it. Two new lines and a small GPT takes 1.6 GiB in place of 3.7 with the same losses. Free and open source.">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="frugl">
+<meta property="og:url" content="https://ambujone.github.io/frugl/pytorch.html">
+<meta property="og:title" content="Train a PyTorch model in less memory: give frugl the limit">
+<meta property="og:description" content="Train a PyTorch model in the memory that you give it. Two new lines and a small GPT takes 1.6 GiB in place of 3.7 with the same losses. Free and open source.">
+<meta property="og:image" content="https://ambujone.github.io/frugl/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0f0f11" media="(prefers-color-scheme: dark)">
+<script>function look(is) {
+  if (is !== "light" && is !== "dark") return;
+  const page = document.documentElement;
+  page.dataset.look = page.style.colorScheme = is;
+  for (const bar of document.querySelectorAll("[name=theme-color]")) bar.content = is === "light" ? "#ffffff" : "#0f0f11";
+}
+try { look(localStorage.getItem("guides-look")); } catch {}</script>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="guides.css">
+<script src="guides.js" defer></script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Train a PyTorch model in less memory: give frugl the limit", "description": "Train a PyTorch model in the memory that you give it. Two new lines and a small GPT takes 1.6 GiB in place of 3.7 with the same losses. Free and open source.", "url": "https://ambujone.github.io/frugl/pytorch.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/pytorch.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2027-01-02T06:30:45Z", "dateModified": "2027-01-02T20:42:09+07:00", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Train a PyTorch model in less memory: give frugl the limit", "item": "https://ambujone.github.io/frugl/pytorch.html"}]}]}</script>
+</head>
+<body>
+<a class="skip" href="#text">Go to the text</a>
+<header>
+<div class="top">
+<a class="brand" href="https://ambujone.github.io/frugl/" aria-label="frugl, the front page"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2.5" y="9" width="7.5" height="14" rx="1.6" fill="#3f8fe8"/><rect x="11" y="9" width="9" height="14" rx="1.6" fill="#f47230"/><rect x="21" y="9" width="4.5" height="14" rx="1.6" fill="#00b894"/><rect x="27.3" y="5" width="2.2" height="22" rx="1.1" fill="#ffffff"/></svg><span>frugl</span></a>
+<button type="button" popovertarget="guides">Guides</button>
+<button type="button" popovertarget="contents">On this page</button>
+<button type="button" id="find" aria-label="Search the guides"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4.5 4.5"/></svg><span>Search the guides</span><kbd>/</kbd></button>
+<button type="button" id="look" aria-label="Light look"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M10 2.5a7.5 7.5 0 0 1 0 15z" fill="currentColor"/></svg></button>
+<nav aria-label="Site"><a href="guide.html">Guides</a><a href="install.html">Install</a><a href="https://github.com/ambujone/frugl">GitHub</a></nav>
+</div>
+</header>
+<div class="page">
+<nav id="guides" popover aria-label="Guides">
+<a class="all" href="guide.html">All guides in one list</a>
+<details><summary>Start here</summary><ul><li><a href="install.html">Install frugl</a></li><li><a href="quick-start.html">Your first fine-tune</a></li><li><a href="own-your-ai.html">Build an AI that you own</a></li><li><a href="frugl-app.html">Train without code</a></li><li><a href="commands.html">All commands</a></li></ul></details>
+<details><summary>Teach it your data</summary><ul><li><a href="train-on-your-spreadsheet.html">Excel and CSV files</a></li><li><a href="sort-into-labels.html">Sort texts into labels</a></li><li><a href="fine-tune-on-your-chats.html">Your chats</a></li><li><a href="run-your-model-in-ollama.html">A model in Ollama</a></li><li><a href="openai-fine-tuning-file.html">Your OpenAI file</a></li><li><a href="fine-tune-on-a-mac.html">On a Mac</a></li><li><a href="teach-your-data.html">Files, facts and scans</a></li><li><a href="train-on-numbers.html">Tables of numbers</a></li><li><a href="see-what-it-learns.html">See what it will learn</a></li><li><a href="did-it-learn.html">Test what it learned</a></li><li><a href="check-a-training.html">Check a training</a></li><li><a href="keep-your-ai-up-to-date.html">Is a newer model better?</a></li></ul></details>
+<details><summary>Ways to train</summary><ul><li><a href="lora.html">LoRA and QLoRA</a></li><li><a href="reward.html">Rewards (GRPO)</a></li><li><a href="preferences.html">Preferences (DPO)</a></li><li><a href="write-your-own-loss.html">Your own loss</a></li><li><a href="train-from-scratch.html">From scratch</a></li><li><a href="stop-and-go-on.html">Resume and fix NaN</a></li></ul></details>
+<details open><summary>Fit your memory</summary><ul><li><a href="pytorch.html" aria-current=page>Your PyTorch model</a></li><li><a href="will-it-fit.html">Will it fit your GPU?</a></li><li><a href="check-the-memory.html">Memory to fine-tune</a></li><li><a href="memory-planning.html">Plan the memory</a></li><li><a href="more-than-your-card-holds.html">Larger than your GPU</a></li><li><a href="run-in-4-bits.html">8 and 4 bits</a></li><li><a href="memory-measured.html">Planned and measured</a></li><li><a href="how-the-planner-works.html">How the planner works</a></li></ul></details>
+<details><summary>Pick a model</summary><ul><li><a href="newest-models.html">The newest LLMs</a></li><li><a href="run-qwen.html">Qwen</a></li><li><a href="run-gemma-llama-and-more.html">Gemma, Llama and more</a></li><li><a href="use-a-model-from-hugging-face.html">Any model of Hugging Face</a></li><li><a href="add-a-model.html">Add a new model</a></li></ul></details>
+<details><summary>Use your model</summary><ul><li><a href="chat.html">Chat in the terminal</a></li><li><a href="chat-templates.html">Chat templates</a></li><li><a href="use-your-llm-in-your-app.html">Call it from your app</a></li><li><a href="serve.html">Serve it as an API</a></li><li><a href="serve-in-detail.html">Server settings</a></li><li><a href="connect-your-tools.html">Open WebUI and LangChain</a></li><li><a href="export.html">GGUF, Ollama and PyTorch</a></li></ul></details>
+<details><summary>Pick where it runs</summary><ul><li><a href="use-your-graphics-card.html">Your graphics card</a></li><li><a href="nvidia-in-detail.html">NVIDIA in detail</a></li><li><a href="use-your-processor.html">Your processor</a></li><li><a href="train-on-two-gpus.html">Two GPUs</a></li><li><a href="train-on-two-computers.html">Two computers</a></li><li><a href="train-here-finish-there.html">Move a run</a></li><li><a href="train-in-a-web-page.html">In a web page</a></li><li><a href="your-ai-on-a-chip.html">On a microcontroller</a></li><li><a href="add-a-backend.html">Add a new chip</a></li></ul></details>
+<p class="site"><a href="install.html">Install</a><a href="https://github.com/ambujone/frugl">GitHub</a></p>
+</nav>
+<nav id="contents" popover aria-labelledby="contents-title">
+<p id="contents-title">On this page</p>
+<ul>
+<li><a href="#text">Top of the page</a></li>
+<li><a href="#change-your-own-script">Change your own script</a></li>
+<li><a href="#what-real-scripts-took">What real scripts took</a></li>
+<li><a href="#lines-that-help-frugl">Lines that help frugl</a></li>
+<li><a href="#when-frugl-stops-with-an-error">When frugl stops with an error</a></li>
+<li><a href="#how-it-keeps-the-limit">How it keeps the limit</a></li>
+</ul>
+</nav>
+<main id="text">
+<nav class="crumbs" aria-label="Where you are"><ol><li><a href="https://ambujone.github.io/frugl/">frugl</a></li><li><a href="guide.html">Guides</a></li></ol></nav>
+<h1 id="train-a-pytorch-model-in-less-memory-give-frugl-the-limit">Train a PyTorch model in less memory: give frugl the limit</h1>
+<p><strong>A GPT that took PyTorch 3.7 GiB trains in 1.6 GiB with the same losses, and two lines of its script change.</strong> You say
+how much memory the training may take. frugl tells you before the first step what it will take and stays under it. This
+<a href="install.html#the-newest-code">needs the newest code</a>, which the second line builds in about two minutes:</p>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy 4 commands</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">pip</i> install torch==2.16.0
+</b><b><i class="k">pip</i> install <i class="o">--force-reinstall</i> git+https://github.com/ambujone/frugl
+</b><b><i class="k">curl</i> <i class="o">-fLO</i> https://raw.githubusercontent.com/ambujone/frugl/main/examples/pytorch/train.py
+</b><b><i class="k">python</i> train.py <i class="o">--budget</i> 900MiB
+</b></code></pre></div>
+<div class="code"><div class="bar"><span>Output</span></div><pre tabindex="0" class="output"><code>frugl: the step takes 896.51 MiB instead of 3.18 GiB and computes 19.7% more
+step 1: loss 5.7016, 6.5 s
+step 2: loss 4.1665, 3.9 s
+...
+The whole program took at most 1.60 GiB of memory.
+</code></pre></div>
+<p><code>python train.py</code> runs the same script in PyTorch alone. It prints the same losses and takes 3.71 GiB. The budget is for
+the training step. Python and PyTorch themselves take the rest of the 1.60 GiB.</p>
+<p>You need Linux, a C compiler and <a href="https://rustup.rs">Rust</a> for the install. The training runs on your processor.</p>
+<h2 id="change-your-own-script">Change your own script <a class="at" href="#change-your-own-script" aria-label="Link to this part"></a></h2>
+<p>Put these two lines after the one that makes your model. The rest stays as it is: your data, your loss, your optimizer
+and your loop.</p>
+<div class="code"><div class="bar"><span>Python</span><button type="button" class="copy">Copy</button></div><pre tabindex="0" class="python"><code><i class="k">import</i> frugl
+<i class="k">model</i> = frugl.compile(<i class="k">model</i>, budget=<i class="s">"2GiB"</i>)</code></pre></div>
+<p>Start your script. At the first step frugl compiles it, which takes some seconds, and prints what the step takes. Write a
+budget as <code>"900MiB"</code> or <code>"2GiB"</code>. Leave 1 GiB more free on your computer for Python, PyTorch and your data.</p>
+<p><strong>What is the least that your model can train in?</strong> Write a budget that is far too small, such as <code>"1MiB"</code>. The error
+says it before any training:</p>
+<div class="code"><div class="bar"><span>Output</span></div><pre tabindex="0" class="output"><code>MemoryError: the step does not fit in 1.00 MiB. The least that frugl found is 896.51 MiB. 188.73 MiB of it are the
+weights, the gradients and the optimizer. Use a larger budget or a smaller batch
+</code></pre></div>
+<p><strong>What counts:</strong> the weights, the gradients, the state of your optimizer, the batch and all that the forward and the
+backward pass need in between. For a loss outside of the model frugl counts what a usual one takes, such as a cross
+entropy. Does yours do more, such as a focal loss? Give it to frugl too and it counts every byte:</p>
+<div class="code"><div class="bar"><span>Python</span><button type="button" class="copy">Copy</button></div><pre tabindex="0" class="python"><code>step = frugl.compile(lambda x, y: my_loss(<i class="k">model</i>(x), y), budget=<i class="s">"2GiB"</i>)
+step(x, y).backward()</code></pre></div>
+<h2 id="what-real-scripts-took">What real scripts took <a class="at" href="#what-real-scripts-took" aria-label="Link to this part"></a></h2>
+<p>These are public training scripts with the model sizes of their authors. Each got two new lines, a budget of 0.6 of the
+memory that PyTorch took and made-up data. The first loss of each was that of PyTorch to five digits. In the three image
+models later losses move apart as rounding adds up. PyTorch alone does that too when a weight changes in its last bit.</p>
+<p>Less memory can cost time. Most of these took at most 1.5 times as long for a step and the Transformer took 3 times as
+long.</p>
+<div class="table" tabindex="0" role="region" aria-label="Table"><table>
+<thead><tr><th>Script</th><th>What it trains</th><th>PyTorch</th><th>With frugl</th></tr></thead>
+<tbody>
+<tr><td><a href="https://github.com/karpathy/nanoGPT">nanoGPT</a></td><td>GPT on characters, batch 64</td><td>4,596 MiB</td><td>2,676 MiB</td></tr>
+<tr><td><a href="https://github.com/karpathy/minGPT">minGPT</a></td><td>chargpt, batch 64</td><td>1,601 MiB</td><td>931 MiB</td></tr>
+<tr><td><a href="https://github.com/karpathy/nanochat">nanochat</a></td><td>6 layers, batch 32</td><td>3,557 MiB</td><td>1,930 MiB</td></tr>
+<tr><td><a href="https://github.com/huggingface/transformers">transformers</a></td><td><code>run_clm_no_trainer.py</code>, GPT-2 124M, batch 2</td><td>8,702 MiB</td><td>5,190 MiB</td></tr>
+<tr><td><a href="https://github.com/huggingface/pytorch-image-models">timm</a></td><td>ResNet-50, batch 32</td><td>2,854 MiB</td><td>1,418 MiB</td></tr>
+<tr><td><a href="https://github.com/Morizeyao/GPT2-Chinese">GPT2-Chinese</a></td><td>small, batch 2</td><td>6,332 MiB</td><td>3,600 MiB</td></tr>
+<tr><td><a href="https://github.com/codertimo/BERT-pytorch">BERT-pytorch</a></td><td>batch 64</td><td>771 MiB</td><td>402 MiB</td></tr>
+<tr><td><a href="https://github.com/jadore801120/attention-is-all-you-need-pytorch">Transformer</a></td><td>translation, batch 256</td><td>2,840 MiB</td><td>1,687 MiB</td></tr>
+<tr><td><a href="https://github.com/milesial/Pytorch-UNet">Pytorch-UNet</a></td><td>batch 1, half size</td><td>3,720 MiB</td><td>2,105 MiB</td></tr>
+<tr><td><a href="https://github.com/kuangliu/pytorch-cifar">pytorch-cifar</a></td><td>batch 128</td><td>1,362 MiB</td><td>742 MiB</td></tr>
+</tbody></table></div>
+<h2 id="lines-that-help-frugl">Lines that help frugl <a class="at" href="#lines-that-help-frugl" aria-label="Link to this part"></a></h2>
+<div class="table" tabindex="0" role="region" aria-label="Table"><table>
+<thead><tr><th>Your script</th><th>Write</th></tr></thead>
+<tbody>
+<tr><td>adds up the gradients of several batches before a step</td><td><code class=long>frugl.compile(model, budget="2GiB", accumulate=True)</code></td></tr>
+<tr><td>trains in float64</td><td><code>model.float()</code> and the same for the batch</td></tr>
+<tr><td>uses <code>torch.compile</code></td><td><code>frugl.compile</code> in its place</td></tr>
+<tr><td>uses <code>torch.autocast</code></td><td>leave it out, as frugl trains in float32</td></tr>
+<tr><td>has a model or batch on a graphics card</td><td><code>model.to("cpu")</code> and the same for the batch</td></tr>
+<tr><td>has a smaller last batch</td><td><code>drop_last=True</code> in the <code>DataLoader</code>. Each new shape is compiled and planned on its own</td></tr>
+<tr><td>makes its optimizer after the first step</td><td>make it before, so that frugl counts it</td></tr>
+</tbody></table></div>
+<p>Your validation under <code>torch.no_grad()</code> runs in PyTorch as before. <code>model.state_dict()</code> has the names of your own model,
+so you load a saved file with and without frugl.</p>
+<p><code>frugl.summary()</code> gives the same numbers to your script, in bytes: <code>promised</code>, <code>without_budget</code>, <code>working</code> and
+<code>more_work</code>.</p>
+<h2 id="when-frugl-stops-with-an-error">When frugl stops with an error <a class="at" href="#when-frugl-stops-with-an-error" aria-label="Link to this part"></a></h2>
+<p>frugl stops at an operation that it does not have. The error names it and the line of your script:</p>
+<div class="code"><div class="bar"><span>Output</span></div><pre tabindex="0" class="output"><code>NotImplementedError: frugl cannot run `aten._linalg_svd.default` yet: frugl has no such operation
+  train.py:44: return torch.linalg.svd(z)[1]
+</code></pre></div>
+<p>Write that line in another way or leave it out of the model that you give to <code>frugl.compile</code>. The model has to be one
+graph, as with <code class=long>torch.compile(model, fullgraph=True)</code>. So an <code>if</code> on the value of a tensor goes outside of it.</p>
+<p>Did your script stop at something else? <a href="https://github.com/ambujone/frugl/issues">Open an issue</a> with the error. It has
+all that we need to add the operation.</p>
+<h2 id="how-it-keeps-the-limit">How it keeps the limit <a class="at" href="#how-it-keeps-the-limit" aria-label="Link to this part"></a></h2>
+<p>PyTorch gives frugl the graph of the forward and the backward pass. frugl plans where each value is in memory. If that is
+over your budget it drops some values and computes them again when the backward pass needs them. Your random numbers, such
+as those of dropout, come from PyTorch, so a run with the same seed is the same run. The planner is <a href="how-the-planner-works.html">the one that frugl
+has for its own programs</a>.</p>
+<nav class="ends" aria-label="Other guides">
+<a href="will-it-fit.html"><span>Next guide</span><strong>Will it fit your GPU?</strong></a>
+<a href="stop-and-go-on.html"><span>Guide before</span><strong>Resume and fix NaN</strong></a>
+</nav>
+<footer>
+<p>Last change on <time datetime="2027-01-02T20:42:09+07:00">2 January 2027</time>. <a href="pytorch.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/pytorch.md">correct it on GitHub</a>.</p>
+<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+</footer>
+</main>
+</div>
+</body>
+</html>
