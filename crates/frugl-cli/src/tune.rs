@@ -67,13 +67,14 @@ pub fn bring_model(from: &Path, dir: &Path) -> Result<(), String> {
             })
             .map_err(|e| crate::file_error(&to, &e))?;
     }
-    Ok(())
+    frugl_train::write_untold(dir)
 }
 
-/// The tokenizer at `path` and its chat template.
+/// The tokenizer at `path` and its chat template, without what an earlier job learned with.
 pub fn template(path: &Path) -> Result<(Tokenizer, Told), String> {
     let tk = Tokenizer::read(path)?;
-    let template = Told::find(path, &tk)?;
+    let mut template = Told::find(path, &tk)?;
+    template.learned = Default::default();
     Ok((tk, template))
 }
 

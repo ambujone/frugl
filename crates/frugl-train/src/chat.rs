@@ -25,7 +25,7 @@ mod zaya;
 pub(crate) use qwen3_5::written;
 mod qwen4;
 
-pub use told::{Told, Usual, told, told_of, write_told};
+pub use told::{Told, Usual, told, told_of, write_told, write_untold};
 
 /// Who wrote a message.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
