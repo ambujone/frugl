@@ -1051,6 +1051,15 @@ impl Last {
     }
 }
 
+/// What a test of `n` rows can show when a newer model learns the same rows.
+fn tells_apart(n: usize) -> Option<String> {
+    let gain = crate::score::versions::sees(n)?;
+    Some(format!(
+        "A test of {n} rows finds most newer models that get {gain} more of 100 right and misses \
+         many with a smaller gain."
+    ))
+}
+
 /// The rows to keep back. One that asks the same as another is never among
 /// them, as the model learns the other.
 fn keep_back(o: &Options, rows: &[Row]) -> HashSet<usize> {
@@ -1508,6 +1517,9 @@ fn open(o: &Options, mut found: Found) -> Result<Next, String> {
          never learns them.",
         kept.len()
     ));
+    if o.job != Job::Answers {
+        say.extend(tells_apart(kept.len()));
+    }
     let words = (!found.pictures).then(|| crate::score::by_words(&train, &val));
     if let Some(words) = words.flatten() {
         let (right, of) = (words.right, words.of);
