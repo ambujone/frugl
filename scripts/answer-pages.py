@@ -25,6 +25,7 @@ PAGES = {
     "run-your-model-in-ollama": "Fine-tune the model that you already run in Ollama with two commands and a table of questions and answers. It learns on your computer. Free and open source.",
     "fine-tune-on-a-mac": "Fine-tune an LLM on a Mac with Apple silicon with two commands and no Python code. See the steps, a real run and which model fits 8, 16, 24, 32 or 64 GB.",
     "own-your-ai": "Train an AI on your own examples without a GPU. From 60 examples a small model sorted 467 of 500 new reviews right. Copy the commands. Free and open source.",
+    "keep-your-ai-up-to-date": "See if a new version is better, not better or if the test cannot tell yet. Teach it the same examples and ask both the same test.",
     "train-on-your-spreadsheet": "Fine-tune an LLM on an Excel or CSV file on your own computer. Pick the job, copy two commands or click through it and see the score on rows it never saw.",
     "fine-tune-on-your-chats": "Fine-tune an LLM on your old chats and get an AI that answers like your team on your own computer. See the file format and four commands to copy.",
     "openai-fine-tuning-file": "OpenAI ended self-serve fine-tuning. Use the same JSONL file to train a small model that you own and call it as you call OpenAI. Free and open source.",
@@ -96,6 +97,7 @@ GROUPS = {
         "see-what-it-learns": "See what it will learn",
         "did-it-learn": "Test what it learned",
         "check-a-training": "Check a training",
+        "keep-your-ai-up-to-date": "Is a newer model better?",
     },
     "Ways to train": {
         "lora": "LoRA and QLoRA",

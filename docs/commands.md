@@ -20,6 +20,7 @@
 | see how a training goes | `frugl status` | [Stop and go on](stop-and-go-on.md) |
 | find the slow lines of a program | `frugl train --profile` | [below](#where-the-time-of-a-step-goes) |
 | test what it learned | `frugl score` | [Did it learn?](did-it-learn.md) |
+| see if a new version is better | `frugl score NEW --last OLD` | [Keep your AI up to date](keep-your-ai-up-to-date.md) |
 | label new texts | `frugl predict` | [Sort texts into labels](sort-into-labels.md) |
 | talk to a model | `frugl chat` | [Chat](chat.md) |
 | let a model write | `frugl sample` | [Train from nothing](train-from-scratch.md) |
