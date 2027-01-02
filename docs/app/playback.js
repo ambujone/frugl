@@ -29,7 +29,7 @@ const playback = (() => {
   /** The run as the server told it at that time. */
   function run() {
     const [, phase, have, step, left, loss, kept] = tape.frames.findLast((f) => f[0] <= at()) || tape.frames[0];
-    return { ...tape.run, phase: stopped !== null && phase !== "done" ? "stopped" : phase, have, step, left,
+    return { ...tape.run, examples: tape.state.examples.name, phase: stopped !== null && phase !== "done" ? "stopped" : phase, have, step, left,
       loss: tape.run.loss.slice(0, loss), kept: tape.run.kept.slice(0, kept) };
   }
 

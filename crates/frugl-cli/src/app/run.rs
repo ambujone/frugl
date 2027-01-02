@@ -31,6 +31,14 @@ pub const SYSTEM: &str = "system.txt";
 /// What the page says of a run that is done, so that a later start has it again.
 const PAGE: &str = "page.json";
 
+/// What the page says while the disk has no room for the log or for the model.
+const NO_LOG: &str = "The disk of this computer is full, so this page cannot show how far it is. \
+                      It goes on all the same. Delete files that you do not need or empty the \
+                      trash before it ends.";
+const NO_ROOM: &str = "The disk of this computer is full, so frugl cannot save your AI yet. Delete \
+                       files that you do not need or empty the trash. frugl tries again every 10 \
+                       seconds. Stop throws away what it learned.";
+
 /// Where a run is.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Phase {
@@ -143,11 +151,19 @@ impl Run {
 
     /// The seconds until the last step, once a few steps show the pace.
     pub fn seconds_left(&self) -> Option<f64> {
-        let first = self.log.iter().find(|s| s.step > 0)?;
-        let last = self.log.last()?;
-        let done = last.step - first.step;
-        let left = self.steps.saturating_sub(last.step);
-        (done >= 3).then_some((last.seconds - first.seconds) / done as f64 * left as f64)
+        let steps = self.log.iter().filter(|s| s.step > 0);
+        let mut each: Vec<f64> = (steps.clone().zip(steps.skip(1)))
+            .map(|(a, b)| (b.seconds - a.seconds) / (b.step - a.step).max(1) as f64)
+            .collect();
+        if each.len() < 3 {
+            return None;
+        }
+        each.sort_by(f64::total_cmp);
+        // A computer that slept is in one of them.
+        let most = each[each.len() / 2] * 10.0;
+        each.retain(|&s| s <= most);
+        let left = self.steps.saturating_sub(self.log.last()?.step);
+        Some(each.iter().sum::<f64>() / each.len() as f64 * left as f64)
     }
 }
 
@@ -159,7 +175,7 @@ pub fn start(app: &'static App, model: usize) -> Result<(), HttpError> {
         return Err(busy("A run is going already. Stop it first."));
     }
     if state.run.as_ref().is_some_and(Run::saving) {
-        return Err(busy("The last model is being saved. Wait a moment."));
+        return Err(busy("The last AI is being saved. Wait a moment."));
     }
     let weights = match &state.models[model].room {
         Some(Ok(Room::Fits { weights, .. })) => *weights,
@@ -240,7 +256,7 @@ pub fn start(app: &'static App, model: usize) -> Result<(), HttpError> {
     let work = move || {
         let stages = std::panic::AssertUnwindSafe(|| stages(app, &dir, model, weights, steps));
         let mut result = std::panic::catch_unwind(stages)
-            .unwrap_or_else(|_| Err("frugl hit a bug. The terminal shows where".into()));
+            .unwrap_or_else(|_| Err("frugl hit a bug. Try once more".into()));
         // A model that is saved stays, whatever becomes of its test.
         if app.run(|run| run.phase == Phase::Test)
             && let Err(e) = std::mem::replace(&mut result, Ok(()))
@@ -248,7 +264,7 @@ pub fn start(app: &'static App, model: usize) -> Result<(), HttpError> {
             app.run(|run| {
                 run.note = match run.stop {
                     true => "You skipped the test.".into(),
-                    false => format!("The model is saved but its test did not work: {e}"),
+                    false => format!("Your AI is saved but its test did not work: {e}"),
                 }
             });
         }
@@ -259,7 +275,7 @@ pub fn start(app: &'static App, model: usize) -> Result<(), HttpError> {
             run.phase = match result {
                 Ok(()) => Phase::Done,
                 Err(_) if run.stop => Phase::Stopped,
-                Err(e) => Phase::Failed(e),
+                Err(e) => Phase::Failed(super::check::plain(&e)),
             }
         });
     };
@@ -416,8 +432,8 @@ fn stages(
         let s = if cut == 1 { " is" } else { "s are" };
         app.run(|r| {
             r.note = format!(
-                "{cut} example{s} longer than {context} tokens, which is about {} words. The \
-                 model reads only the start of a long example.",
+                "{cut} example{s} longer than about {} words. The AI reads only the start of a long \
+                 example.",
                 context * 3 / 4
             )
         });
@@ -455,7 +471,12 @@ fn stages(
         let new = tail.read();
         app.run(|r| r.log.extend(new));
     })?;
-    app.run(|r| r.phase = Phase::Test);
+    app.run(|r| {
+        r.phase = Phase::Test;
+        if r.note == NO_LOG {
+            r.note.clear();
+        }
+    });
     let Some(tokens) = compare::write_questions(dir)? else {
         return Ok(());
     };
@@ -591,9 +612,15 @@ pub fn execute(
     let status = loop {
         std::thread::sleep(Duration::from_millis(200));
         tick();
-        let waits = waits(&errors.lock().unwrap());
+        let (waits, no_log) = {
+            let errors = errors.lock().unwrap();
+            (waits(&errors), errors.windows(7).any(|w| w == b"--log: "))
+        };
         let done = app.run(|run| {
             run.waits = waits;
+            if no_log {
+                run.note = NO_LOG.into();
+            }
             let child = run.child.as_mut().expect("only this loop takes it");
             let done = child.try_wait().transpose();
             if done.is_some() {
@@ -631,7 +658,10 @@ fn copy(from: &mut impl Read, file: &mut File, text: &Mutex<Vec<u8>>) {
 fn waits(errors: &[u8]) -> Option<String> {
     let errors = String::from_utf8_lossy(errors);
     let line = (errors.lines()).find(|l| l.contains(crate::train::ONLY_IN_MEMORY))?;
-    Some(line.trim_start_matches("warning: ").to_string())
+    Some(match super::check::is_full(line) {
+        true => NO_ROOM.into(),
+        false => line.trim_start_matches("warning: ").to_string(),
+    })
 }
 
 /// The error at the end of what a command printed.

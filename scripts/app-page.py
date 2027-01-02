@@ -134,6 +134,7 @@ OWN = f"""<section class="card" id="yours" aria-labelledby="yours-title">
 <footer>
   <p>Made by Ambuj A. with <a href="{SITE}">frugl</a>, an open-source language and compiler for training AI models. &middot; MIT license</p>
   <p>On your computer frugl app keeps its runs in <b id="dir"></b> and never deletes your files.</p>
+  <p hidden><span id="running"></span><button type="button" id="quit"></button></p>
 </footer>"""
 
 INDEX = [
@@ -150,33 +151,38 @@ INDEX = [
   <a class="wide" href="{GITHUB}">Star on GitHub</a>
   <a href="#yours">Build your own AI</a>
   </nav>"""),
-    ("<h1>Teach an AI model with your own examples</h1>", "<h1>From 0 right to 26 of 31 in 8 minutes</h1>"),
-    ('<p class="lede">It all happens on this computer. Your examples are not uploaded.</p>', TOP),
-    ("Pick a model</h2>", "The model</h2>"),
-    ("Each one already knows how to chat. Your examples teach it how you want it to answer.",
-     "It already knows how to chat. The examples teach it how to answer. The recordings on this page are of this model. The list below checks others."),
+    ("<h1>Teach an AI to fill in your spreadsheet</h1>", "<h1>From 0 right to 26 of 31 in 8 minutes</h1>"),
+    ('<p class="lede">It all happens on this computer. Your spreadsheet is not uploaded and you need no account.</p>', TOP),
+    ("Your spreadsheet</h2>", "The examples</h2>"),
+    ('<label class="button primary">Choose a spreadsheet<input class="hide" type="file" id="file" accept=".csv,.tsv,.xlsx,.txt,.jsonl,.json"></label>',
+     '<button class="button" type="button" id="file">Choose a spreadsheet</button>'),
+    ("Or drop the file here.", "Your own file works on your own computer or on Colab."),
+    ("No spreadsheet at hand? Try one of ours:", "This page has a recording with each of ours:"),
+    (">Teach the AI</button>", ">Watch it train</button>"),
+    # The list of models is open here, as its check is for the visitor's own computer.
+    ('<details id="pick">\n    <summary>Start from another AI</summary>', '<div id="pick">\n    <h3>The model</h3>'),
+    ('    </details>\n  </div>\n  <div id="run"', '    </div>\n  </div>\n  <div id="run"'),
+    ("Each of these can already read and write. Your rows teach it your column. A larger one makes fewer mistakes and takes longer. Are your rows not in English? Then take one whose name starts with Qwen.",
+     "It can already read and write. The examples teach it how to answer. The recordings on this page are of this model. The list below checks others."),
     # The search needs the server of frugl app. It stays for app.js, which fills it.
     ('  </fieldset>\n  <form class="find"', CHECK + '  <div hidden>\n  <form class="find"'),
     ('Models you found</legend>\n  </fieldset>\n', 'Models you found</legend>\n  </fieldset>\n  </div>\n'),
-    ('<label class="button">Choose a file<input class="hide" type="file" id="file" accept=".csv,.tsv,.xlsx,.txt,.jsonl,.json"></label>',
-     '<button class="button" type="button" id="file">Choose a file</button>'),
-    ("Or drop the file here.", "Your own file works on your own computer or on Colab."),
-    ("No file yet? Try one of ours:", "This page has a recording with each of ours:"),
-    (">Train the model</button>", ">Watch it train</button>"),
     ('    <div class="progress"', TAPE + '    <div class="progress"'),
     ('id="all"></button></p>\n      </div>\n', 'id="all"></button></p>\n      </div>\n' + NEXT),
     # The form stays for app.js, which fills it.
-    ('  <h3 id="talk-title">Talk to it here</h3>\n', "  <p>On your own computer you can chat with the model here, save it to a folder and use it in Ollama. This web page only plays recordings.</p>\n  <div hidden>\n"),
-    ('id="say-more" role="status"></p>\n', 'id="say-more" role="status"></p>\n  </div>\n'),
+    ('  <h3 id="talk-title">Talk to it here</h3>\n', "  <p>On your own computer you type a new row here or give it a whole spreadsheet to fill in. You can also save the model to a folder and use it in Ollama. This web page only plays recordings.</p>\n  <div hidden>\n"),
+    ('  <p class="muted" id="remembers">frugl remembers this AI. Open frugl again and it is here.</p>\n', "  </div>\n"),
     ("<span>time left</span>", "<span>real time left</span>"),
     # app.js fills this too.
-    ('  <div id="keep-it">\n', '  <div id="keep-it" hidden>\n'),
-    ("Your examples, what the model learned and all that frugl printed are in this folder:",
+    ('  <details id="keep-it">\n', '  <details id="keep-it" hidden>\n'),
+    ("Your examples, what the AI learned and all that frugl printed are in this folder:",
      "On your own computer your examples, what the model learned and all that frugl printed are in a folder like this one:"),
     ("How far its answers are from yours", "How far its answers are from the examples"),
-    (">Train another one</button>", ">Play it again</button>"),
+    (">Teach it again or teach another one</button>", ">Play it again</button>"),
     ("""<footer>
-  <p>Runs are kept in <b id="dir"></b>. frugl never deletes your files.</p>
+  <p id="running"></p>
+  <p class="actions"><button class="button" type="button" id="quit">Stop frugl</button></p>
+  <p>All it makes is in the folder <b id="dir"></b>. frugl never deletes your files.</p>
 </footer>""", OWN),
 ]
 
@@ -185,16 +191,24 @@ SCRIPT = [
     ("Asks the server. The token shows that the request comes from this page.",
      "Asks playback.js, which answers in place of the server of frugl app."),
     ('fetch(path, { ...options, headers: { "X-Frugl-Token": token } })', "playback(path, options.body)"),
-    ("frugl app has stopped. Start it again with the command frugl app.", "The recording did not load. Check your connection and load this page again."),
+    # Nobody fills in a table here.
+    ('"X-Frugl-Token": token', ""),
+    ("frugl has stopped. Open it again the way you opened it before. Then this page goes on by itself.", "The recording did not load. Check your connection and load this page again."),
     ('if (type === "drop") giveFile(e.dataTransfer.files[0]);', 'if (type === "drop") $("file").click();'),
-    ('"Give it examples first. Then you can train " + m.name + "."', '"Give it examples first. Then you can watch " + m.name + " learn."'),
-    ('m.downloaded ? "It is on this computer already." : "First frugl downloads " + m.size + " from Hugging Face."',
+    ('"Choose a spreadsheet or try one of ours first."', '"Choose one of the examples first."'),
+    ('"An AI that can already read, " + m.name + ", learns your column from " + count(e.train, "row", "rows") + ". "',
+     '"An AI that can already read, " + m.name + ", learns from " + count(e.train, "example", "examples") + ". "'),
+    ("""m.downloaded ? "It is on this computer already."
+      : "First frugl gets it from the internet, once. " + download(m.bytes)""",
      '"You see a recording of it. Nothing is downloaded to your computer."'),
+    (' plan += " How long the learning takes shows after its first steps.";', ""),
     ("It stays on this computer, so this happens once.", "Nothing is downloaded to your computer."),
-    ('["Training " + r.name, "You can close this page and come back. Keep the computer awake and the terminal window open."]',
-     '["Playing the training of " + r.name, "Nothing is trained on your computer."]'),
-    ("Stopped. This run kept nothing.", "Stopped."),
-    ("Your examples are still here.", "You can play the recording again."),
+    ("""["It learns from your rows", "You can do something else meanwhile. " + (now.clicked ? "If you close this page open frugl again to come back. " : "")
+        + "If the computer goes to sleep the learning goes on when it wakes up."]""",
+     '["It learns from the examples", "Nothing is trained on your computer."]'),
+    ("Stopped. This time it kept nothing.", "Stopped."),
+    ("Your spreadsheet is still here.", "You can play the recording again."),
+    ('r.phase === "done" ? "Teach it again or teach another one" : "Try again"', '"Play it again"'),
     ("""  if (now.run.phase !== "train" || !now.run.step || now.run.waits) return stop(false);
   asking = true;
   show();

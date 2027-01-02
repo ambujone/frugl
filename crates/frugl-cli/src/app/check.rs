@@ -243,6 +243,41 @@ pub fn say(m: Miss, id: &str) -> Refusal {
     Refusal::new(text)
 }
 
+/// The error `e` of a command that needs the internet or the disk, for the page of
+/// somebody who ran no command.
+pub fn plain(e: &str) -> String {
+    let has = |words: &[&str]| words.iter().any(|w| e.contains(w));
+    if is_full(e) {
+        return "The disk of this computer is full. Delete files that you do not need or empty \
+                the trash. Then try again. What is here already stays."
+            .into();
+    }
+    if has(&["does not match"]) {
+        return "The AI came damaged over the internet. Try again.".into();
+    }
+    if has(&[
+        "cannot reach",
+        "could not reach",
+        "could not resolve",
+        "Could not resolve",
+        "the download of",
+    ]) {
+        return "frugl cannot reach huggingface.co, where the AI comes from. Is this computer \
+                online? Then try again. It goes on where it stopped. Some offices block that \
+                address."
+            .into();
+    }
+    e.replace("Run the same command again", "Try again")
+        .replace("run the same command again", "try again")
+}
+
+/// Whether the error `e` is that of a full disk, as frugl, Linux and macOS, and Windows
+/// say it.
+pub fn is_full(e: &str) -> bool {
+    let words = ["took no more", "No space left", "not enough space"];
+    words.iter().any(|w| e.contains(w))
+}
+
 /// How to bring model `id` without internet, or nothing if `id` is only
 /// words that somebody searched for.
 fn copy_hint(id: &str) -> String {

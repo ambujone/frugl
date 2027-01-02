@@ -51,9 +51,54 @@
 <p class="alert" id="alert" role="alert" hidden></p>
 <noscript><p class="alert">This page needs JavaScript.</p></noscript>
 
-<section class="card" id="pick" aria-labelledby="pick-title">
-  <h2 id="pick-title"><span class="num">1</span>The model</h2>
-  <p class="sub">It already knows how to chat. The examples teach it how to answer. The recordings on this page are of this model. The list below checks others.</p>
+<section class="card" id="give" aria-labelledby="give-title">
+  <h2 id="give-title"><span class="num">1</span>The examples</h2>
+  <p class="sub">Take one with a column that you fill in by hand, such as the kind of each request. The AI learns it from the rows that you have filled in. It needs at least 10 of them and a few hundred work better.</p>
+  <div class="drop" id="drop">
+    <p class="actions">
+      <button class="button" type="button" id="file">Choose a spreadsheet</button>
+    </p>
+    <p class="muted">Your own file works on your own computer or on Colab.</p>
+    <p class="own">This page has a recording with each of ours:</p>
+    <p class="actions">
+      <button class="button" type="button" data-own="requests">Sort requests</button>
+      <button class="button" type="button" data-own="pirates">Talk like a pirate</button>
+    </p>
+    <p class="muted">The first has 254 requests to a home assistant and the kind of each, such as news or weather. The requests are from <a href="https://github.com/alexa/massive">MASSIVE</a> by Amazon and SLURP under <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. The second has 247 short chats with a pirate.</p>
+  </div>
+  <div class="bad" id="file-bad" role="alert" hidden></div>
+  <div id="table" hidden>
+    <h3 id="table-what" role="status"></h3>
+    <p class="muted" id="table-how"></p>
+    <div class="sheet" id="sheet" role="region" aria-label="Your table" tabindex="0"><table><thead id="heads"></thead><tbody id="cells"></tbody></table></div>
+    <p class="muted" id="table-more"></p>
+    <div class="bad" id="table-bad" role="alert" hidden></div>
+  </div>
+  <div id="given" hidden>
+    <p class="good" id="given-text" role="status"></p>
+    <ul class="notes" id="notes"></ul>
+    <dl class="preview" id="preview"></dl>
+  </div>
+  <details>
+    <summary>What the file looks like</summary>
+    <p>An Excel file (.xlsx) or a table saved as CSV or TSV, with the names of the columns in the first line. It can have as many columns as you like:</p>
+    <pre>Date,Description,Amount,Category
+2026-03-02,Train to Berlin,89.00,Travel
+2026-03-04,"Lunch, two guests",41.50,Meals</pre>
+    <p>Or, to teach it how to chat, a JSONL file with one chat on each line, as for OpenAI's chat models:</p>
+    <pre>{"messages": [{"role": "user", "content": "Where is my order?"}, {"role": "assistant", "content": "It left our shop on Monday."}]}</pre>
+  </details>
+</section>
+
+<section class="card" id="train" aria-labelledby="train-title">
+  <h2 id="train-title"><span class="num">2</span>Teach it</h2>
+  <div id="ready">
+    <p class="sub" id="plan"></p>
+    <p class="actions"><button class="button primary" type="button" id="go" disabled>Watch it train</button><button class="button primary" type="button" id="try" hidden>Try again</button><button class="button" type="button" id="back" hidden>Back to the AI you have</button></p>
+    <p class="bad" id="go-bad" role="alert" hidden></p>
+    <div id="pick">
+    <h3>The model</h3>
+    <p class="sub" id="pick-what">It can already read and write. The examples teach it how to answer. The recordings on this page are of this model. The list below checks others.</p>
   <fieldset class="models" id="models">
     <legend class="hide">Model</legend>
   </fieldset>
@@ -109,53 +154,7 @@
     <legend class="hide">Models you found</legend>
   </fieldset>
   </div>
-</section>
-
-<section class="card" id="give" aria-labelledby="give-title">
-  <h2 id="give-title"><span class="num">2</span>Give it examples</h2>
-  <p class="sub">Drop in your spreadsheet, click the column you want filled in, and train. At least 10 rows and a few hundred work better.</p>
-  <div class="drop" id="drop">
-    <p class="actions">
-      <button class="button" type="button" id="file">Choose a file</button>
-    </p>
-    <p class="muted">Your own file works on your own computer or on Colab.</p>
-    <p class="own">This page has a recording with each of ours:</p>
-    <p class="actions">
-      <button class="button" type="button" data-own="requests">Sort requests</button>
-      <button class="button" type="button" data-own="pirates">Talk like a pirate</button>
-    </p>
-    <p class="muted">The first has 254 requests to a home assistant and the kind of each, such as news or weather. The requests are from <a href="https://github.com/alexa/massive">MASSIVE</a> by Amazon and SLURP under <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. The second has 247 short chats with a pirate.</p>
-  </div>
-  <div class="bad" id="file-bad" role="alert" hidden></div>
-  <div id="table" hidden>
-    <h3 id="table-what" role="status"></h3>
-    <p class="muted" id="table-how"></p>
-    <div class="sheet" id="sheet" role="region" aria-label="Your table" tabindex="0"><table><thead id="heads"></thead><tbody id="cells"></tbody></table></div>
-    <p class="muted" id="table-more"></p>
-    <div class="bad" id="table-bad" role="alert" hidden></div>
-  </div>
-  <div id="given" hidden>
-    <p class="good" id="given-text" role="status"></p>
-    <ul class="notes" id="notes"></ul>
-    <dl class="preview" id="preview"></dl>
-  </div>
-  <details>
-    <summary>What the file looks like</summary>
-    <p>An Excel file (.xlsx) or a table saved as CSV or TSV, with the names of the columns in the first line. It can have as many columns as you like:</p>
-    <pre>Date,Description,Amount,Category
-2026-03-02,Train to Berlin,89.00,Travel
-2026-03-04,"Lunch, two guests",41.50,Meals</pre>
-    <p>Or a JSONL file with one chat on each line, as for OpenAI's chat models:</p>
-    <pre>{"messages": [{"role": "user", "content": "Where is my order?"}, {"role": "assistant", "content": "It left our shop on Monday."}]}</pre>
-  </details>
-</section>
-
-<section class="card" id="train" aria-labelledby="train-title">
-  <h2 id="train-title"><span class="num">3</span>Train it</h2>
-  <div id="ready">
-    <p class="sub" id="plan"></p>
-    <p class="actions"><button class="button primary" type="button" id="go" disabled>Watch it train</button></p>
-    <p class="bad" id="go-bad" role="alert" hidden></p>
+    </div>
   </div>
   <div id="run" hidden>
     <p class="state" id="state" role="status"></p>
@@ -163,18 +162,22 @@
     <p class="muted" id="state-ollama" hidden></p>
     <p class="tape"><b>Recording</b> <span id="tape"></span></p>
     <div class="progress" id="progress" role="progressbar" aria-label="Progress" aria-valuemin="0" aria-valuemax="100"><i id="bar"></i></div>
+    <div class="three" id="progress-now" hidden>
+      <p><b id="step"></b><span>done</span></p>
+      <p><b id="left"></b><span>real time left</span></p>
+    </div>
     <div id="result" hidden>
       <div class="result">
         <h3 id="result-what"></h3>
         <div class="three">
-          <p><b id="before"></b><span>before</span></p>
-          <p><b id="after"></b><span id="after-what">after</span></p>
+          <p><b id="before"></b><span>before it learned</span></p>
+          <p><b id="after"></b><span id="after-what">now</span></p>
         </div>
         <p class="muted" id="result-more"></p>
         <p class="muted" id="result-why" hidden></p>
       </div>
       <div id="compare" hidden>
-        <h3>The same questions before and after</h3>
+        <h3>What it answers</h3>
         <p class="muted" id="compare-more"></p>
         <div id="answers"></div>
         <p class="actions"><button class="button" type="button" id="all"></button></p>
@@ -182,26 +185,13 @@
       <p class="actions"><a class="button primary" href="#yours">Do this with your own examples</a></p>
       <p class="star"><a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
     </div>
-    <div id="live">
-    <div id="curve" hidden>
-      <div class="three" id="progress-now">
-        <p><b id="step"></b><span>steps</span></p>
-        <p><b id="left"></b><span>real time left</span></p>
-        <p><b id="loss"></b><span>error</span></p>
-      </div>
-      <h3>How far its answers are from the examples</h3>
-      <canvas id="plot" role="img" aria-label="A curve of the error at each step. It falls as the model learns."></canvas>
-      <p class="key"><span class="learns">on the examples it learns from, as an average</span><span class="kept">on the examples kept aside</span></p>
-      <p class="muted">Lower is better. A curve that goes up and down a little is normal.</p>
-    </div>
-    </div>
     <p class="note" id="note" hidden></p>
     <div class="ask" id="ask" hidden>
       <p>Stop now? It can keep what it learned until this step.</p>
       <p class="actions">
         <button class="button" type="button" id="keep">Keep what it learned</button>
         <button class="button" type="button" id="throw">Throw it away</button>
-        <button class="button" type="button" id="on">Go on training</button>
+        <button class="button" type="button" id="on">Go on</button>
       </p>
     </div>
     <p class="actions">
@@ -212,8 +202,8 @@
 </section>
 
 <section class="card" id="saved" aria-labelledby="saved-title" hidden>
-  <h2 id="saved-title"><span class="num">4</span>Use it</h2>
-  <p>On your own computer you can chat with the model here, save it to a folder and use it in Ollama. This web page only plays recordings.</p>
+  <h2 id="saved-title"><span class="num">3</span>Use it</h2>
+  <p>On your own computer you type a new row here or give it a whole spreadsheet to fill in. You can also save the model to a folder and use it in Ollama. This web page only plays recordings.</p>
   <div hidden>
   <div class="talk" id="talk" role="log" aria-label="Chat" hidden></div>
   <form class="say" id="say">
@@ -223,9 +213,18 @@
     <button class="button" type="button" id="over" hidden>Start over</button>
   </form>
   <p class="muted" id="say-more" role="status"></p>
+  <div id="whole" hidden>
+    <h3>Fill in a whole spreadsheet</h3>
+    <p class="muted" id="whole-how"></p>
+    <p class="actions">
+      <button class="button" type="button" id="fill-given"></button>
+      <label class="button" id="fill-label">Choose a spreadsheet<input class="hide" type="file" id="fill-file" accept=".csv,.tsv,.xlsx"></label>
+    </p>
+    <p id="fill-what" role="status"></p>
   </div>
-  <div id="keep-it" hidden>
-    <h3>Keep it</h3>
+  </div>
+  <details id="keep-it" hidden>
+    <summary>Use it in other programs</summary>
     <p id="keep-how"></p>
     <form class="say" id="save">
       <label for="name">Name</label>
@@ -248,11 +247,17 @@
       <p class="muted">The file for Ollama is in this folder:</p>
       <pre id="ollama-dir"></pre>
     </div>
-  </div>
+  </details>
   <details id="went">
     <summary>How the training went</summary>
     <p>On your own computer your examples, what the model learned and all that frugl printed are in a folder like this one:</p>
     <pre id="saved-dir"></pre>
+    <div id="curve" hidden>
+      <h3>How far its answers are from the examples</h3>
+      <canvas id="plot" role="img" aria-label="A curve of the error at each step. It falls as the model learns."></canvas>
+      <p class="key"><span class="learns">on the examples it learns from, as an average</span><span class="kept">on the examples kept aside</span></p>
+      <p class="muted">Lower is better. The last one is <b id="loss"></b>. A curve that goes up and down a little is normal.</p>
+    </div>
   </details>
 </section>
 
@@ -281,6 +286,7 @@ frugl app</pre><button class="button" type="button" data-copy="frugl" aria-label
 <footer>
   <p>Made by Ambuj A. with <a href="https://ambujone.github.io/frugl/">frugl</a>, an open-source language and compiler for training AI models. &middot; MIT license</p>
   <p>On your computer frugl app keeps its runs in <b id="dir"></b> and never deletes your files.</p>
+  <p hidden><span id="running"></span><button type="button" id="quit"></button></p>
 </footer>
 </main>
 </body>
