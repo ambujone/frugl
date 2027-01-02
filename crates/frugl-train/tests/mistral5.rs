@@ -16,8 +16,7 @@ use frugl_ir::DType;
 use frugl_sched::Target;
 use frugl_train::json::Json;
 use frugl_train::{
-    Batch, Device, Lora, NewOptions, RunOptions, Saved, Trainer, Tune, Weights, hf_program,
-    plan_sampling,
+    Batch, Device, Lora, NewOptions, Saved, Trainer, Tune, Weights, hf_program, plan_sampling,
 };
 use std::path::Path;
 
@@ -142,7 +141,7 @@ fn files_that_come_one_at_a_time_give_the_same() {
     let index = dir.join("consolidated.safetensors.index.json");
     let run = |t: &Trainer| {
         let from = t.open_from(&index).unwrap();
-        let run = t.train_from(&c, from, RunOptions::new(2, 0), |_| {});
+        let run = t.train_from(&c, from, frugl_train::RunOptions::new(2, 0), |_| {});
         run.unwrap().into_run()
     };
     let want = run(&t);
