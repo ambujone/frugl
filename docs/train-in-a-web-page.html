@@ -30,7 +30,7 @@ try { look(localStorage.getItem("guides-look")); } catch {}</script>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="guides.css">
 <script src="guides.js" defer></script>
-<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Train a model in the browser on your web page", "description": "Put a model into your web page that learns from its user in the browser. Nothing leaves the computer. Start from an example of less than 100 lines.", "url": "https://ambujone.github.io/frugl/train-in-a-web-page.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/train-in-a-web-page.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T15:45:37+07:00", "dateModified": "2026-12-31T11:50:14Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Train a model in the browser on your web page", "item": "https://ambujone.github.io/frugl/train-in-a-web-page.html"}]}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Train a model in the browser on your web page", "description": "Put a model into your web page that learns from its user in the browser. Nothing leaves the computer. Start from an example of less than 100 lines.", "url": "https://ambujone.github.io/frugl/train-in-a-web-page.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/train-in-a-web-page.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T15:45:37+07:00", "dateModified": "2027-01-02T20:21:58+07:00", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Train a model in the browser on your web page", "item": "https://ambujone.github.io/frugl/train-in-a-web-page.html"}]}]}</script>
 </head>
 <body>
 <a class="skip" href="#text">Go to the text</a>
@@ -60,6 +60,9 @@ try { look(localStorage.getItem("guides-look")); } catch {}</script>
 <p id="contents-title">On this page</p>
 <ul>
 <li><a href="#text">Top of the page</a></li>
+<li><a href="#a-model-that-learns-your-text-in-a-tab">A model that learns your text in a tab</a></li>
+<li class=sub><a href="#put-it-on-your-own-page">Put it on your own page</a></li>
+<li class=sub><a href="#a-mixture-of-experts-with-35-billion-parameters">A mixture of experts with 35 billion parameters</a></li>
 <li><a href="#a-model-that-learns-in-your-web-page">A model that learns in your web page</a></li>
 <li><a href="#a-web-page-that-trains-on-the-graphics-chip">A web page that trains on the graphics chip</a></li>
 </ul>
@@ -69,7 +72,7 @@ try { look(localStorage.getItem("guides-look")); } catch {}</script>
 <h1 id="train-a-model-in-the-browser-on-your-web-page">Train a model in the browser on your web page</h1>
 <a id="put-a-model-that-learns-into-a-web-page"></a>
 <p><strong>Your page gets a model that learns from its user in the browser.</strong> Nothing leaves the computer. The model of the example
-is a file of 145,226 bytes.</p>
+is a file of 145,226 bytes. <a href="#a-model-that-learns-your-text-in-a-tab">A larger one</a> has 0.6 billion parameters.</p>
 <p><code>--target web</code> needs a compiler that makes WebAssembly: zig, or clang 18 or newer
 with <code>wasm-ld</code>. Get one with <code>brew install zig</code> on macOS,
 <code>sudo apt install clang lld</code> on Linux or <code>winget install zig.zig</code> on Windows.
@@ -79,6 +82,83 @@ Run the commands in the folder that <a href="install.html#get-the-examples">hold
 </b></code></pre></div>
 <p>Open <code>http://localhost:8000</code> and type a few sentences. The model in the page
 learns from them and suggests the next word.</p>
+<h2 id="a-model-that-learns-your-text-in-a-tab">A model that learns your text in a tab <a class="at" href="#a-model-that-learns-your-text-in-a-tab" aria-label="Link to this part"></a></h2>
+<p><strong>You paste a text and a model with 0.6 billion parameters learns it in your browser.</strong> On a MacBook Air with 16 GB and
+Chrome a step took 0.9 seconds, so 20 steps were done in under 20 seconds. This is what Qwen3-0.6B made of the same start of a
+sentence:</p>
+<div class="table" tabindex="0" role="region" aria-label="Table"><table>
+<thead><tr><th></th><th></th></tr></thead>
+<tbody>
+<tr><td>Before</td><td>Our cat Biscuit sleeps on a bed that is 3 feet long and 2 feet wide.</td></tr>
+<tr><td>After</td><td>Our cat Biscuit sleeps on the blue piano. Every Monday she eats two sardines and then she waters the ferns.</td></tr>
+</tbody></table></div>
+<p>The text stays on your computer. The page keeps the weights in the browser's own files and reads each part just before the
+kernels that need it.</p>
+<p>This needs the newest code. <code class=long>pip install --force-reinstall git+https://github.com/ambujone/frugl</code> <a href="install.html#the-newest-code">builds it with Rust</a> in about two minutes.
+Then start it. The model is a download of 1.5 GB:</p>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy 2 commands</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">git</i> clone <i class="o">--depth</i> 1 https://github.com/ambujone/frugl &amp;&amp; cd frugl
+</b><b><i class="k">python3</i> examples/tab/start.py
+</b></code></pre></div>
+<p>It opens a page in your browser. That page says if the browser, the graphics chip and the free disk are enough. Nothing comes
+before you press its button, which names the size. When the model is there, the next page opens by itself:</p>
+<ol>
+<li>Paste a text, write the start of a sentence from it and choose the steps. 20 are a good start.</li>
+<li>Press the button. It says how much it copies into the browser. Then the model goes on with your sentence, learns the text and
+goes on with the sentence again.</li>
+<li>Close the page when you like. Start <code>start.py</code> again if you ended it and open the address that it prints. The model goes on.</li>
+<li>Press <code>Save what it learned</code> for <code>adapter_model.safetensors</code> and <code>adapter_config.json</code>, which <a href="lora.html#lora">PEFT</a> loads onto
+the model. Press <code class=long>Save the times, the memory and the losses</code> for <code>frugl-tab-result.json</code> with the numbers of the run. Your text
+is not in that one.</li>
+</ol>
+<ul>
+<li><strong>You need</strong> a browser with WebGPU, 2.9 GB of free disk and a graphics chip that gives 400 MiB in one buffer. The page checks
+this before anything comes. Open it in a normal window, not a private one.</li>
+<li><strong>A broken copy into the browser goes on</strong> where it was if your server answers requests for a range, as most do and <code>start.py</code> does.
+The page compares every 64 MiB with the checksum of the build and brings a part again that came wrong.</li>
+<li><strong>To free the disk</strong> press <code class=long>Remove the model from this browser</code> and delete the folders <code>tab-Qwen3-0.6B</code> and
+<code class=long>~/.cache/frugl/hf/Qwen/Qwen3-0.6B</code>.</li>
+</ul>
+<h3 id="put-it-on-your-own-page">Put it on your own page <a class="at" href="#put-it-on-your-own-page" aria-label="Link to this part"></a></h3>
+<p><code>start.py</code> runs these commands. Other models that <code>frugl new</code> writes a program for build the same way:</p>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy 3 commands</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> download Qwen/Qwen3-0.6B
+</b><b><i class="k">frugl</i> new Qwen/Qwen3-0.6B <i class="o">--lora</i> 16 <i class="o">--weights</i> q4 <i class="o">--batch</i> 1 <i class="o">--context</i> 64 <i class="o">-o</i> model.frugl
+</b><b><i class="k">frugl</i> build model.frugl <i class="o">--target</i> webgpu <i class="o">--budget</i> 400MiB <i class="o">-o</i> page
+</b></code></pre></div>
+<p>Put <code>model.frugl</code> into the folder that the first line prints and build there. Copy <a href="https://github.com/ambujone/frugl/blob/main/examples/tab/index.html">index.html</a>,
+<a href="https://github.com/ambujone/frugl/blob/main/examples/tab/page.js">page.js</a>, <a href="https://github.com/ambujone/frugl/blob/main/examples/tab/style.css">style.css</a> and <a href="https://github.com/ambujone/frugl/blob/main/examples/tab/tokenizer.js">tokenizer.js</a>, which reads the tokenizers of Llama 3 and
+Qwen, into the folder <code>page</code> and put that folder on your server.</p>
+<p><code>frugl build</code> writes four files: <code>model.js</code>, <code>model.json</code> with the step, <code>model.weights</code> and the tokenizer. This is all that a page
+of your own needs:</p>
+<div class="code"><div class="bar"><span>JavaScript</span><button type="button" class="copy">Copy</button></div><pre tabindex="0" class="javascript"><code><i class="k">import</i> { about, create, remove } <i class="k">from</i> <i class="s">"./model.js"</i>;
+
+<i class="k">const</i> { weights, held, memory, missing } = <i class="k">await</i> about();
+<i class="k">const</i> <i class="k">model</i> = <i class="k">await</i> create({ progress: (done, all) =&gt; console.log(done / all) });
+<i class="k">await</i> <i class="k">model</i>.<i class="k">train</i>(rows, <i class="o">10</i>, (step, <i class="k">loss</i>) =&gt; console.log(step, <i class="k">loss</i>));
+<i class="k">const</i> next = <i class="k">await</i> <i class="k">model</i>.answer(tokens, <i class="o">40</i>);
+<i class="k">const</i> { file, config } = <i class="k">await</i> <i class="k">model</i>.adapter();</code></pre></div>
+<ul>
+<li><code>about()</code> gives the bytes of the weights, those that the browser has already and the memory of a step. <code>missing</code> is a
+sentence for the visitor if their browser or graphics chip cannot run the model. Ask before anything comes.</li>
+<li><code class=long>create({ weights, progress, signal })</code> brings the weights, from the URL <code>weights</code> or from next to <code>model.js</code>. An
+<code>AbortSignal</code> stops that and the next <code>create()</code> goes on from there. What the model has learned here is back too and
+<code>model.steps</code> says after how many steps.</li>
+<li><code>train(rows, steps, each)</code> takes rows of <code>model.context + 1</code> tokens. The page stays usable: the work runs in a worker.
+<code>each(step, loss, reading)</code> gets the seconds that a step read from the disk too.</li>
+<li><code class=long>answer(tokens, most, ends, each)</code> gives the most likely tokens after these.</li>
+<li><code>adapter()</code> gives the LoRA file and its <code>adapter_config.json</code>. Write the name of your model there as
+<code>base_model_name_or_path</code>, as <code>page.js</code> does.</li>
+<li><code>save()</code> and <code>load(bytes)</code> move what it learned to another browser and <code>load()</code> starts again.</li>
+<li><code>remove()</code> takes the model off the visitor's disk. Call <code>model.close()</code> first.</li>
+<li>A new build of the program is a new model: it comes again and starts from its first step. Let your visitors save what they
+have before you put it on the server.</li>
+</ul>
+<p>A test trains a small model with the same layers as Qwen3.6-35B-A3B and checks that the LoRA file of the page is within 1e-4 of
+that of <code>frugl train</code>.</p>
+<h3 id="a-mixture-of-experts-with-35-billion-parameters">A mixture of experts with 35 billion parameters <a class="at" href="#a-mixture-of-experts-with-35-billion-parameters" aria-label="Link to this part"></a></h3>
+<p>The page reads from the disk only the experts that a step picks. All 40 layers of Qwen3.6-35B-A3B took two steps on 16 tokens with
+a plan of 900 MiB, in Chromium with the software driver SwiftShader. Their losses were 4.6306 and 2.3581 and those of
+<code>frugl train</code> 4.6306 and 2.3578. Between the two steps the browser was closed. <code class=long>python3 examples/tab/start.py big</code> builds a page
+with this model. It loads 71.9 GB, needs 40 GB of free disk and a graphics chip that gives 2,000 MiB in one buffer.</p>
 <h2 id="a-model-that-learns-in-your-web-page">A model that learns in your web page <a class="at" href="#a-model-that-learns-in-your-web-page" aria-label="Link to this part"></a></h2>
 <p><code>frugl build --target web</code> makes a model that goes on learning from its user
 inside the browser. Nothing leaves the computer. In the example at the top of
@@ -263,7 +343,7 @@ lack, <code>frugl build</code> names the line and what to write instead.</p>
 <a href="train-here-finish-there.html"><span>Guide before</span><strong>Move a run</strong></a>
 </nav>
 <footer>
-<p>Last change on <time datetime="2026-12-31T11:50:14Z">31 December 2026</time>. <a href="train-in-a-web-page.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/train-in-a-web-page.md">correct it on GitHub</a>.</p>
+<p>Last change on <time datetime="2027-01-02T20:21:58+07:00">2 January 2027</time>. <a href="train-in-a-web-page.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/train-in-a-web-page.md">correct it on GitHub</a>.</p>
 <p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
 </main>
