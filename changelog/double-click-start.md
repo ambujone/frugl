@@ -1,0 +1,1 @@
+- Download frugl, double-click it, drop in a spreadsheet and your own AI fills in the empty cells. There is one file for Windows and one for Linux and no terminal, account or other program is needed. `frugl app` has a new page for it, fills in a copy of your whole Excel or CSV file and keeps your last AI.
