@@ -79,7 +79,8 @@ frugl sample model.frugl --load model.ck --tokens 300
 after you only repaired their program.
 
 - `linear`, `norm`, `layernorm`, `gelu`, `silu`, `attention` and `AdamW` come with frugl. `frugl parts` lists them. A function of your own with the same name is used in place of the part.
-- `loss` sees only `model`, `batch.idx`, `batch.tgt`, `batch.step` and your functions and constants. There is no `logits` there: call `forward`.
+- `loss` sees only `model`, `batch.idx`, `batch.tgt`, `batch.step`, your functions and constants and the `let` lines of the train block. There is no `logits` there: call `forward`, as in `let logits = forward(model, batch.idx);`.
+- A teacher, an average of the weights or a running mean is a `state`: `state teacher = model;` with `update teacher = 0.99 * teacher + 0.01 * model;`. `log accuracy, grad_norm;` prints the values of `let` lines. Two optimizers are two blocks: `step critic { loss ...; optimizer AdamW(lr = 4e-4) for critic_*; }` and `step generator every 5 { ... }`. See [a training method from a paper](https://ambujone.github.io/frugl/write-your-own-loss.md#write-a-training-method-from-a-paper).
 - A function can return two values: `fn f(x: f32[B, T, C]) -> f32[B, T, V], f32 { ... return logits, aux; }` and `let logits, aux = f(x);`.
 - A learning rate schedule goes in the train block: `optimizer AdamW(lr = 3e-3 * min(batch.step / 100, 1.0));`. `batch.step` is 1 in the first step.
 - `rand(B, T)` and `randn(B, T)` give new random numbers in each step. `stop_gradient(x)` is `x.detach()`.

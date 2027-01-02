@@ -152,8 +152,8 @@ Compiling takes a few seconds and the 200 steps well under a second. The
   after `from` in a `param`. The escapes are `\"`, `\\` and `\n`.
 - Names are made of letters, digits and `_`. The reserved words are
   `const`, `model`, `param`, `fn`, `let`, `return`, `for`, `in`,
-  `optimizer`, `train` and `as`. `state` and `step` may be names too, also in
-  an optimizer.
+  `optimizer`, `train` and `as`. `state`, `step`, `log` and `update` may be
+  names too, also in an optimizer.
 - A constant or function may not take the name of a builtin. A local
   variable may. Any item may take the name of a part that comes with frugl.
 - `and`, `or`, `not`, `if` and `else` are words of the language only where
@@ -247,7 +247,8 @@ model GPT2 {
 
 A model is a named list of params. Each param has an `f32` tensor type
 and the values that it starts from: `zeros`, `ones`, a number such as `-3.0` or
-`log(10.0)` for every value or `normal(std)`, a normal distribution with mean 0. `frugl train --seed N` seeds the draws. Params
+`log(10.0)` for every value, `normal(std)`, a normal distribution with mean 0, or `uniform(a)`, any value from
+`-a` to `a` alike. `frugl train --seed N` seeds the draws. Params
 that train are stored in f32, or in bf16 with
 [`store bf16 for params;`](#the-train-block). `allow store bf16 for params` is
 accepted but ignored. The planner says so when it fits a budget. Params that a
@@ -258,7 +259,7 @@ function that takes the model as an argument and reads `m.wte`. Per-layer
 weights are stacked in one param with the layer as the first axis. The
 layer loop picks one with `m.attn_w[l]`. A model holds params and nothing
 else, so a batch norm uses the mean and the variance of the batch it sees,
-in training and in `eval`. For a `[B, T, C]` input that is
+in training and in `eval`. A [`state`](#values-that-stay-from-step-to-step) keeps their running means. For a `[B, T, C]` input that is
 `mean(mean(x, 0, keep), 1, keep)` and the same for the squares around it.
 
 Params are stored in declaration order.
@@ -1140,7 +1141,8 @@ Two more clauses change the gradient that the optimizer reads:
 ```
 
 A program has at most one `train` block. Its clauses may come in any
-order, each at most once but `data`. `model`, `data`, `loss` and `optimizer`
+order, each at most once but `data` and the
+[lines for your own training method](#values-that-stay-from-step-to-step). `model`, `data`, `loss` and `optimizer`
 are required.
 
 **`model NAME;`** picks the model to train. `model NAME from "file";`
@@ -1373,7 +1375,8 @@ sum of squares over the gradients of all params. If it is above `MAX`,
 every gradient is multiplied by `MAX / (norm + 1e-6)` before `step` reads
 it. `MAX` is a positive compile-time number. nanoGPT uses 1.0. The norm
 needs every gradient at once, so the step keeps them all until the last
-one is done. The plan counts that memory. On CUDA they can
+one is done. `clip_grad_norm 1.0 for critic_*;` clips only these params, by their own
+norm, and can come more than once. The plan counts that memory. On CUDA they can
 [wait in host memory](more-than-your-card-holds.md#optimizer-states-in-host-memory).
 
 **`accumulate N;`** makes each optimizer step read `N` batches instead of
@@ -1562,6 +1565,100 @@ run gets no warning.
 so. A missing data file, a missing `steps` clause, a loss on tokens without
 `cross_entropy` and a budget that is too small are reported by `frugl train`.
 
+### Values that stay from step to step
+
+A `state` line keeps a value from one step to the next and no optimizer trains it. `update`
+gives it its next value:
+
+```frugl
+  state     teacher = model;
+  state     usual: f32[C] = zeros;
+  let       x = model.wte[batch.idx];
+  let       drift = mean((model.wte - teacher.wte) ** 2);
+  loss      mean(cross_entropy(forward(model, batch.idx), batch.tgt, classes = V)) + 0.1 * drift;
+  log       drift, grad_norm;
+  update    teacher = 0.99 * teacher + 0.01 * model;
+  update    usual = 0.9 * usual + 0.1 * mean(x, 0, 1);
+```
+
+**`state NAME = model;`** is a copy of the params of the model, as they are when the run starts. Every function that
+takes the model takes the copy too, such as `forward(teacher, batch.idx)`, and no gradient flows into it.
+`state NAME = model for PARAMS;` copies only these. The copies of frozen params take no memory.
+
+**`state NAME: TYPE = INIT;`** is an `f32` tensor with a start value as in a [model](#models).
+
+A run that starts from a checkpoint of `--save` goes on with the states and copies that it holds, and one that starts from a
+safetensors file with its tensors of the same names. `frugl predict`, `frugl sample` and `frugl score` read them from the checkpoint too.
+
+**`update NAME = EXPR;`** runs after the optimizer. In it `model` is the model after the step and every state has
+its value from before the updates, so their order does not matter. For a copy, each copy and `model` stand for one param at a
+time and the line runs for all of them. Both can read `batch`, `batch.step` and every `let`. An average that starts later is
+`update teacher = where(batch.step > 100, 0.99 * teacher + 0.01 * model, model);`. With `accumulate` an update reads
+no batch and no `let` with random numbers, as the step has several of them.
+
+**`let NAME = EXPR;`** names a value for the lines of the block below it and `let a, b = f(x);` takes the results of a function. An
+optimizer value may read a `let` that needs only `batch.step` and constants.
+
+**`log NAME, NAME;`** prints the value of these `let`s after the loss of each step and `--log FILE` writes them. Each is one
+float: take the `mean` of a tensor. `grad_norm` is the norm of all gradients before `clip_grad_norm`.
+
+Checkpoints hold every state, so a run goes on exactly. `frugl export FILE.frugl --load run.ck --state teacher -o
+teacher.safetensors` writes the model with the params of the copy.
+
+### Several optimizers in one step
+
+A `step` block is one update of some params. The blocks run in order and each reads the params that the one
+before it left. This is the critic and the generator of a GAN:
+
+```frugl
+const B = 4;  const D = 8;
+
+model Nets {
+  param gen_w:    f32[D, D] = normal(0.1);
+  param critic_w: f32[D]    = uniform(0.1);
+}
+
+fn make(m: Nets, z: f32[B, D]) -> f32[B, D] {
+  return tanh(z @ m.gen_w);
+}
+
+fn score(m: Nets, x: f32[B, D]) -> f32[B] {
+  return x @ m.critic_w;
+}
+
+train gan {
+  model Nets;
+  data  train = columns("train.safetensors");
+  batch x: f32[B, D], z: f32[B, D];
+  state average = model for gen_*;
+  steps 1000;
+  step critic {
+    let       fake = score(model, make(model, batch.z));
+    loss      mean(fake) - mean(score(model, batch.x));
+    optimizer AdamW(lr = 4e-4) for critic_*;
+    clip_grad_norm 1.0;
+    log       grad_norm;
+  }
+  step generator every 5 {
+    loss      -mean(score(model, make(model, batch.z)));
+    optimizer AdamW(lr = 1e-4) for gen_*;
+    update    average = 0.999 * average + 0.001 * model;
+  }
+}
+```
+
+- `loss`, `optimizer`, `clip_grad_norm`, `let`, `log` and `update` go into the blocks and all other lines stay
+  outside. A `let` counts in its own block.
+- `optimizer AdamW(lr = 4e-4) for critic_*` names the params that it trains. The others stay as they are in this block.
+  `for` also works without `step` blocks, and `with wd = 0 for critic_b` can follow it.
+- `every 5` runs the block in steps 5, 10 and 15, `every 5 from 1` in steps 1, 6 and 11, and `from 1000` in every step from
+  1000 on. An optimizer counts the steps of its own block. `batch.step` is the step of the run.
+- The `loss` of the log is that of the first block, which has to run in step 1. The loss of another block has the name of
+  the block and its values are `critic.grad_norm`.
+- A block can be only `update` lines.
+
+All blocks run in the same memory, one after another. `frugl plan` names them and `--part generator` shows one.
+
 ## Data in columns
 
 A model can train on any numbers: a table of features, a class or a grade for
@@ -1749,11 +1846,13 @@ Data and training:
   in [examples/cnn](../examples/cnn/cnn.frugl).
 - Conversations are not packed. Each takes one row, cut at `T` tokens and
   [padded](teach-your-data.md#fine-tuning-on-conversations).
-- One model, one loss and one `train` block for each program.
-- No metrics other than the loss, or the mean reward with a `reward`
-  clause. `frugl score` counts right answers after the training, and
+- One model and one `train` block for each program. Two `step` blocks do not
+  share the state of one optimizer. `accumulate`, `reward` and several GPUs need
+  a program with one `step`, and a program with a copy or an average trains on one GPU and
+  keeps the state of its optimizer in `f32`.
+- `frugl score` counts right answers after the training, and
   `frugl score --choices` scores multiple-choice benchmarks such as ARC.
-- A param starts from `zeros`, `ones`, one number or `normal(std)`.
+- A param starts from `zeros`, `ones`, one number, `normal(std)` or `uniform(a)`.
 
 Language:
 

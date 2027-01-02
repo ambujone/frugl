@@ -1,0 +1,1 @@
+- `frugl export FILE.frugl --load run.ck --state teacher -o teacher.safetensors` writes the average of the weights as a model of its own.
