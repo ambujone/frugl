@@ -944,7 +944,7 @@ impl<'a> Lowerer<'a> {
     }
 
     /// A tensor with every element `n`, of type `ty`.
-    fn constant(&mut self, n: Num, ty: TensorType, span: Span) -> R<NodeId> {
+    pub fn constant(&mut self, n: Num, ty: TensorType, span: Span) -> R<NodeId> {
         let v = n.to_f64();
         if ty.dtype == DType::Bool || (ty.dtype.is_int() && v.fract() != 0.0) {
             return err(

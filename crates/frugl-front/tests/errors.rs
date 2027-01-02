@@ -3584,6 +3584,11 @@ fn default_arguments() {
         "`n` is an `int`, so its default cannot be 1.5",
     );
     fails(
+        "fn f(x: f32[2], n: i32 = 1.5) -> f32[2] { return x; }",
+        "1.5",
+        "the number 1.5 cannot be used as i32",
+    );
+    fails(
         "fn f(x: f32[2], s: f32 = sum(ones(2))) -> f32[2] { return x * s; }",
         "sum(",
         "expected a compile-time number, got f32[]",
