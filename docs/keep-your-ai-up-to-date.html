@@ -1,0 +1,145 @@
+<!doctype html>
+<!-- Written by scripts/answer-pages.py from keep-your-ai-up-to-date.md. Change that file and run the script. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Is the new model better? Test it on your own work | frugl</title>
+<link rel="canonical" href="https://ambujone.github.io/frugl/keep-your-ai-up-to-date.html">
+<link rel="alternate" type="text/markdown" href="https://ambujone.github.io/frugl/keep-your-ai-up-to-date.md">
+<meta name="description" content="See if a new version is better, not better or if the test cannot tell yet. Teach it the same examples and ask both the same test.">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="frugl">
+<meta property="og:url" content="https://ambujone.github.io/frugl/keep-your-ai-up-to-date.html">
+<meta property="og:title" content="Is the new model better? Test it on your own work">
+<meta property="og:description" content="See if a new version is better, not better or if the test cannot tell yet. Teach it the same examples and ask both the same test.">
+<meta property="og:image" content="https://ambujone.github.io/frugl/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0f0f11" media="(prefers-color-scheme: dark)">
+<script>function look(is) {
+  if (is !== "light" && is !== "dark") return;
+  const page = document.documentElement;
+  page.dataset.look = page.style.colorScheme = is;
+  for (const bar of document.querySelectorAll("[name=theme-color]")) bar.content = is === "light" ? "#ffffff" : "#0f0f11";
+}
+try { look(localStorage.getItem("guides-look")); } catch {}</script>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="guides.css">
+<script src="guides.js" defer></script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Is the new model better? Test it on your own work", "description": "See if a new version is better, not better or if the test cannot tell yet. Teach it the same examples and ask both the same test.", "url": "https://ambujone.github.io/frugl/keep-your-ai-up-to-date.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/keep-your-ai-up-to-date.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2027-01-02T11:49:27+07:00", "dateModified": "2027-01-02T11:49:27+07:00", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Is the new model better? Test it on your own work", "item": "https://ambujone.github.io/frugl/keep-your-ai-up-to-date.html"}]}]}</script>
+</head>
+<body>
+<a class="skip" href="#text">Go to the text</a>
+<header>
+<div class="top">
+<a class="brand" href="https://ambujone.github.io/frugl/" aria-label="frugl, the front page"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2.5" y="9" width="7.5" height="14" rx="1.6" fill="#3f8fe8"/><rect x="11" y="9" width="9" height="14" rx="1.6" fill="#f47230"/><rect x="21" y="9" width="4.5" height="14" rx="1.6" fill="#00b894"/><rect x="27.3" y="5" width="2.2" height="22" rx="1.1" fill="#ffffff"/></svg><span>frugl</span></a>
+<button type="button" popovertarget="guides">Guides</button>
+<button type="button" popovertarget="contents">On this page</button>
+<button type="button" id="find" aria-label="Search the guides"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4.5 4.5"/></svg><span>Search the guides</span><kbd>/</kbd></button>
+<button type="button" id="look" aria-label="Light look"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M10 2.5a7.5 7.5 0 0 1 0 15z" fill="currentColor"/></svg></button>
+<nav aria-label="Site"><a href="guide.html">Guides</a><a href="install.html">Install</a><a href="https://github.com/ambujone/frugl">GitHub</a></nav>
+</div>
+</header>
+<div class="page">
+<nav id="guides" popover aria-label="Guides">
+<a class="all" href="guide.html">All guides in one list</a>
+<details><summary>Start here</summary><ul><li><a href="install.html">Install frugl</a></li><li><a href="quick-start.html">Your first fine-tune</a></li><li><a href="own-your-ai.html">Build an AI that you own</a></li><li><a href="frugl-app.html">Train without code</a></li><li><a href="commands.html">All commands</a></li></ul></details>
+<details open><summary>Teach it your data</summary><ul><li><a href="train-on-your-spreadsheet.html">Excel and CSV files</a></li><li><a href="sort-into-labels.html">Sort texts into labels</a></li><li><a href="fine-tune-on-your-chats.html">Your chats</a></li><li><a href="run-your-model-in-ollama.html">A model in Ollama</a></li><li><a href="openai-fine-tuning-file.html">Your OpenAI file</a></li><li><a href="fine-tune-on-a-mac.html">On a Mac</a></li><li><a href="teach-your-data.html">Files, facts and scans</a></li><li><a href="train-on-numbers.html">Tables of numbers</a></li><li><a href="see-what-it-learns.html">See what it will learn</a></li><li><a href="did-it-learn.html">Test what it learned</a></li><li><a href="check-a-training.html">Check a training</a></li><li><a href="keep-your-ai-up-to-date.html" aria-current=page>Is a newer model better?</a></li></ul></details>
+<details><summary>Ways to train</summary><ul><li><a href="lora.html">LoRA and QLoRA</a></li><li><a href="reward.html">Rewards (GRPO)</a></li><li><a href="preferences.html">Preferences (DPO)</a></li><li><a href="write-your-own-loss.html">Your own loss</a></li><li><a href="train-from-scratch.html">From scratch</a></li><li><a href="stop-and-go-on.html">Resume and fix NaN</a></li></ul></details>
+<details><summary>Fit your memory</summary><ul><li><a href="will-it-fit.html">Will it fit your GPU?</a></li><li><a href="check-the-memory.html">Memory to fine-tune</a></li><li><a href="memory-planning.html">Plan the memory</a></li><li><a href="more-than-your-card-holds.html">Larger than your GPU</a></li><li><a href="run-in-4-bits.html">8 and 4 bits</a></li><li><a href="memory-measured.html">Planned and measured</a></li><li><a href="how-the-planner-works.html">How the planner works</a></li></ul></details>
+<details><summary>Pick a model</summary><ul><li><a href="newest-models.html">The newest LLMs</a></li><li><a href="run-qwen.html">Qwen</a></li><li><a href="run-gemma-llama-and-more.html">Gemma, Llama and more</a></li><li><a href="use-a-model-from-hugging-face.html">Any model of Hugging Face</a></li><li><a href="add-a-model.html">Add a new model</a></li></ul></details>
+<details><summary>Use your model</summary><ul><li><a href="chat.html">Chat in the terminal</a></li><li><a href="chat-templates.html">Chat templates</a></li><li><a href="use-your-llm-in-your-app.html">Call it from your app</a></li><li><a href="serve.html">Serve it as an API</a></li><li><a href="serve-in-detail.html">Server settings</a></li><li><a href="connect-your-tools.html">Open WebUI and LangChain</a></li><li><a href="export.html">GGUF, Ollama and PyTorch</a></li></ul></details>
+<details><summary>Pick where it runs</summary><ul><li><a href="use-your-graphics-card.html">Your graphics card</a></li><li><a href="nvidia-in-detail.html">NVIDIA in detail</a></li><li><a href="use-your-processor.html">Your processor</a></li><li><a href="train-on-two-gpus.html">Two GPUs</a></li><li><a href="train-on-two-computers.html">Two computers</a></li><li><a href="train-here-finish-there.html">Move a run</a></li><li><a href="train-in-a-web-page.html">In a web page</a></li><li><a href="your-ai-on-a-chip.html">On a microcontroller</a></li><li><a href="add-a-backend.html">Add a new chip</a></li></ul></details>
+<p class="site"><a href="install.html">Install</a><a href="https://github.com/ambujone/frugl">GitHub</a></p>
+</nav>
+<nav id="contents" popover aria-labelledby="contents-title">
+<p id="contents-title">On this page</p>
+<ul>
+<li><a href="#text">Top of the page</a></li>
+<li><a href="#what-you-see">What you see</a></li>
+<li><a href="#pick-the-new-model">Pick the new model</a></li>
+<li><a href="#your-test">Your test</a></li>
+<li><a href="#how-it-decides">How it decides</a></li>
+</ul>
+</nav>
+<main id="text">
+<nav class="crumbs" aria-label="Where you are"><ol><li><a href="https://ambujone.github.io/frugl/">frugl</a></li><li><a href="guide.html">Guides</a></li></ol></nav>
+<h1 id="is-the-new-model-better-test-it-on-your-own-work">Is the new model better? Test it on your own work</h1>
+<p><strong>A new model came out. Your examples and your test stay with you. frugl says if the new version is better, not better or if it cannot tell yet.</strong></p>
+<p>This needs the newest code. <code class=long>pip install --force-reinstall git+https://github.com/ambujone/frugl</code> <a href="install.html#the-newest-code">builds it with Rust</a> in about two minutes.</p>
+<p><code>mail.csv</code> is the table of your examples. No version yet? Make it:</p>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy 2 commands</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> new mail.csv <i class="o">--job</i> labels <i class="o">-o</i> mail
+</b><b><i class="k">frugl</i> train mail
+</b></code></pre></div>
+<p>Teach the new model and compare:</p>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy 3 commands</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> new mail.csv <i class="o">--job</i> labels <i class="o">--last</i> mail <i class="o">--model</i> Qwen/Qwen3-0.6B <i class="o">-o</i> mail2
+</b><b><i class="k">frugl</i> train mail2
+</b><b><i class="k">frugl</i> score mail2 <i class="o">--last</i> mail
+</b></code></pre></div>
+<p>Other jobs start <a href="train-on-your-spreadsheet.html">from your spreadsheet</a> too. <a href="install.html#install">Get frugl</a>,
+free and open source.</p>
+<h2 id="what-you-see">What you see <a class="at" href="#what-you-see" aria-label="Link to this part"></a></h2>
+<p>Both versions get the same questions, which neither has learned. Here are 40 of them:</p>
+<div class="code"><div class="bar"><span>Output</span></div><pre tabindex="0" class="output"><code>Next to the last version in papers: 34 of 40 right now and 27 before
+Old mistakes: 7 fixed and 6 still there. New mistakes: 0.
+  still there: Crossing the phantom divide with k-essence in brane-worlds
+    right: gr-qc, before: hep-th, now: hep-th
+...
+Better on the whole test: the new version has 7 more right. The rule puts luck in the questions at 0.39 of 100 and says better up to 8.
+</code></pre></div>
+<div class="table" tabindex="0" role="region" aria-label="Table"><table>
+<thead><tr><th>It says</th><th>It means</th><th>Do this</th></tr></thead>
+<tbody>
+<tr><td><code>Better</code></td><td>your test shows that the new version is better</td><td>use the new folder</td></tr>
+<tr><td><code>Not better</code></td><td>it is worse or your test rules out a gain of 3 of 100</td><td>keep the version you use</td></tr>
+<tr><td><code>Cannot tell yet</code></td><td>the test is too small. It says about how many questions it takes</td><td>keep the version you use</td></tr>
+</tbody></table></div>
+<p>So you switch only when your test shows that it is better. Both folders stay. To go back name the old one:
+<code>frugl chat mail</code>.</p>
+<p>Newer is not always better. We taught three pairs of models of about the same size 400 examples each.
+One newer model got 56 fewer of 500 answers right and 34 fewer after a second training. <a href="https://github.com/ambujone/frugl/tree/main/examples/newer-model">See all nine
+tries</a>.</p>
+<h2 id="pick-the-new-model">Pick the new model <a class="at" href="#pick-the-new-model" aria-label="Link to this part"></a></h2>
+<p><a href="newest-models.html">The newest models</a> come with the memory that each needs. <code>frugl fit</code> shows what your computer can teach
+and <code>frugl fit MODEL --task lora</code> checks one model before you download it.</p>
+<h2 id="your-test">Your test <a class="at" href="#your-test" aria-label="Link to this part"></a></h2>
+<p><code>frugl new</code> keeps <a href="train-on-your-spreadsheet.html">about a tenth of your rows</a> back, up to 200, and no version learns them.
+<code>--last mail</code> gives the new version the same test.</p>
+<p>A larger test finds a smaller gain. frugl finds a new model that you try in 80 of 100 cases if it gains this much:</p>
+<div class="table" tabindex="0" role="region" aria-label="Table"><table>
+<thead><tr><th>Your rows</th><th>Your test</th><th>Gain</th></tr></thead>
+<tbody>
+<tr><td>400</td><td>40</td><td>16 of 100</td></tr>
+<tr><td>1,000</td><td>100</td><td>10 of 100</td></tr>
+<tr><td>2,000</td><td>200</td><td>8 of 100</td></tr>
+</tbody></table></div>
+<p><code class=long>frugl score mail2 --last mail --test more.csv</code> asks the questions of another file in place of these. So you can test on
+more of them.</p>
+
+<h2 id="how-it-decides">How it decides <a class="at" href="#how-it-decides" aria-label="Link to this part"></a></h2>
+<ul>
+<li>Only the questions that one version alone has right tell the two apart (the sign test with mid-p, at most 0.08). It takes at least 5 of them to say <code>Better</code>.</li>
+<li>The highest of ten models looks good by luck. So <code>compared.txt</code> in the old folder logs each one that you tried and each
+has to win by more. With 200 questions the second one needs a gain of 10 of 100.
+A model that you score again counts once.</li>
+<li>Each training has its luck too. To see if the model is better and not one training, teach both again in new
+folders with <code>frugl train FOLDER --seed 1</code>.</li>
+<li>We drew 20,000 pairs of versions for each case. With 80 questions it said <code>Better</code> for 3 of 100 that were 2 points
+worse, 7 that were as good and 82 that were 10 points better. Of ten equal ones any got it in 8.</li>
+</ul>
+<nav class="ends" aria-label="Other guides">
+<a href="lora.html"><span>Next guide</span><strong>LoRA and QLoRA</strong></a>
+<a href="check-a-training.html"><span>Guide before</span><strong>Check a training</strong></a>
+</nav>
+<footer>
+<p>Last change on <time datetime="2027-01-02T11:49:27+07:00">2 January 2027</time>. <a href="keep-your-ai-up-to-date.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/keep-your-ai-up-to-date.md">correct it on GitHub</a>.</p>
+<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+</footer>
+</main>
+</div>
+</body>
+</html>
