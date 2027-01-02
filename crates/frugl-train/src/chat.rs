@@ -106,7 +106,7 @@ pub struct ToolCall {
 /// Qwen 3.6, Qwen 3.8, Qwen 4, Nemotron 3, Inkling 2 and NemoChonk Nano.
 const NO_TOOLS: &str = "frugl writes `tools`, `tool_calls` and the role \"tool\" only with the \
                         chat templates of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8, Qwen 4, \
-                        Nemotron 3, Inkling 2 and NemoChonk Nano. Take \
+                        Nemotron 3, Inkling 2 and Mistral 5 Nano. Take \
                         one of those models or leave this conversation out";
 
 /// Why pictures are refused with a template that has no text for them.
@@ -128,7 +128,7 @@ const KNOWN: &str = "frugl knows ChatML, as SmolLM2, Qwen2.5 Instruct and Qwen3-
                      Granite 3.3 and of OLMo 2 up to 13B, the headers of Llama 3 Instruct, \
                      the turns of Gemma 3, those of Gemma 4 with thinking off, the [INST] tokens of Mistral 7B Instruct v0.3 and \
                      the messages of Muse Glimmer 1.5 to the user. For a tekken.json of version v15, as that of \
-                     NemoChonk Nano, frugl has a template of its own";
+                     Mistral 5 Nano, frugl has a template of its own";
 
 /// Why a conversation is refused with Gemma 3's or Mistral's template,
 /// which raises an exception for it in transformers.

@@ -150,8 +150,6 @@ on a CUDA GPU 11.80 GiB in all, with 778.16 MiB for matmuls outside the arena an
   reply between `[THINK]` and `[/THINK]`.
 - **Use it in llama.cpp.** `frugl export nano.frugl --load nano.ck --gguf --base MODEL.gguf -o lora.gguf` writes the LoRA for
   `llama-server --lora`.
-- **A whole job.** [examples/mistral5](../examples/mistral5/one_t4.py) is a script for one T4 of a free Kaggle machine. It
-  plans, downloads, scores the model, trains it and scores it again.
 
 To train, go on as with the [next model](#plan-a-fine-tune-of-a-122b-model-on-one-gpu). Tests check the logits, the greedy tokens and the
 gradients of a small model of this kind against the draft for transformers.

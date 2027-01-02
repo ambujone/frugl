@@ -60,7 +60,7 @@ impl Table {
             if dtype == DType::Fp4 {
                 return format!(
                     "the weights do not fit in the memory, and frugl reads `{name}` in fp4 from \
-                     the disk only in training. Use a computer with more memory or --backend cuda"
+                     the disk only in training. Use a computer with more memory"
                 );
             }
             let of = if dtype.is_quantized() {
