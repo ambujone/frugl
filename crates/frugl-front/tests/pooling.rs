@@ -167,6 +167,18 @@ fn max_pool_keeps_negative_infinity() {
     assert_eq!(y, [f64::NEG_INFINITY, 1.0, 2.0, 3.0]);
 }
 
+/// A step over the whole image takes no memory for what is after it.
+#[test]
+fn a_long_stride_gives_one_window() {
+    for (name, want) in [("max_pool2d", 4.0), ("avg_pool2d", 2.5)] {
+        let src = format!(
+            "fn f(x: f32[1, 1, 3, 2]) -> f32[1, 1, 1, 1] {{ return {name}(x, 2, stride = 1000000000); }}"
+        );
+        let y = run(&src, &[1, 1, 3, 2], &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+        assert_eq!(y, [want], "{name}");
+    }
+}
+
 /// The default `avg_pool2d` is one reduction, whatever the size of its window.
 #[test]
 fn windows_side_by_side_are_one_reduction() {

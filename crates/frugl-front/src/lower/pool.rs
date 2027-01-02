@@ -84,6 +84,8 @@ impl Lowerer<'_> {
             );
         }
         let (hp, wp) = (padded[2], padded[3]);
+        // A longer step leaves the same one window and only adds padding.
+        let stride = stride.min(hp.max(wp));
         let (oh, ow) = ((hp - k) / stride + 1, (wp - k) / stride + 1);
         let need = |out: usize| (k - 1).checked_add(out.checked_mul(stride)?);
         let (Some(need_h), Some(need_w)) = (need(oh), need(ow)) else {
