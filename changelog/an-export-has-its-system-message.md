@@ -1,0 +1,1 @@
+- Take your model anywhere and get the same answers: the chat template of each `frugl export` has the system message that the model learned with and turns thinking off as in the training, so transformers and llama.cpp read the same tokens as `frugl chat` and nobody sends `system.txt` by hand. `frugl serve` adds it too.

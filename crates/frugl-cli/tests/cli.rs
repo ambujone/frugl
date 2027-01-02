@@ -8153,14 +8153,17 @@ fn export_writes_a_lora_as_a_gguf_file() {
             "wrote {lora}\nrun it: llama-server -m {whole} --lora {lora}\n"
         ))
     );
-    let (model, system) = (path("own/whole.gguf"), path("own/system.txt"));
+    let (model, jinja) = (path("own/whole.gguf"), path("lora.jinja"));
     assert_eq!(
         plain(stdout(export(&own, &lora, &[]))),
         plain(format!(
-            "wrote {lora}\nrun it: llama-server -m {model} --lora {lora}\n\
-             send it the text of {system} as the system message\n"
+            "wrote {lora}\nwrote {jinja}. its chat template has the system message that the model \
+             learned with, so nobody has to send it\nrun it: llama-server -m {model} --lora {lora} \
+             --jinja --chat-template-file {jinja}\n"
         ))
     );
+    let template = std::fs::read_to_string(&jinja).unwrap();
+    assert!(template.contains("\"Answer with one word.\""), "{template}");
     let b = std::fs::read(&lora).unwrap();
     let has = |text: &str| b.windows(text.len()).any(|w| w == text.as_bytes());
     assert!(has("adapter.lora.alpha") && has("blk.0.attn_q.weight.lora_a"));
@@ -14944,34 +14947,28 @@ fn a_new_version_keeps_the_test_of_the_last_one() {
     stdout(score(&["--last", "one"]));
     assert_eq!(log("one").matches(&line).count(), 1, "{}", log("one"));
 
-    // The model needs its system message in the folder of an export too.
-    for (file, more, system) in [
-        (
-            "whole/model.safetensors",
-            &["--merge-lora"][..],
-            "whole/system.txt",
-        ),
-        ("lora/adapter_model.safetensors", &[], "two/system.txt"),
+    // Whoever runs an export gives it only the question: its chat template has the
+    // system message that the model learned with.
+    let read = |file: &str| std::fs::read_to_string(dir.join(file)).unwrap();
+    let system = read("two/system.txt");
+    for (file, more) in [
+        ("whole/model.safetensors", &["--merge-lora"][..]),
+        ("lora/adapter_model.safetensors", &[]),
     ] {
         let mut frugl = Command::new(env!("CARGO_BIN_EXE_frugl"));
         frugl.current_dir(&dir).args(["export", "two", "-o", file]);
         let said = stdout(frugl.args(more).output().unwrap()).replace('\\', "/");
-        let line = format!("send it the text of {system} as the system message\n");
+        let to = file.split_once('/').unwrap().0;
+        let line = format!(
+            "wrote {to}/chat_template.jinja. its chat template has the system message that the \
+             model learned with, so nobody has to send it\n"
+        );
         assert!(said.ends_with(&line), "{said}");
-        let read = |file: &str| std::fs::read_to_string(dir.join(file)).unwrap();
-        assert_eq!(read(system), read("two/system.txt"));
-        // Another one of the user stays.
-        if system != "two/system.txt" {
-            std::fs::write(dir.join(system), "Mine.").unwrap();
-            let mut frugl = Command::new(env!("CARGO_BIN_EXE_frugl"));
-            frugl.current_dir(&dir).args(["export", "two", "-o", file]);
-            let said = stdout(frugl.args(more).output().unwrap()).replace('\\', "/");
-            assert!(
-                said.contains("text of two/system.txt as the system"),
-                "{said}"
-            );
-            assert_eq!(read(system), "Mine.");
-        }
+        let template = read(&format!("{to}/chat_template.jinja"));
+        let says = format!("\"content\": \"{}\"", system.replace('\n', "\\n"));
+        assert!(template.contains(&says), "{template}");
+        assert!(dir.join(to).join("tokenizer.json").is_file());
+        assert!(!dir.join(to).join("system.txt").exists());
     }
 
     // The folder knows its columns, so another table is asked by the same ones.
@@ -15163,7 +15160,7 @@ fn new_job_labels_trains_and_answers() {
     // Windows joins paths with a backslash.
     assert!(
         said.replace('\\', "/")
-            .contains(" Send the text of 'my job/system.txt' as the "),
+            .contains(" It gets the system message of 'my job/system.txt'."),
         "{said}"
     );
     let job = dir.join("my job");

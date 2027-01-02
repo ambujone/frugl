@@ -17,7 +17,7 @@ use frugl_front::Module;
 use frugl_ir::{DType, Node, NodeId, Op, Output};
 use frugl_train::json::Json;
 use frugl_train::{
-    Conversation, Message, Role, Source, Stop, Template, TokenSampling, Trainer, last_learned,
+    Conversation, Message, Role, Source, Stop, TokenSampling, Told, Trainer, last_learned,
     safetensors, write_bytes,
 };
 use std::collections::{HashMap, HashSet};
@@ -792,7 +792,7 @@ fn chats(
     let (Some(tk_path), Some(tk)) = (o.tokenizer, t.tokenizer()) else {
         return Err("predict needs --tokenizer with the tokenizer.json of the model".into());
     };
-    let template = Template::find(tk_path, tk)?;
+    let template = Told::find(tk_path, tk)?;
     let stops = template.stops(tk)?;
     let encoder = tk.encoder();
     let tokens = |r: &&str| encoder.encode(r).map_or(0, |t| t.len());

@@ -4,7 +4,7 @@
 use super::{Refusal, WEIGHTS};
 use crate::fit::{self, Room};
 use crate::hub::{self, Hub, Miss};
-use frugl_train::{Lora, NewOptions, Template, Tune};
+use frugl_train::{Lora, NewOptions, Told, Tune};
 use std::path::Path;
 
 /// The kinds of models that the page can train, as their names say them.
@@ -76,7 +76,7 @@ fn room(id: &mut String, bytes: &mut u64, limit: Option<u64>) -> Result<Room, Re
     };
     can_train_kind(&dir).map_err(|e| kind(id, &e, base))?;
     let text = frugl_train::template_text(&dir.join("tokenizer.json"));
-    match text.and_then(|t| t.as_deref().map(Template::known).transpose()) {
+    match text.and_then(|t| t.as_deref().map(Told::known).transpose()) {
         Ok(Some(_)) => {}
         Ok(None) => {
             return Err(Refusal::new(

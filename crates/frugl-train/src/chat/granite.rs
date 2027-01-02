@@ -8,7 +8,7 @@ const SYSTEM: [&str; 3] = [
     ".\nYou are Granite, developed by IBM.",
     " You are a helpful AI assistant.",
 ];
-const DATE: &str = "April 16, 2025";
+pub(super) const DATE: &str = "April 16, 2025";
 
 /// Whether `text`, whose string literals are `literals`, is this template.
 pub(super) fn is(text: &str, literals: &[String]) -> bool {

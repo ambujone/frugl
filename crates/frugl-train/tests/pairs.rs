@@ -89,7 +89,7 @@ fn trainer(name: &str, module: &frugl_front::Module, val: &str) -> Result<Traine
     std::fs::remove_dir_all(&dir).unwrap();
     let mut tr = tr?;
     tr.set_tokenizer(Tokenizer::parse_json(tokenizer_json(&[]).as_bytes()).unwrap())?;
-    tr.set_template(&Template::ChatMl { system: None })?;
+    tr.set_template(&Template::ChatMl { system: None }.into())?;
     Ok(tr)
 }
 

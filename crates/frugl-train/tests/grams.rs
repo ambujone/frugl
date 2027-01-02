@@ -232,7 +232,8 @@ fn every_batch_reads_its_own_rows() {
     let tk = chatml::tokenizer_json(&[("h", "i"), ("Ġ", "t"), ("e", "r")]);
     t.set_tokenizer(Tokenizer::parse_json(tk.as_bytes()).unwrap())
         .unwrap();
-    t.set_template(&Template::ChatMl { system: None }).unwrap();
+    t.set_template(&Template::ChatMl { system: None }.into())
+        .unwrap();
     let params = t.load_from(&dir.join("model.safetensors")).unwrap();
     let start = || RunOptions {
         from: Some(params.clone()),

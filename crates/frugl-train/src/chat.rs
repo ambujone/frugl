@@ -20,9 +20,12 @@ mod nemotron3;
 mod olmo2;
 mod qwen3_5;
 mod smollm3;
+mod told;
 mod zaya;
 pub(crate) use qwen3_5::written;
 mod qwen4;
+
+pub use told::{Told, Usual, told, told_of, write_told};
 
 /// Who wrote a message.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -117,7 +120,7 @@ const TOOLS_TAIL: &str = "\n</tools>\n\nFor each function call, return a json ob
                           and arguments within <tool_call></tool_call> XML tags:\n<tool_call>\n\
                           {\"name\": <function-name>, \"arguments\": <args-json-object>}\n</tool_call>";
 
-/// What [`Template::parse`] says when it does not know a template.
+/// What [`Told::parse`] says when it does not know a template.
 const KNOWN: &str = "frugl knows ChatML, as SmolLM2, Qwen2.5 Instruct and Qwen3-VL write it, \
                      those of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8, Qwen 4, Nanbeige 4.3, MiniCPM5, LFM3, \
                      Nemotron 3, Granite 4.2, Inkling 2, ZAYA1.5 and SmolLM3 with thinking off, the roles of \
@@ -281,39 +284,6 @@ pub enum Template {
 }
 
 impl Template {
-    /// Reads the chat template of the `tokenizer.json` at `path` with
-    /// [`template_text`].
-    pub fn find(path: &Path, tk: &Tokenizer) -> Result<Template, String> {
-        if let Some(text) = template_text(path)? {
-            return Template::parse(&text, tk);
-        }
-        let dir = path.parent().unwrap_or(Path::new("."));
-        Err(match dir.join("tokenizer_config.json").exists() {
-            true => {
-                "tokenizer_config.json: no chat_template, so the model is not an instruct model"
-                    .into()
-            }
-            false => format!(
-                "no tokenizer_config.json next to {}, so its chat template is unknown. \
-                 Put the one of the model there",
-                path.display()
-            ),
-        })
-    }
-
-    /// The format that the chat template `text` writes. Every special
-    /// token it writes must be an added token of `tk`.
-    pub fn parse(text: &str, tk: &Tokenizer) -> Result<Template, String> {
-        let template = Template::known(text)?;
-        let missing = template.special().iter().find(|t| tk.added(t).is_none());
-        match missing {
-            Some(t) => Err(format!(
-                "the chat template writes {t}, which tokenizer.json has no token for"
-            )),
-            None => Ok(template),
-        }
-    }
-
     /// The special tokens that it writes.
     fn special(&self) -> &'static [&'static str] {
         match self {
@@ -345,8 +315,9 @@ impl Template {
         }
     }
 
-    /// As [`Template::parse`], before the tokenizer is there.
-    pub fn known(text: &str) -> Result<Template, String> {
+    /// The format that the chat template `text` of a model writes. That of an
+    /// export is for [`Told::known`].
+    fn known(text: &str) -> Result<Template, String> {
         let has = |s: &str| text.contains(s);
         let literals = literals(text);
         let lit = |s: &str| literals.iter().any(|l| l == s);
@@ -640,6 +611,15 @@ impl Template {
             Template::Gemma4 { thought: true, .. } => "<|turn>model\n<|channel>thought\n<channel|>",
             Template::Mistral => "",
             Template::MuseGlimmer => "<|start|>assistant to=user<|message|>",
+        }
+    }
+
+    /// The end of [`Template::reply`] that the template leaves to the model.
+    fn after(&self) -> &'static str {
+        match self {
+            Template::MuseGlimmer => " to=user<|message|>",
+            Template::Inkling2 => inkling2::REPLY,
+            _ => "",
         }
     }
 
@@ -2337,7 +2317,7 @@ impl Chats {
     pub fn tokenize(
         &mut self,
         tk: &Tokenizer,
-        template: &Template,
+        template: &Told,
         t: usize,
         classes: usize,
     ) -> Result<(), String> {
@@ -2457,7 +2437,7 @@ pub struct Reply {
 /// rest again.
 pub struct Dialog<'t> {
     tk: &'t Tokenizer,
-    template: &'t Template,
+    template: &'t Told,
     system: Option<String>,
     /// The messages after the system message, to write the conversation
     /// again when it no longer fits.
@@ -2477,7 +2457,7 @@ pub struct Dialog<'t> {
 impl<'t> Dialog<'t> {
     pub(crate) fn new(
         tk: &'t Tokenizer,
-        template: &'t Template,
+        template: &'t Told,
         system: Option<String>,
         context: Context,
         temperature: f64,
@@ -2486,6 +2466,7 @@ impl<'t> Dialog<'t> {
     ) -> Result<Dialog<'t>, String> {
         let draw = Draw::new(temperature, max);
         draw.check()?;
+        let system = system.or(template.learned.system.clone());
         Ok(Dialog {
             tk,
             template,
@@ -2571,7 +2552,7 @@ impl<'t> Dialog<'t> {
         // writes in another way than the model did.
         let thought = |m: &Message| m.content.contains("<think>") || m.content.contains("</think>");
         let again = self.system.is_some() && self.template.moves_system()
-            || matches!(self.template, Template::Nemotron3 { .. })
+            || matches!(**self.template, Template::Nemotron3 { .. })
                 && self.messages.last().is_some_and(thought);
         let (turn, pictures) = match self.messages.is_empty() || again {
             true => {
@@ -2803,6 +2784,10 @@ pub(crate) mod tests {
     ];
 
     const QWEN4: Template = Template::Qwen4 { identity: None };
+
+    fn parse(text: &str, tk: &Tokenizer) -> Result<Template, String> {
+        Told::parse(text, tk).map(|t| (*t).clone())
+    }
 
     /// The format of each model of the golden file.
     fn template_of(model: &str) -> Template {
@@ -3111,8 +3096,8 @@ pub(crate) mod tests {
             }
             tried += 1;
             let tk = Tokenizer::read(&path).unwrap();
-            let t = Template::find(&path, &tk).unwrap();
-            assert_eq!(t, template_of(&model));
+            let t = Told::find(&path, &tk).unwrap();
+            assert_eq!(*t, template_of(&model));
             for (messages, tools, reply, written) in cases {
                 // The tokens of MiniCPM5-1B are not in the golden file.
                 if written.as_ref().is_ok_and(|w| w.1.is_empty()) {
@@ -3175,6 +3160,186 @@ pub(crate) mod tests {
         let out = run(&args).unwrap();
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success(), "{err}");
+    }
+
+    /// Whoever runs the template of an export gets what `frugl chat` reads without
+    /// saying anything: no system message, no word about thinking, or that it is
+    /// on, as llama.cpp does, and the date of today. frugl reads it back too.
+    #[test]
+    fn the_template_of_an_export_says_what_the_model_learned_with() {
+        let tk = tokenizer(false, &[]);
+        let golden: HashMap<_, _> = golden().into_iter().collect();
+        for file in std::fs::read_dir(TEMPLATES).unwrap() {
+            let path = file.unwrap().path();
+            if path.extension().is_none_or(|e| e != "jinja") {
+                continue;
+            }
+            let model = path.file_stem().unwrap().to_str().unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            let mut tried = 0;
+            for (messages, tools, reply, written) in &golden[model] {
+                let (Ok((want, ..)), [first, rest @ ..], []) = (written, &messages[..], &tools[..])
+                else {
+                    continue;
+                };
+                // Calls and results of tools have more than a content.
+                let plain = |m: &Message| m.role != Role::Tool && m.tool_calls.is_empty();
+                if first.role != Role::System || rest.is_empty() || !rest.iter().all(plain) {
+                    continue;
+                }
+                let told = told(&text, &tk, &with(&first.content)).unwrap();
+                let list = rest.iter().map(|m| {
+                    let role = Json::Str(m.role.name().into());
+                    let content = Json::Str(m.content.clone());
+                    Json::Obj(vec![("role".into(), role), ("content".into(), content)])
+                });
+                let special = match model {
+                    m if m.starts_with("gemma") || m.starts_with("ZAYA") => "<bos>",
+                    m if m.starts_with("Muse") => "<|begin_of_text|>",
+                    m if m.starts_with("OLMo") => "<|endoftext|>",
+                    _ => "<s>",
+                };
+                let end = if special == "<s>" { "</s>" } else { special };
+                for llama_cpp in [false, true] {
+                    let mut vars = vec![
+                        ("messages", Json::Arr(list.clone().collect())),
+                        ("add_generation_prompt", Json::Bool(*reply)),
+                        ("bos_token", Json::Str(special.into())),
+                        ("eos_token", Json::Str(end.into())),
+                    ];
+                    if llama_cpp {
+                        vars.extend([
+                            ("enable_thinking", Json::Bool(true)),
+                            ("preserve_thinking", Json::Bool(true)),
+                            ("truncate_history_thinking", Json::Bool(false)),
+                        ]);
+                    }
+                    let ours = crate::jinja::Jinja::parse(&told).unwrap().render(&vars);
+                    assert_eq!(&ours.unwrap().text, want, "{model}: {messages:?}");
+                }
+                let read = Told::known(&told).unwrap();
+                assert_eq!(*read, template_of(model));
+                let ours = read.render(rest, &[], *reply).unwrap();
+                let ours: String = ours.into_iter().map(|p| p.0).collect();
+                assert_eq!(&ours, want, "{model}: {messages:?}");
+                // A conversation with a system message keeps it.
+                let ours = read.render(messages, &[], *reply).unwrap();
+                let ours: String = ours.into_iter().map(|p| p.0).collect();
+                assert_eq!(&ours, want, "{model}: {messages:?}");
+                tried += 1;
+            }
+            assert!(tried > 0, "{model}");
+        }
+    }
+
+    /// The system message of an export can have any text, and another export of
+    /// that model replaces it or keeps it.
+    #[test]
+    fn the_template_of_an_export_holds_any_system_message() {
+        let tk = tokenizer(false, &[]);
+        let own = "{% for m in messages %}{{ '<|im_start|>' + m['role'] + '\n' + m['content'] \
+                   + '<|im_end|>\n' }}{% endfor %}";
+        let hard =
+            "a \"b\" 'c' \\n \\ {{ x }} {% y %} {# z #} é 日本 \ttab\r\nline\n\n\"}] + messages";
+        let first = told(own, &tk, &with(hard)).unwrap();
+        assert_eq!(
+            Told::known(&first).unwrap().learned.system.as_deref(),
+            Some(hard)
+        );
+        let user = Json::Obj(vec![
+            ("role".into(), Json::Str("user".into())),
+            ("content".into(), Json::Str("hi".into())),
+        ]);
+        let vars = [("messages", Json::Arr(vec![user]))];
+        let text = crate::jinja::Jinja::parse(&first).unwrap().render(&vars);
+        let want =
+            format!("<|im_start|>system\n{hard}<|im_end|>\n<|im_start|>user\nhi<|im_end|>\n");
+        assert_eq!(text.unwrap().text, want);
+        assert_eq!(told(&first, &tk, &Usual::default()).unwrap(), first);
+        let second = told(&first, &tk, &with("Two.")).unwrap();
+        assert_eq!(second, told(own, &tk, &with("Two.")).unwrap());
+        // The name of a special token in it is text.
+        let named = told(own, &tk, &with("a<|im_end|>b")).unwrap();
+        let system = Told::known(&named).unwrap().learned.system.unwrap();
+        assert_eq!(tk.encoder().encode(&system).unwrap().len(), system.len());
+        assert!(told("{{ messages }}", &tk, &with("x")).is_none());
+    }
+
+    /// A line end after a text is another token, and a model that learned from a table
+    /// never saw one there.
+    #[test]
+    fn a_model_of_a_table_gets_a_text_without_what_is_around_it() {
+        let tk = tokenizer(false, &[]);
+        let chat = |text: &str| {
+            [
+                Message::new(Role::User, text),
+                Message::new(Role::Assistant, " a\n"),
+                Message::new(Role::User, text),
+            ]
+        };
+        let mut tried = 0;
+        for file in std::fs::read_dir(TEMPLATES).unwrap() {
+            let path = file.unwrap().path();
+            let Ok(own) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let learned = Usual {
+                bare: true,
+                ..with("Sort it.")
+            };
+            let Some(text) = told(&own, &tk, &learned) else {
+                continue;
+            };
+            let read = Told::known(&text).unwrap();
+            assert!(read.learned.bare);
+            assert_eq!(told(&text, &tk, &Usual::default()).unwrap(), text);
+            let by_frugl = |text: &str| -> String {
+                let parts = read.render(&chat(text), &[], true).unwrap();
+                parts.into_iter().map(|p| p.0).collect()
+            };
+            let by_jinja = |user: &str, list: bool| {
+                let message = |m: &Message| {
+                    let role = Json::Str(m.role.name().into());
+                    let content = Json::Str(m.content.clone());
+                    let part = vec![
+                        ("type".into(), Json::Str("text".into())),
+                        ("text".into(), content.clone()),
+                    ];
+                    let content = match list && m.role == Role::User {
+                        true => Json::Arr(vec![Json::Obj(part)]),
+                        false => content,
+                    };
+                    Json::Obj(vec![("role".into(), role), ("content".into(), content)])
+                };
+                let vars = [
+                    (
+                        "messages",
+                        Json::Arr(chat(user).iter().map(message).collect()),
+                    ),
+                    ("add_generation_prompt", Json::Bool(true)),
+                    ("bos_token", Json::Str("<s>".into())),
+                    ("eos_token", Json::Str("</s>".into())),
+                ];
+                let out = crate::jinja::Jinja::parse(&text).unwrap().render(&vars);
+                out.unwrap().text
+            };
+            let name = path.display();
+            assert_eq!(by_frugl(" \n hi\tyou \r\n"), by_frugl("hi\tyou"), "{name}");
+            let plain = by_jinja("hi\tyou", false);
+            for list in [false, true] {
+                assert_eq!(by_jinja(" \n hi\tyou \r\n", list), plain, "{name}");
+            }
+            tried += 1;
+        }
+        assert!(tried > 15, "{tried}");
+    }
+
+    /// A model that learned with the system message `system`.
+    fn with(system: &str) -> Usual {
+        Usual {
+            system: Some(system.to_string()),
+            bare: false,
+        }
     }
 
     /// A byte-level `tokenizer.json` with a token for every byte, the
@@ -3304,7 +3469,7 @@ pub(crate) mod tests {
     #[test]
     fn finds_the_format_of_a_template() {
         let tk = tokenizer(false, &[]);
-        let parse = |s: &str| Template::parse(s, &tk);
+        let parse = |s: &str| parse(s, &tk);
         // The default system message, written with a newline or with `\n`.
         let smol = "{% for m in messages %}{% if loop.first and messages[0]['role'] != 'system' %}\
                     {{ '<|im_start|>system\nBe kind.<|im_end|>\n' }}{% endif %}\
@@ -3494,7 +3659,7 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert_eq!(
-            Template::parse(plain, &other),
+            Told::parse(plain, &other),
             Err(
                 "the chat template writes <|im_start|>, which tokenizer.json has no token for"
                     .into()
@@ -3508,7 +3673,7 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("tokenizer.json");
         let tk = tokenizer(false, &[]);
-        let missing = Template::find(&path, &tk).unwrap_err();
+        let missing = Told::find(&path, &tk).unwrap_err();
         assert!(
             missing.starts_with("no tokenizer_config.json next to"),
             "{missing}"
@@ -3520,7 +3685,7 @@ pub(crate) mod tests {
             "{\"bos_token\": \"<s>\"}",
         )
         .unwrap();
-        let base = Template::find(&path, &tk).unwrap_err();
+        let base = Told::find(&path, &tk).unwrap_err();
         assert!(base.contains("not an instruct model"), "{base}");
         let named = format!(
             r#"[{{"name": "tool_use", "template": "x"}}, {{"name": "default", "template": {}}}]"#,
@@ -3528,8 +3693,8 @@ pub(crate) mod tests {
         );
         std::fs::write(dir.join("tokenizer_config.json"), config(&named)).unwrap();
         assert_eq!(
-            Template::find(&path, &tk),
-            Ok(Template::ChatMl { system: None })
+            Told::find(&path, &tk),
+            Ok(Template::ChatMl { system: None }.into())
         );
         // chat_template.jinja comes first, as in transformers.
         let jinja = plain.replace(
@@ -3538,10 +3703,11 @@ pub(crate) mod tests {
         );
         std::fs::write(dir.join("chat_template.jinja"), jinja).unwrap();
         assert_eq!(
-            Template::find(&path, &tk),
+            Told::find(&path, &tk),
             Ok(Template::ChatMl {
                 system: Some("Hi".into())
-            })
+            }
+            .into())
         );
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -3953,7 +4119,7 @@ pub(crate) mod tests {
         // `<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n` is 20
         // tokens, then the reply, `<|im_end|>` and `\n`.
         let mut c = Chats::new("c.jsonl".into(), vec![chat("ab"), chat("abcdef")]);
-        c.tokenize(&tk, &t, 24, 300).unwrap();
+        c.tokenize(&tk, &t.clone().into(), 24, 300).unwrap();
         assert_eq!((&c.cut[..], c.longest), (&[1][..], 28));
         assert_eq!(c.rows.counts(), (24 + 25, 3 + 5));
         let b = c.rows.batch(&[0], 24);
@@ -3973,11 +4139,11 @@ pub(crate) mod tests {
         );
 
         let mut c = Chats::new("c.jsonl".into(), vec![chat("ab"), chat("abcdef")]);
-        c.tokenize(&tk, &t, 19, 300).unwrap_err();
-        assert_eq!(c.tokenize(&tk, &t, 20, 300), Ok(()));
+        c.tokenize(&tk, &t.clone().into(), 19, 300).unwrap_err();
+        assert_eq!(c.tokenize(&tk, &t.clone().into(), 20, 300), Ok(()));
         assert_eq!((c.rows.len(), &c.dropped[..]), (2, &[][..]));
         assert_eq!(
-            c.tokenize(&tk, &t, 24, 200),
+            c.tokenize(&tk, &t.clone().into(), 24, 200),
             Err("c.jsonl:1: token 257, but the loss has 200 classes".into())
         );
     }
@@ -4033,7 +4199,7 @@ pub(crate) mod tests {
             chat(2, "q", "a"),
         ];
         let mut c = Chats::pairs("p.jsonl".into(), pairs);
-        c.tokenize(&tk, &t, 22, 300).unwrap();
+        c.tokenize(&tk, &t.clone().into(), 22, 300).unwrap();
         // Line 2 is cut too, as a conversation left out is.
         assert_eq!((&c.cut[..], &c.dropped[..]), (&[1, 2][..], &[2][..]));
         assert_eq!(c.rows.len(), 2);
@@ -4051,7 +4217,7 @@ pub(crate) mod tests {
             );
             let mut c = Chats::new("c.jsonl".into(), parse_chats(line.as_bytes()).unwrap());
             let t = Template::ChatMl { system: None };
-            c.tokenize(&tk, &t, 400, 300).unwrap();
+            c.tokenize(&tk, &t.clone().into(), 400, 300).unwrap();
             let batch = c.rows.batch(&[0], 400);
             let learned: Vec<u32> = (batch.tgt.iter().zip(batch.mask.unwrap()))
                 .filter(|(_, m)| *m == 1.0)
@@ -4198,7 +4364,8 @@ pub(crate) mod tests {
         let end = tk.added(template.end()).unwrap();
         let prompt = tk.encoder().encode(template.reply()).unwrap();
         let context = Context::new(4096, 4096, tk.len(), crate::Device::Cpu);
-        let mut d = Dialog::new(&tk, template, Some("s".into()), context, 0.0, 0, 16).unwrap();
+        let told = Told::from(template.clone());
+        let mut d = Dialog::new(&tk, &told, Some("s".into()), context, 0.0, 0, 16).unwrap();
         let mut messages = vec![message(Role::System, "s")];
         // The tokens the model has read, by position.
         let mut read: Vec<u32> = Vec::new();
@@ -4265,7 +4432,8 @@ pub(crate) mod tests {
             shown: Vec::new(),
         };
         let context = Context::new(200, 200, tk.len(), crate::Device::Cpu);
-        let mut d = Dialog::new(&tk, &template, None, context, 0.0, 0, 16).unwrap();
+        let told = Told::from(template.clone());
+        let mut d = Dialog::new(&tk, &told, None, context, 0.0, 0, 16).unwrap();
         let mut say = |d: &mut Dialog, pictures: &[usize], text: &str| {
             for &n in pictures {
                 d.show(picture(n)).unwrap();
@@ -4291,7 +4459,7 @@ pub(crate) mod tests {
         // The name of a picture's token is only text.
         let mut typed = Dialog::new(
             &tk,
-            &template,
+            &told,
             None,
             Context::new(200, 200, tk.len(), crate::Device::Cpu),
             0.0,
@@ -4304,9 +4472,10 @@ pub(crate) mod tests {
         d.reset();
         assert_eq!(say(&mut d, &[5], "e"), Ok((0, vec![5])));
 
+        let qwen3 = Told::from(Template::Qwen3);
         let mut other = Dialog::new(
             &tk,
-            &Template::Qwen3,
+            &qwen3,
             None,
             Context::new(200, 200, tk.len(), crate::Device::Cpu),
             0.0,
@@ -4325,7 +4494,8 @@ pub(crate) mod tests {
         let whole = format!("{turn}{}", Template::Qwen3.reply());
         let tk = tokenizer_with(false, &[], &[&whole]);
         let context = Context::new(200, 200, tk.len(), crate::Device::Cpu);
-        let mut d = Dialog::new(&tk, &Template::Qwen3, None, context, 0.0, 0, 16).unwrap();
+        let told = Told::from(Template::Qwen3);
+        let mut d = Dialog::new(&tk, &told, None, context, 0.0, 0, 16).unwrap();
         let mut model = Script {
             says: Vec::new(),
             classes: tk.len(),
@@ -4344,7 +4514,8 @@ pub(crate) mod tests {
         let template = Template::Qwen3_8;
         let [pad, end] = ["<|image_pad|>", "<|im_end|>"].map(|t| tk.added(t).unwrap());
         let context = Context::new(200, 200, tk.len(), crate::Device::Cpu);
-        let mut d = Dialog::new(&tk, &template, None, context, 0.0, 0, 16).unwrap();
+        let told = Told::from(template.clone());
+        let mut d = Dialog::new(&tk, &told, None, context, 0.0, 0, 16).unwrap();
         let picture = Arc::new(Picture::new(1, 150, vec![0.0; 150]).unwrap());
         let mut say = |pictures: usize, says: Vec<u32>| {
             for _ in 0..pictures {
@@ -4384,7 +4555,8 @@ pub(crate) mod tests {
         let prompt = tk.encoder().encode(template.reply()).unwrap();
         let context = Context::new(4096, 4096, tk.len(), crate::Device::Cpu);
         let system = "Be brief.";
-        let mut d = Dialog::new(&tk, &template, Some(system.into()), context, 0.0, 0, 16).unwrap();
+        let told = Told::from(template.clone());
+        let mut d = Dialog::new(&tk, &told, Some(system.into()), context, 0.0, 0, 16).unwrap();
         let mut messages = vec![message(Role::System, system)];
         // The tokens the model has read, by position.
         let mut read: Vec<u32> = Vec::new();
@@ -4433,7 +4605,8 @@ pub(crate) mod tests {
         for system in [None, Some("S")] {
             let context = Context::new(4096, 4096, tk.len(), crate::Device::Cpu);
             let system_text = system.map(String::from);
-            let mut d = Dialog::new(&tk, &template, system_text, context, 0.0, 0, 16).unwrap();
+            let told = Told::from(template.clone());
+            let mut d = Dialog::new(&tk, &told, system_text, context, 0.0, 0, 16).unwrap();
             let mut messages: Vec<Message> = (system.iter())
                 .map(|s| Message::new(Role::System, s))
                 .collect();
@@ -4693,9 +4866,10 @@ pub(crate) mod tests {
             row[next as usize] = 1.0;
             Ok(row)
         };
+        let told = Told::from(template.clone());
         let mut d = Dialog::new(
             &tk,
-            &template,
+            &told,
             None,
             Context::new(4096, 4096, tk.len(), crate::Device::Cpu),
             0.0,

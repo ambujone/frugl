@@ -2533,14 +2533,15 @@ impl Trainer {
     /// updates, merged as [`Trainer::write_merged`] merges them. The model
     /// must be a Llama, Qwen2.5, Qwen3, Qwen3 MoE, Qwen 3.5 or Gemma 3. The
     /// matrices are stored as `weights` says, with q4 in blocks of 5 or 4 bits
-    /// per value.
+    /// per value. The chat template writes `system` for a conversation without a
+    /// system message.
     /// `trained` are the weights that the model was trained with. Params that
     /// are in a file are read, merged and written one tensor after another.
     pub fn write_gguf(
         &self,
         params: &mut Params,
         merge: bool,
-        model: &Path,
+        (model, learned): (&Path, &crate::Usual),
         path: &Path,
         weights: Weights,
         trained: Weights,
@@ -2571,7 +2572,8 @@ impl Trainer {
             base: self.named_tensors(&read, &updates, stored, false),
             reads: self.named_reads(&read, &updates),
         });
-        let rounded = crate::hf::write_gguf(path, model, &tensors, weights, small.as_ref())?;
+        let rounded =
+            crate::hf::write_gguf(path, model, &tensors, weights, small.as_ref(), learned)?;
         Ok(Gguf {
             merged: self.merged_lines(&updates),
             rounded,

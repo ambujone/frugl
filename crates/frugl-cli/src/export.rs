@@ -89,10 +89,10 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
     let lora = gguf && !ollama && !merge && source_model(path, m, false).is_none();
     let lora = source_model(path, m, true).filter(|_| lora);
     if lora.is_some() {
-        if modelfile.is_some() || system.is_some() || check.is_some() || weights.is_some() {
+        if modelfile.is_some() || check.is_some() || weights.is_some() {
             return Err(
-                "--gguf writes only the LoRA here, and --modelfile, --system, --check and \
-                 --weights go with the whole model. Add --merge-lora"
+                "--gguf writes only the LoRA here, and --modelfile, --check and --weights go with \
+                 the whole model. Add --merge-lora"
                     .into(),
             );
         }
@@ -136,8 +136,10 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
     if modelfile.is_some() && !gguf {
         return Err("--modelfile goes with --gguf".into());
     }
-    if system.is_some() && modelfile.is_none() {
-        return Err("--system goes with --ollama or --modelfile".into());
+    if system.is_some() && hf {
+        return Err(
+            "--system does not go with --hf-gpt2, whose files have no chat template".into(),
+        );
     }
     if check.is_some() && !gguf {
         return Err("--check goes with --gguf".into());
@@ -169,14 +171,17 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
         return Err("--modelfile and -o name the same file".into());
     }
     let t = o.trainer(path, src, m, false)?;
-    // The Modelfile has it for Ollama, and no other file has a place for it.
-    let system_file = crate::serve::job_system(Path::new(path));
-    let send = |file: &Path| {
-        format!(
-            "send it the text of {} as the system message",
-            file.display()
-        )
-    };
+    // The model of `frugl new` learned with its own system message, which the
+    // chat template of each export writes.
+    if let Some(file) = crate::serve::job_system(Path::new(path)) {
+        check_links(dir_of(&file), ["system.txt"])?;
+        std::fs::read_to_string(&file).map_err(|e| file_error(&file, &e))?;
+    }
+    let mut usual = crate::folder::learned_with(path);
+    if let Some(s) = system {
+        usual.system = Some(s.to_string());
+    }
+    let system = usual.system.as_deref();
     let adapter = out.file_name().is_some_and(|f| f == frugl_train::PEFT_FILE);
     if adapter && !hf && !merge && !gguf {
         // PEFT reads a file of this name as an adapter, so it gets what
@@ -204,8 +209,39 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
         if let Some(note) = loops_note(path, src, m) {
             eprintln!("{note}");
         }
-        if let Some(file) = &system_file {
-            println!("{}", send(file));
+        // PEFT, vLLM and `frugl chat` take the tokenizer of the adapter's folder.
+        let dir = dir_of(out);
+        if let Some(model) = source_model(path, m, true).filter(|d| !same_file(d, dir)) {
+            check_links(&model, MODEL_META)?;
+            let old = MODEL_META.map(|name| std::fs::read(dir.join(name)).ok());
+            let mut copied = Vec::new();
+            for name in &MODEL_META[2..] {
+                let (from, to) = (model.join(name), dir.join(name));
+                if from.is_file() {
+                    let bytes = std::fs::read(&from).map_err(|e| file_error(&from, &e))?;
+                    frugl_train::write_own(&to, &bytes)?;
+                    copied.push(*name);
+                }
+            }
+            if !copied.is_empty() {
+                println!("copied {} from {}", list(&copied), model.display());
+            }
+            if frugl_train::write_told(&model, dir, &usual)? {
+                println!("{}", with_told(&dir.join("chat_template.jinja"), system));
+            }
+            // A person may have had files of another model there.
+            let other = |(name, old): (&&'static str, &Option<Vec<u8>>)| {
+                let new = std::fs::read(dir.join(name)).ok();
+                (old.is_some() && *old != new).then_some(*name)
+            };
+            let other: Vec<&str> = MODEL_META.iter().zip(&old).filter_map(other).collect();
+            if !other.is_empty() {
+                eprintln!(
+                    "note: {} had another {} before, which is replaced",
+                    dir.display(),
+                    list(&other)
+                );
+            }
         }
         return Ok(());
     }
@@ -233,14 +269,24 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
         t.write_gguf_adapter(&mut params, base, out)?;
         say(&format!("wrote {}", out.display()));
         let arg = |file: &Path| shell_arg(&file.display().to_string());
+        // The file of a LoRA has no place for a chat template.
+        let template = out.with_file_name(stem(out) + ".jinja");
+        let from = source_model(path, m, true).filter(|_| !stream);
+        let text = match &from {
+            Some(model) => frugl_train::told_of(model, &usual)?,
+            None => None,
+        };
+        let mut more = String::new();
+        if let Some(text) = text {
+            frugl_train::write_own(&template, text.as_bytes())?;
+            say(&with_told(&template, system));
+            more = format!(" --jinja --chat-template-file {}", arg(&template));
+        }
         say(&format!(
-            "run it: llama-server -m {} --lora {}",
+            "run it: llama-server -m {} --lora {}{more}",
             arg(base),
             arg(out)
         ));
-        if let Some(system) = &system_file {
-            say(&send(system));
-        }
         return Ok(());
     }
     if gguf {
@@ -260,16 +306,6 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
                  --merge-lora{folder}"
             )
         })?;
-        // The model of `frugl new` learned with its own system message.
-        let own = system_file
-            .as_ref()
-            .filter(|_| modelfile.is_some() && system.is_none())
-            .map(|file| {
-                check_links(dir_of(file), ["system.txt"])?;
-                std::fs::read_to_string(file).map_err(|e| file_error(file, &e))
-            });
-        let own = own.transpose()?;
-        let system = system.or(own.as_deref());
         // The file for Ollama holds what they say.
         check_links(&model, MODEL_META)?;
         let modelfile = modelfile.as_deref().map(|path| {
@@ -305,14 +341,14 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
         // One tensor of it is in memory at a time.
         let trained = Weights::of(m);
         let mut params = t.open_from(load)?;
-        let gguf = t.write_gguf(&mut params, merge, &model, out, weights, trained)?;
+        let gguf = t.write_gguf(&mut params, merge, (&model, &usual), out, weights, trained)?;
         drop(params);
         for line in &gguf.merged {
             say(&format!("merged {line}"));
         }
         say(&format!("wrote {}", out.display()));
-        if let (Some(file), None) = (&system_file, &modelfile) {
-            say(&send(file));
+        if system.is_some() {
+            say(TOLD);
         }
         let loads = modelfile.as_ref().map(|m| m.0).filter(|_| ollama);
         if let Some((path, text)) = modelfile {
@@ -393,27 +429,33 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
                 config.display()
             );
         }
-        if let Some(file) = &system_file {
-            // The folder of the model may go to another computer.
-            let beside = dir_of(out).join("system.txt");
-            check_links(dir_of(file), ["system.txt"])?;
-            let text = std::fs::read(file).map_err(|e| file_error(file, &e))?;
-            // A file of the user stays as it is.
-            match std::fs::read(&beside) {
-                Ok(there) if there != text => say(&format!(
-                    "{}. {} has another one",
-                    send(file),
-                    beside.display()
-                )),
-                Ok(_) => say(&send(&beside)),
-                Err(_) => {
-                    frugl_train::write_own(&beside, &text)?;
-                    say(&send(&beside));
-                }
+        let dir = dir_of(out);
+        if same_file(&model, dir) {
+            // These files are also those of the model that it started from.
+            if let Some(file) = crate::serve::job_system(Path::new(path)) {
+                println!(
+                    "send it the text of {} as the system message. An export to another folder \
+                     has it in its chat template",
+                    file.display()
+                );
             }
+        } else if frugl_train::write_told(&model, dir, &usual)? {
+            println!("{}", with_told(&dir.join("chat_template.jinja"), system));
         }
     }
     Ok(())
+}
+
+/// What to say about an export whose model learned with a system message.
+const TOLD: &str = "its chat template has the system message that the model learned with, so nobody \
+                    has to send it";
+
+/// What to say about the chat template `file` of an export.
+fn with_told(file: &Path, system: Option<&str>) -> String {
+    match system {
+        Some(_) => format!("wrote {}. {TOLD}", file.display()),
+        None => format!("wrote {}", file.display()),
+    }
 }
 
 /// Whether `out` is no file in a folder, but a pipe, a device or the output of

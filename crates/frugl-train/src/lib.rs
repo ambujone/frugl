@@ -81,9 +81,9 @@ pub use agent::{AgentCalls, AgentEnd, AgentProcess, AgentRow, AgentRun, Agents};
 pub use answers::{Answers, SEPARATORS};
 pub use chat::{
     ALL_CONTEXT, Chats, Conversation, Dialog, End, Lead, Message, PREFERENCE, Prompt, Reply, Role,
-    Template, ToolCall, Utf8, last_learned, message_of, other_format, parse_chats, parse_pairs,
-    parse_prompts, parse_shown_chats, read_chats, read_conversations, read_prompts, template_text,
-    tools_of,
+    Template, Told, ToolCall, Usual, Utf8, last_learned, message_of, other_format, parse_chats,
+    parse_pairs, parse_prompts, parse_shown_chats, read_chats, read_conversations, read_prompts,
+    template_text, told, told_of, tools_of, write_told,
 };
 use checkpoint::Start;
 pub use checkpoint::{
@@ -2153,7 +2153,7 @@ impl Trainer {
     /// Makes the conversations of the data sources into tokens with the
     /// trainer's tokenizer and its chat `template`. Each batch row is one
     /// conversation, cut at `T + 1` tokens.
-    pub fn set_template(&mut self, template: &Template) -> Result<(), String> {
+    pub fn set_template(&mut self, template: &Told) -> Result<(), String> {
         let tk =
             (self.tokenizer.as_ref()).ok_or("conversations need a tokenizer to become tokens")?;
         let t = self.shape[1];
@@ -2556,7 +2556,7 @@ impl Trainer {
     /// generator seeded with `seed`. The model runs on `device`.
     pub fn dialog<'t>(
         &'t self,
-        template: &'t Template,
+        template: &'t Told,
         system: Option<String>,
         temperature: f64,
         seed: u64,

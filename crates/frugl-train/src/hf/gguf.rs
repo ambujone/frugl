@@ -86,7 +86,8 @@ pub(crate) struct Small<'a> {
 /// Writes the model whose tensors under Hugging Face's names are
 /// `tensors`, with the `config.json`, `tokenizer.json` and chat template
 /// in `dir`, to the GGUF file `path`, whose matrices are stored as `weights`
-/// says. q4 is Q5_0 and Q4_0 there. q8 and q4 need `small`. Returns the
+/// says. The chat template says what the model learned with, see
+/// [`crate::told`]. q4 is Q5_0 and Q4_0 there. q8 and q4 need `small`. Returns the
 /// tensors with less than f32, for [`Rounded::read`].
 pub(crate) fn write_gguf<'a, 'b: 'a>(
     path: &Path,
@@ -94,8 +95,15 @@ pub(crate) fn write_gguf<'a, 'b: 'a>(
     tensors: &'a [Out<'b>],
     weights: Weights,
     small: Option<&'a Small<'b>>,
+    learned: &crate::Usual,
 ) -> Result<Vec<Rounded>, String> {
     let (c, mut meta) = metadata(dir, true)?;
+    for (key, value) in &mut meta {
+        if let ("tokenizer.chat_template", Value::Str(text)) = (key.as_str(), value) {
+            let tk = Tokenizer::read(&dir.join("tokenizer.json"))?;
+            *text = crate::told(text, &tk, learned).unwrap_or(std::mem::take(text));
+        }
+    }
     // The numbers of llama.cpp's `llama_ftype`.
     let (finest, file_type) = match weights {
         Weights::F32 => (Stored::F32, 0),
@@ -2250,7 +2258,15 @@ pub(super) mod tests {
             base: hf_tensors(&base),
             reads: hf_tensors(&reads),
         };
-        let held = write_gguf(&path, &dir, &hf_tensors(&list), Weights::Q4, Some(&small)).unwrap();
+        let held = write_gguf(
+            &path,
+            &dir,
+            &hf_tensors(&list),
+            Weights::Q4,
+            Some(&small),
+            &crate::Usual::default(),
+        )
+        .unwrap();
         let f = parse(&std::fs::read(&path).unwrap());
         assert_eq!(f.get("general.file_type"), &Value::U32(8));
         let version = f.get("general.quantization_version");
@@ -2399,7 +2415,15 @@ pub(super) mod tests {
         let dir = model_dir("llama", LLAMA);
         let list = hf_model([8, 8, 6, 8, 4, 4], false, true);
         let path = dir.join("model.gguf");
-        write_gguf(&path, &dir, &hf_tensors(&list), Weights::F16, None).unwrap();
+        write_gguf(
+            &path,
+            &dir,
+            &hf_tensors(&list),
+            Weights::F16,
+            None,
+            &crate::Usual::default(),
+        )
+        .unwrap();
         let f = parse(&std::fs::read(&path).unwrap());
         let u32_ = |key: &str| match f.get(key) {
             Value::U32(n) => *n,
@@ -2515,7 +2539,15 @@ pub(super) mod tests {
         let dir = model_dir("qwen3", config);
         let list = hf_model([7, 8, 6, 16, 8, 8], true, false);
         let path = dir.join("model.gguf");
-        write_gguf(&path, &dir, &hf_tensors(&list), Weights::F16, None).unwrap();
+        write_gguf(
+            &path,
+            &dir,
+            &hf_tensors(&list),
+            Weights::F16,
+            None,
+            &crate::Usual::default(),
+        )
+        .unwrap();
         let f = parse(&std::fs::read(&path).unwrap());
         assert_eq!(f.get("general.architecture"), &Value::Str("qwen3".into()));
         assert_eq!(f.get("qwen3.attention.key_length"), &Value::U32(8));
@@ -2550,7 +2582,15 @@ pub(super) mod tests {
         let router = "model.layers.0.mlp.gate.weight".to_string();
         list.push((router, vec![3, 8], vec![0.1; 24]));
         let path = dir.join("model.gguf");
-        write_gguf(&path, &dir, &hf_tensors(&list), Weights::F16, None).unwrap();
+        write_gguf(
+            &path,
+            &dir,
+            &hf_tensors(&list),
+            Weights::F16,
+            None,
+            &crate::Usual::default(),
+        )
+        .unwrap();
         let f = parse(&std::fs::read(&path).unwrap());
         for (key, value) in [
             ("general.architecture", Value::Str("qwen3moe".into())),
@@ -2630,13 +2670,29 @@ pub(super) mod tests {
             })
             .to_vec();
         let path = dir.join("model.gguf");
-        let error = write_gguf(&path, &dir, &hf_tensors(&list), Weights::Bf16, None).err();
+        let error = write_gguf(
+            &path,
+            &dir,
+            &hf_tensors(&list),
+            Weights::Bf16,
+            None,
+            &crate::Usual::default(),
+        )
+        .err();
         assert_eq!(
             error.as_deref(),
             Some("`model.layers.1.unused` is not a tensor of a Qwen 3.5 model with this config")
         );
         list.pop();
-        write_gguf(&path, &dir, &hf_tensors(&list), Weights::Bf16, None).unwrap();
+        write_gguf(
+            &path,
+            &dir,
+            &hf_tensors(&list),
+            Weights::Bf16,
+            None,
+            &crate::Usual::default(),
+        )
+        .unwrap();
         let back = dir.join("back");
         std::fs::create_dir(&back).unwrap();
         let split = format!(
@@ -2648,10 +2704,26 @@ pub(super) mod tests {
         // llama.cpp has no name for any other pattern.
         let other = tokenizer.replace("(?i:'s|", "(?i:'x|");
         std::fs::write(dir.join("tokenizer.json"), other).unwrap();
-        let e = write_gguf(&path, &dir, &hf_tensors(&list), Weights::Bf16, None).unwrap_err();
+        let e = write_gguf(
+            &path,
+            &dir,
+            &hf_tensors(&list),
+            Weights::Bf16,
+            None,
+            &crate::Usual::default(),
+        )
+        .unwrap_err();
         assert!(e.contains("does not support the `Split` pattern"), "{e}");
         std::fs::write(dir.join("tokenizer.json"), tokenizer).unwrap();
-        write_gguf(&path, &dir, &hf_tensors(&list), Weights::Bf16, None).unwrap();
+        write_gguf(
+            &path,
+            &dir,
+            &hf_tensors(&list),
+            Weights::Bf16,
+            None,
+            &crate::Usual::default(),
+        )
+        .unwrap();
         let f = parse(&std::fs::read(&path).unwrap());
         for (key, value) in [
             ("general.architecture", Value::Str("qwen35".into())),
@@ -2764,7 +2836,15 @@ pub(super) mod tests {
                 assert_eq!(&st.read(&t).unwrap(), x, "{name}");
             }
             let again = dir.join("again.gguf");
-            write_gguf(&again, &back, &hf_tensors(&list), Weights::Bf16, None).unwrap();
+            write_gguf(
+                &again,
+                &back,
+                &hf_tensors(&list),
+                Weights::Bf16,
+                None,
+                &crate::Usual::default(),
+            )
+            .unwrap();
             assert!(std::fs::read(&again).unwrap() == bytes);
             // The same file again changes nothing, and a folder of another model stays.
             import_gguf(from, &back).unwrap();
@@ -2779,7 +2859,15 @@ pub(super) mod tests {
         let mut fine = list.clone();
         fine[4].2[5] = 4e-4 + 1e-7;
         let of_f16 = dir.join("f16.gguf");
-        write_gguf(&of_f16, &dir, &hf_tensors(&fine), Weights::F16, None).unwrap();
+        write_gguf(
+            &of_f16,
+            &dir,
+            &hf_tensors(&fine),
+            Weights::F16,
+            None,
+            &crate::Usual::default(),
+        )
+        .unwrap();
         import_gguf(&of_f16, &back).unwrap();
         let mut st = SafeTensors::open_index(&back.join("model.safetensors.index.json")).unwrap();
         let t = st.get(&fine[4].0).unwrap().clone();
@@ -2859,7 +2947,15 @@ pub(super) mod tests {
                 reads: Vec::new(),
             };
             let tensors = hf_tensors(&list);
-            let blocks = write_gguf(&path, &dir, &tensors, weights, Some(&small)).unwrap();
+            let blocks = write_gguf(
+                &path,
+                &dir,
+                &tensors,
+                weights,
+                Some(&small),
+                &crate::Usual::default(),
+            )
+            .unwrap();
             assert_eq!(blocks.len(), base.len());
             let f = parse(&std::fs::read(&path).unwrap());
             assert_eq!(f.tensor("blk.0.attn_qkv_gate.weight").2, kind);
@@ -2895,7 +2991,15 @@ pub(super) mod tests {
             list.push((name, vec![8], vec![0.5; 8]));
         }
         let path = dir.join("model.gguf");
-        write_gguf(&path, &dir, &hf_tensors(&list), Weights::F16, None).unwrap();
+        write_gguf(
+            &path,
+            &dir,
+            &hf_tensors(&list),
+            Weights::F16,
+            None,
+            &crate::Usual::default(),
+        )
+        .unwrap();
         let f = parse(&std::fs::read(&path).unwrap());
         assert_eq!(f.get("general.architecture"), &Value::Str("gemma3".into()));
         assert_eq!(f.get("gemma3.attention.sliding_window"), &Value::U32(16));
@@ -3003,7 +3107,15 @@ pub(super) mod tests {
         let mut list = hf_model([8, 8, 6, 8, 4, 4], false, true);
         let path = dir.join("model.gguf");
         assert_eq!(
-            write_gguf(&path, &dir, &hf_tensors(&list), Weights::F16, None).unwrap_err(),
+            write_gguf(
+                &path,
+                &dir,
+                &hf_tensors(&list),
+                Weights::F16,
+                None,
+                &crate::Usual::default()
+            )
+            .unwrap_err(),
             "the model has no tensor `model.layers.0.self_attn.q_proj.bias`"
         );
         for (name, n) in [("q", 8), ("k", 4), ("v", 4)] {
@@ -3011,7 +3123,15 @@ pub(super) mod tests {
             let name = format!("model.layers.0.self_attn.{name}_proj.bias");
             list.push((name, vec![n], bias));
         }
-        write_gguf(&path, &dir, &hf_tensors(&list), Weights::F16, None).unwrap();
+        write_gguf(
+            &path,
+            &dir,
+            &hf_tensors(&list),
+            Weights::F16,
+            None,
+            &crate::Usual::default(),
+        )
+        .unwrap();
         let f = parse(&std::fs::read(&path).unwrap());
         assert_eq!(f.get("general.architecture"), &Value::Str("qwen2".into()));
         assert_eq!(f.get("qwen2.block_count"), &Value::U32(1));
@@ -3034,6 +3154,7 @@ pub(super) mod tests {
                 &hf_tensors(list),
                 Weights::F16,
                 None,
+                &crate::Usual::default(),
             )
             .unwrap_err();
             assert!(!dir.join("model.gguf").exists());

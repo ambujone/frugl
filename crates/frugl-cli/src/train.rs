@@ -2828,7 +2828,7 @@ fn unlearned_end(
     let (true, Some(path), Some(tk)) = (t.has_chats(), tokenizer, t.tokenizer()) else {
         return Ok(None);
     };
-    let end = frugl_train::Template::find(path, tk)?.end();
+    let end = frugl_train::Told::find(path, tk)?.end();
     let Some(token) = tk.added(end) else {
         return Ok(None);
     };

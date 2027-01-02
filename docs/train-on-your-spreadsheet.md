@@ -170,8 +170,9 @@ words, such as customers with a plan and a fee, go to
 
 The first three jobs teach SmolLM2-135M-Instruct (269 MB) with LoRA. `--model`
 takes another model's id or directory. The model learns with the instruction in
-`system.txt` of the folder. `frugl predict` and `frugl chat` give it that one, so
-an app of your own has to send it too.
+`system.txt` of the folder. `frugl predict` and `frugl chat` give it that one. With
+[the newest code](install.md#the-newest-code) `frugl serve` and [each export](export.md) do so too and your
+app sends only the text. Before that it sends `system.txt` as the system message.
 
 **Stop and go on.** Ctrl-C, or `kill` for a run with `--detach`, ends the training and
 saves what the model learned. With `--save FILE.ck` frugl prints the

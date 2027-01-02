@@ -152,7 +152,7 @@ pub(super) fn scripted(replies: Vec<String>) -> Box<dyn Fn(&str) -> String> {
     })
 }
 
-fn scripted_model<'a>(tk: &'a Tokenizer, template: &'a Template) -> Model<'a> {
+fn scripted_model<'a>(tk: &'a Tokenizer, template: &'a Told) -> Model<'a> {
     Model {
         id: "any".into(),
         tk,
@@ -187,6 +187,7 @@ fn serves_a_script() {
         },
         _ => Template::Qwen3_5 { json: true },
     };
+    let template = Told::from(template);
     let model = scripted_model(&tk, &template);
     let other = Tokenizer::parse_json(&std::fs::read(&path).unwrap()).unwrap();
     let mut script = Script::new(other, &template, scripted(replies));
@@ -367,7 +368,10 @@ fn ask(
 /// A tool call that a JSON reply quotes stays text and is not run.
 #[test]
 fn a_call_inside_json_is_text() {
-    let (tk, template) = (tests::byte_tokenizer(), Template::Qwen3_5 { json: true });
+    let (tk, template) = (
+        tests::byte_tokenizer(),
+        Told::from(Template::Qwen3_5 { json: true }),
+    );
     let model = scripted_model(&tk, &template);
     let call = "<tool_call><function=add><parameter=a>7</parameter></function></tool_call>";
     let reply = format!(r#"{{"note": "{call}"}}"#);
@@ -416,7 +420,10 @@ fn replay(file: &std::path::Path) {
     else {
         panic!("{client}: no requests")
     };
-    let (tk, template) = (tests::byte_tokenizer(), Template::Qwen3_5 { json: true });
+    let (tk, template) = (
+        tests::byte_tokenizer(),
+        Told::from(Template::Qwen3_5 { json: true }),
+    );
     let model = scripted_model(&tk, &template);
     let replies = replies
         .iter()

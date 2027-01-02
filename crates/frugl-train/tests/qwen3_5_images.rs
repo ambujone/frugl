@@ -32,8 +32,8 @@ use frugl_train::json::Json;
 use frugl_train::safetensors::{self, Out};
 use frugl_train::{
     COptions, Context, Device, Draw, Feed, Logits, Lora, NewOptions, Picture, Placed, Rgb, Rng,
-    RunOptions, Saved, Source, Template, Tokenizer, Trainer, Tune, Vision, Weights, check_metal,
-    check_vulkan, default_cache, hf_image_program, hf_program,
+    RunOptions, Saved, Source, Template, Tokenizer, Told, Trainer, Tune, Vision, Weights,
+    check_metal, check_vulkan, default_cache, hf_image_program, hf_program,
 };
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -408,7 +408,7 @@ fn see_golden(t: &mut Trainer, file: &Path) -> Result<Vec<PathBuf>, String> {
         };
         v.see_interpreted::<f64>(&p, file).map(Arc::new)
     })?;
-    t.set_template(&Template::Qwen3_5 { json: false })?;
+    t.set_template(&Template::Qwen3_5 { json: false }.into())?;
     Ok(read)
 }
 
@@ -820,7 +820,7 @@ fn gradients_on_pages_with_a_model_of_the_hub_match_transformers() {
         let mut t = Trainer::with_weights(&m, &data, None, Weights::Bf16).unwrap();
         let tokenizer = dir.join("tokenizer.json");
         let tk = Tokenizer::read(&tokenizer).unwrap();
-        let template = Template::find(&tokenizer, &tk).unwrap();
+        let template = Told::find(&tokenizer, &tk).unwrap();
         t.set_tokenizer(tk).unwrap();
         t.see_pictures(|path| {
             let (rgb, store) = (&pictures[path], Weights::Bf16);

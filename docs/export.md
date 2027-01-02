@@ -229,7 +229,10 @@ The Modelfile has the chat format that `frugl chat` uses, the tokens that end a
 reply there and the same temperature, 0.2. `--modelfile FILE` writes it to
 another place, also with `--gguf`. `--system TEXT` adds a system message for
 every chat that has none. A model of `frugl new --job` gets the one in its
-`system.txt` without that. For Gemma 3 it goes in the first message of the user,
+`system.txt` without that. With [the newest code](install.md#the-newest-code) the chat
+template that `frugl export FOLDER` writes has it too, so transformers and llama.cpp
+get the same tokens as `frugl chat`. A model that learned from a table gets a text
+there without the spaces and line ends around it, as it learned. For Gemma 3 it goes in the first message of the user,
 as in the model's own template. With only a `FROM` line Ollama picks the format
 itself and the answers differ: it leaves out the system message that SmolLM2's
 format starts with, lets Qwen3 think before it answers and gives Llama 3.2

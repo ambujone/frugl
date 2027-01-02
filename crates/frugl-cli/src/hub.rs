@@ -943,7 +943,7 @@ fn check(id: &str, dir: &Path, split: bool, need: Need) -> Result<(), String> {
     if need == Need::Text || need == Need::All && base() {
         return Ok(());
     }
-    frugl_train::Template::find(&path, &tk)
+    frugl_train::Told::find(&path, &tk)
         .map(|_| ())
         .map_err(|e| format!("{id}: {e}"))
 }

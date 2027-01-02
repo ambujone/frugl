@@ -5,7 +5,7 @@
 //! and tells Llama 3 today's date. So the Modelfile says what [`Template`]
 //! writes, in the template language of Go.
 
-use crate::{Message, Role, Template, Tokenizer};
+use crate::{Message, Role, Template, Tokenizer, Told};
 use std::path::Path;
 
 /// What Ollama writes in the place of a message.
@@ -26,7 +26,7 @@ pub fn modelfile(
 ) -> Result<String, String> {
     let path = dir.join("tokenizer.json");
     let tk = Tokenizer::read(&path)?;
-    let template = Template::find(&path, &tk)?;
+    let template = Told::find(&path, &tk)?;
     // Ollama writes the first token itself if the tokenizer does.
     let first = match tk.around() {
         Some((before, _)) => tk.decode(before),
@@ -38,7 +38,7 @@ pub fn modelfile(
     // Without this Ollama 0.40.23 writes the format of Qwen3 and Llama 3
     // itself and does not read the TEMPLATE.
     text += "PARSER passthrough\n";
-    if let Some(s) = system {
+    if let Some(s) = system.or(template.learned.system.as_deref()) {
         text += &format!("SYSTEM {}\n", quoted(s)?);
     }
     // All that end a reply in `frugl chat`.
