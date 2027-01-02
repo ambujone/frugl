@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Builds the page of this folder, serves it on this computer and opens it.
 
-    python3 examples/tab/start.py          # a model with 35 billion parameters
-    python3 examples/tab/start.py small    # one with 0.6 billion, which is there in minutes
+    python3 examples/tab/start.py        # a model with 0.6 billion parameters
+    python3 examples/tab/start.py big    # one with 35 billion, a download of 71.9 GB
 
 The first page says if this computer is enough and has the button that starts the download. The model goes to
 the folder tab-NAME here, so the next start opens the page at once. Ctrl-C ends it.
@@ -180,7 +180,7 @@ class Handler(SimpleHTTPRequestHandler):
 
 
 def main():
-    kind = sys.argv[1] if len(sys.argv) > 1 else "big"
+    kind = sys.argv[1] if len(sys.argv) > 1 else "small"
     if kind not in MODELS or len(sys.argv) > 2:
         sys.exit(__doc__)
     try:
