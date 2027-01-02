@@ -565,9 +565,9 @@ mod common;
 #[cfg(test)]
 #[path = "../tests/common/finetuned.rs"]
 mod finetuned;
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "../../frugl-codegen-c/tests/support/tools.rs"]
-mod tools;
+pub(crate) mod tools;
 
 #[cfg(test)]
 mod tests {

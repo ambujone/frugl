@@ -1312,6 +1312,8 @@ impl RunOptions<'_> {
 
 /// The result of [`Trainer::run`].
 pub struct Run<F> {
+    /// The loss of each step, or that of a further `step` block if it is NaN. It
+    /// is 0 before the first block ran.
     pub losses: Vec<f64>,
     /// The trained params and optimizer state.
     pub env: Env<F>,
@@ -1896,7 +1898,7 @@ impl Trainer {
             return self.train_grpo(engine, o, done, g, log);
         }
         let mut batches = self.batches(o.seed, done);
-        let mut losses = Vec::new();
+        let (mut losses, mut known) = (Vec::new(), false);
         let mut times = Vec::new();
         if let Some(b) = o.batch {
             self.check_batch(b, self.accumulate)?;
@@ -1974,7 +1976,9 @@ impl Trainer {
             let loss = loss?;
             let named = engine.named();
             times.push(time);
-            let worst = self.worst(loss, &named);
+            // A run that goes on may wait for the first loss of its first block.
+            known |= self.has_loss(k);
+            let worst = self.worst(if known { loss } else { 0.0 }, &named);
             losses.push(worst);
             let (val, sample) = self.evaluate(engine, k, o.sample)?;
             log(&Log {

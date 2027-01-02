@@ -11,7 +11,7 @@ use crate::{
     Inputs, LOGITS, Trainer, Weights, dropout, dtypes, set_scalar, step_options, store, templates,
 };
 use frugl_autodiff::{StepOptions, build_template_step_with};
-use frugl_front::{LOG, Module, Train, When};
+use frugl_front::{KEEP, LOG, Module, Train, When};
 use frugl_interp::{Env, Float};
 use frugl_ir::{Graph, NodeId, Op, Persistent, StateInfo};
 use frugl_plan::FitError;
@@ -240,6 +240,18 @@ pub(crate) fn without_int8(mut e: FitError) -> FitError {
 }
 
 /// Whether the state `name` is one that a `state NAME: TYPE` line declares.
+/// Whether `s` only carries a value between the graphs of one step, which writes
+/// it before it reads it.
+pub(crate) fn is_carried(s: &StateInfo) -> bool {
+    s.param.is_none() && s.name.contains(KEEP)
+}
+
+/// Whether a checkpoint leaves `s` out, as no step reads what the one before it
+/// left there.
+pub(crate) fn unsaved(s: &StateInfo) -> bool {
+    frugl_autodiff::is_sum(s) || is_carried(s)
+}
+
 pub(crate) fn is_own(name: &str) -> bool {
     !name.contains('.')
 }

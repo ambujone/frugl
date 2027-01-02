@@ -31,3 +31,8 @@ pub fn write(path: &Path, tensors: &[Raw]) {
     file.extend(data);
     std::fs::write(path, file).unwrap();
 }
+
+pub fn i32s(name: &str, values: &[i32]) -> Raw {
+    let bytes = values.iter().flat_map(|x| x.to_le_bytes()).collect();
+    (name.into(), "I32", vec![values.len()], bytes)
+}
