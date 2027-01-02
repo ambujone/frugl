@@ -47,4 +47,6 @@ include = [
   { path = "docs/skills/frugl/SKILL.md", format = "sdist" },
   { path = "docs/skills/frugl/model.md", format = "sdist" },
   { path = "examples/**/*", format = "sdist" },
+  { path = "LICENSE", format = "sdist" },
+  { path = "NOTICE.md", format = "sdist" },
 ]

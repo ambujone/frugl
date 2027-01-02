@@ -12111,25 +12111,28 @@ echo "$@" >> "$0.log"
 
 /// A double click opens the page and a second one opens the same page. Only this computer
 /// gets to it and no other website, and stopping it on the page leaves nothing.
-#[cfg(unix)]
 #[test]
 fn a_double_click_opens_a_page_for_this_computer_only() {
     use std::io::{BufRead, Read, Write};
     let dir = std::env::temp_dir().join(format!("frugl-cli-click-{}", std::process::id()));
     let home = dir.join("J\u{f6}rg M");
     std::fs::create_dir_all(&home).unwrap();
+    #[cfg(unix)]
     let opened = dir.join("opened");
+    #[cfg(unix)]
     for name in ["open", "xdg-open"] {
         let line = format!("echo \"$1\" >> '{}'", opened.display());
         fake_program(&dir.join("bin"), name, &line);
     }
     // The name of the download is all that differs.
-    let program = dir.join("frugl-app");
-    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_frugl"), &program).unwrap();
+    let program = dir.join(format!("frugl-app{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(env!("CARGO_BIN_EXE_frugl"), &program).unwrap();
     let click = || {
         let mut c = Command::new(&program);
-        c.env("HOME", &home)
-            .env("PATH", path_with(&dir.join("bin")));
+        c.env("HOME", &home).env("USERPROFILE", &home);
+        // Windows finds rundll32 before the PATH, so there it is not faked.
+        #[cfg(unix)]
+        c.env("PATH", path_with(&dir.join("bin")));
         c.env("XDG_CACHE_HOME", dir.join("cache"));
         c.env("HF_ENDPOINT", "http://127.0.0.1:9");
         c.stdin(std::process::Stdio::null());
@@ -12187,10 +12190,13 @@ fn a_double_click_opens_a_page_for_this_computer_only() {
         second.contains(&format!("already running at {url}")),
         "{second}"
     );
-    let start = std::time::Instant::now();
-    while std::fs::read_to_string(&opened).unwrap_or_default() != format!("{url}\n{url}\n") {
-        assert!(start.elapsed().as_secs() < 10);
-        std::thread::sleep(std::time::Duration::from_millis(50));
+    #[cfg(unix)]
+    {
+        let start = std::time::Instant::now();
+        while std::fs::read_to_string(&opened).unwrap_or_default() != format!("{url}\n{url}\n") {
+            assert!(start.elapsed().as_secs() < 10);
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
     }
     let answer = ask("POST /api/quit", &format!("{host}{token}"));
     assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
