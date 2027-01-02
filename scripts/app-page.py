@@ -182,7 +182,7 @@ INDEX = [
     ("""<footer>
   <p id="running"></p>
   <p class="actions"><button class="button" type="button" id="quit">Stop frugl</button></p>
-  <p>All it makes is in the folder <b id="dir"></b>. frugl never deletes your files.</p>
+  <p>All it makes is in the folder <b id="dir"></b>. frugl never deletes your files. <a href="licenses.txt" target="_blank">Licenses</a></p>
 </footer>""", OWN),
 ]
 

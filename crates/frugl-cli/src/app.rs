@@ -53,6 +53,10 @@ const PORTS: u16 = 10;
 /// started ends. A browser lets a page in the background speak once a minute.
 const QUIET: u32 = 300;
 
+/// Set for the process that serves the page of the app for macOS.
+#[cfg(target_os = "macos")]
+const OF_ITS_OWN: &str = "FRUGL_CLICKED";
+
 /// The first rows of a table that the page shows.
 const SHOWN: usize = 5;
 
@@ -131,6 +135,14 @@ const SUGGESTED: &[(&str, u64)] = &[
 const INDEX: &str = include_str!("app/page/index.html");
 const STYLE: &str = include_str!("app/page/style.css");
 const SCRIPT: &str = include_str!("app/page/app.js");
+
+/// The download for people without a terminal is the program alone, so it has its license
+/// and those of others in it.
+const LICENSES: &str = concat!(
+    include_str!("../../../LICENSE"),
+    "\n",
+    include_str!("../../../NOTICE.md")
+);
 
 /// The examples on the page: what the page calls each, the name of its file
 /// and the file. The first has short answers, which are right or wrong.
@@ -337,6 +349,19 @@ pub fn was_clicked() -> bool {
 /// Opens the page after a double click. Without a terminal an error goes to a text file
 /// that opens, as nobody would see it else.
 pub fn by_click() -> ExitCode {
+    // macOS does not start an app again that still runs, so a second double click would do
+    // nothing. This one ends at once and the page comes from a process of its own.
+    #[cfg(target_os = "macos")]
+    if !std::io::stdout().is_terminal() && std::env::var_os(OF_ITS_OWN).is_none() {
+        let own = std::env::current_exe().and_then(|exe| {
+            let mut c = Command::new(exe);
+            c.env(OF_ITS_OWN, "1").stdin(Stdio::null());
+            c.stdout(Stdio::null()).stderr(Stdio::null()).spawn()
+        });
+        if own.is_ok() {
+            return ExitCode::SUCCESS;
+        }
+    }
     let Err(e) = start(&[], true) else {
         return ExitCode::SUCCESS;
     };
@@ -717,6 +742,7 @@ impl App {
                 return Ok(Answer::Page("text/html", page));
             }
             ("GET", "/style.css") => return Ok(Answer::Page("text/css", STYLE.into())),
+            ("GET", "/licenses.txt") => return Ok(Answer::Page("text/plain", LICENSES.into())),
             ("GET", "/app.js") => return Ok(Answer::Page("text/javascript", SCRIPT.into())),
             ("GET", "/api/state") => {}
             ("POST", "/api/examples") => {
