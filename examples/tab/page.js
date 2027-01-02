@@ -157,7 +157,7 @@ async function run(what) {
   try {
     await what();
   } catch (e) {
-    say(e.name === "AbortError" ? "The graphics chip stopped. What it learned up to the last step is kept: press Learn to go on." : e.message);
+    say(e.name === "AbortError" ? "The graphics chip stopped. What it learned up to the last step is kept: press Learn to go on." : e.name === "LossError" ? "The model cannot learn this text: its loss is not a number. Press Learn with another text." : e.message);
     model?.close();
     model = undefined;
   }
