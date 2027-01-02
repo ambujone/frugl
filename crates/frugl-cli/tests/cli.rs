@@ -12077,6 +12077,100 @@ echo "$@" >> "$0.log"
     app.end(&dir);
 }
 
+/// A double click opens the page and a second one opens the same page. Only this computer
+/// gets to it and no other website, and stopping it on the page leaves nothing.
+#[cfg(unix)]
+#[test]
+fn a_double_click_opens_a_page_for_this_computer_only() {
+    use std::io::{BufRead, Read, Write};
+    let dir = std::env::temp_dir().join(format!("frugl-cli-click-{}", std::process::id()));
+    let home = dir.join("J\u{f6}rg M");
+    std::fs::create_dir_all(&home).unwrap();
+    let opened = dir.join("opened");
+    for name in ["open", "xdg-open"] {
+        let line = format!("echo \"$1\" >> '{}'", opened.display());
+        fake_program(&dir.join("bin"), name, &line);
+    }
+    // The name of the download is all that differs.
+    let program = dir.join("frugl-app");
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_frugl"), &program).unwrap();
+    let click = || {
+        let mut c = Command::new(&program);
+        c.env("HOME", &home)
+            .env("PATH", path_with(&dir.join("bin")));
+        c.env("XDG_CACHE_HOME", dir.join("cache"));
+        c.env("HF_ENDPOINT", "http://127.0.0.1:9");
+        c.stdin(std::process::Stdio::null());
+        c
+    };
+    let mut first = click()
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let out = std::io::BufReader::new(first.stdout.take().unwrap());
+    let mut lines = out.lines().map(Result::unwrap);
+    let url = lines.find(|l| l.contains("http://127.0.0.1:")).unwrap();
+    let url = url.trim();
+    if !url.starts_with("http") {
+        eprintln!("skipped: a frugl app runs on this computer");
+        first.wait().unwrap();
+        return;
+    }
+    let port: u16 = url.rsplit_once(':').unwrap().1.parse().unwrap();
+    let ask = |request: &str, more: &str| {
+        let mut conn = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(
+            conn,
+            "{request} HTTP/1.1\r\n{more}Content-Length: 0\r\n\r\n"
+        )
+        .unwrap();
+        let mut text = String::new();
+        conn.read_to_string(&mut text).unwrap();
+        text
+    };
+    let host = format!("Host: 127.0.0.1:{port}\r\n");
+    let page = ask("GET /", &host);
+    assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+    let at = page.find("name=\"token\" content=\"").unwrap() + 22;
+    let token = format!("X-Frugl-Token: {}\r\n", &page[at..at + 32]);
+    // Another website, a name that leads here and a page without the token.
+    let site = format!("{host}{token}Origin: https://example.com\r\n");
+    let name = format!("Host: example.com:{port}\r\n{token}");
+    for more in [&site, &name, &host] {
+        for request in ["GET /api/state", "POST /api/quit", "POST /api/train"] {
+            let answer = ask(request, more);
+            assert!(
+                answer.starts_with("HTTP/1.1 403"),
+                "{request} {more}{answer}"
+            );
+        }
+    }
+    // It listens on that one address and not on the others of this computer.
+    let other = std::net::SocketAddr::from(([127, 0, 0, 2], port));
+    let wait = std::time::Duration::from_secs(2);
+    assert!(std::net::TcpStream::connect_timeout(&other, wait).is_err());
+
+    let second = stdout(click().output().unwrap());
+    assert!(
+        second.contains(&format!("already running at {url}")),
+        "{second}"
+    );
+    let start = std::time::Instant::now();
+    while std::fs::read_to_string(&opened).unwrap_or_default() != format!("{url}\n{url}\n") {
+        assert!(start.elapsed().as_secs() < 10);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let answer = ask("POST /api/quit", &format!("{host}{token}"));
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    assert!(first.wait().unwrap().success());
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    // Without the click frugl prints its help as ever.
+    let out = frugl(&[]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8(out.stderr).unwrap().contains("frugl app"));
+}
+
 /// The weights of many models are split across files with an index. Such a
 /// model also answers before and after the training and on the page. None of
 /// it needs another program.

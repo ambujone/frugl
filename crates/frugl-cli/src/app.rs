@@ -32,16 +32,25 @@ pub use run::{end_with_this_process, kill_group, start_group};
 pub use save::in_terminal;
 use search::Words;
 use std::ffi::OsStr;
-use std::io::{Read, Write};
+use std::io::{IsTerminal, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitCode, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 /// The port without `--port`. The address stays the same from one start to
 /// the next, so a bookmark of the page works.
 const PORT: u16 = 8090;
+
+/// How many ports from [`PORT`] on it tries if other programs have the first ones. A
+/// second start looks at the same ones, so it finds the page again.
+const PORTS: u16 = 10;
+
+/// How many seconds after the last word from the page a frugl that a double click
+/// started ends. A browser lets a page in the background speak once a minute.
+const QUIET: u32 = 300;
 
 /// The first rows of a table that the page shows.
 const SHOWN: usize = 5;
@@ -157,6 +166,10 @@ struct App {
     vulkan: bool,
     /// The steps of each run, if `--steps` gives them.
     steps: Option<u64>,
+    /// Whether a double click started it, so that there may be no window.
+    clicked: bool,
+    /// The seconds since the page asked for something.
+    quiet: AtomicU32,
     state: Mutex<State>,
 }
 
@@ -299,9 +312,46 @@ impl Refusal {
     }
 }
 
+/// Whether a double click started frugl, or its icon. The download for people without a
+/// terminal has the name `frugl-app`, which a browser makes `frugl-app (1)` the second
+/// time. Windows also gives `frugl.exe` a window of its own then.
+pub fn was_clicked() -> bool {
+    #[cfg(windows)]
+    if crate::windows::has_own_window() && std::io::stdout().is_terminal() {
+        return true;
+    }
+    let name = std::env::args_os().next().map(PathBuf::from);
+    name.and_then(|n| Some(n.file_name()?.to_string_lossy().starts_with("frugl-app")))
+        .unwrap_or(false)
+}
+
+/// Opens the page after a double click. Without a terminal an error goes to a text file
+/// that opens, as nobody would see it else.
+pub fn by_click() -> ExitCode {
+    let Err(e) = start(&[], true) else {
+        return ExitCode::SUCCESS;
+    };
+    let text = format!("frugl could not start.\n\n{e}\n");
+    eprint!("{text}");
+    if std::io::stdin().is_terminal() {
+        eprintln!("\nPress Enter to close this window.");
+        let _ = std::io::stdin().read_line(&mut String::new());
+    } else {
+        let file = std::env::temp_dir().join("frugl-could-not-start.txt");
+        if std::fs::write(&file, text).is_ok() {
+            open(&file);
+        }
+    }
+    ExitCode::FAILURE
+}
+
 /// `frugl app`: serves the page until the process ends. With a table it is the
 /// page of that table.
 pub fn command(args: &[String]) -> Result<(), String> {
+    start(args, false)
+}
+
+fn start(args: &[String], clicked: bool) -> Result<(), String> {
     let (mut port, mut dir, mut steps, mut show) = (None, None, None, true);
     let mut vulkan = false;
     let mut table = None;
@@ -342,15 +392,25 @@ pub fn command(args: &[String]) -> Result<(), String> {
     let listener = match (bind(port.unwrap_or(PORT)), port) {
         (Ok(l), _) => l,
         (Err(_), p) if table.is_none() && is_app(p.unwrap_or(PORT)) => {
-            let url = format!("http://127.0.0.1:{}", p.unwrap_or(PORT));
-            println!("frugl app is already running at {url}");
-            if show {
-                open(&url);
-            }
-            return Ok(());
+            return again(p.unwrap_or(PORT), show);
         }
-        // Another program has the usual port, so any free one will do.
-        (Err(_), None) => bind(0).map_err(|e| format!("no free port: {e}"))?,
+        // Another program has the usual port.
+        (Err(_), None) => {
+            let mut free = None;
+            for p in PORT + 1..PORT + PORTS {
+                match bind(p) {
+                    Ok(l) => {
+                        free.get_or_insert(l);
+                    }
+                    Err(_) if table.is_none() && is_app(p) => return again(p, show),
+                    Err(_) => {}
+                }
+            }
+            match free {
+                Some(l) => l,
+                None => bind(0).map_err(|e| format!("no free port: {e}"))?,
+            }
+        }
         (Err(e), Some(p)) => {
             let e = frugl_train::io_message(&e);
             return Err(format!("port {p}: {e}. Leave out --port to use a free one"));
@@ -359,6 +419,21 @@ pub fn command(args: &[String]) -> Result<(), String> {
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let url = format!("http://127.0.0.1:{port}");
     let started = || {
+        if clicked {
+            println!(
+                "frugl is running. Its page opens in your browser now.\n\n\
+                 No page? Type this into the address line of your browser:\n\n    {url}\n\n\
+                 To stop frugl close this window or press \"Stop frugl\" on the page."
+            );
+            #[cfg(target_os = "linux")]
+            if !std::io::stdout().is_terminal() {
+                let url = url.clone();
+                std::thread::spawn(move || say_address(&url));
+                return;
+            }
+            open(&url);
+            return;
+        }
         println!("frugl app is running at {url}");
         println!("Keep this window open while you use it. Press Ctrl-C to stop it.");
         if let Some(card) = card {
@@ -403,9 +478,14 @@ pub fn command(args: &[String]) -> Result<(), String> {
         memory: card.map_or_else(crate::serve::memory_bytes, |c| Some(c.memory)),
         vulkan,
         steps,
+        clicked,
+        quiet: AtomicU32::new(0),
         state: Mutex::new(State::new()),
     }));
     end_with_this_process();
+    if clicked {
+        std::thread::spawn(|| app.end_when_left());
+    }
     // Before a click nothing goes to the internet, so this checks only the
     // models whose settings are here.
     let here: Vec<usize> = (0..MODELS.len())
@@ -419,6 +499,16 @@ pub fn command(args: &[String]) -> Result<(), String> {
     accept_each(listener.incoming(), |conn| {
         (std::thread::Builder::new().spawn(|| app.accept(conn))).map(|_| ())
     });
+    Ok(())
+}
+
+/// Opens the page of the frugl app that runs on `port` already.
+fn again(port: u16, show: bool) -> Result<(), String> {
+    let url = format!("http://127.0.0.1:{port}");
+    println!("frugl app is already running at {url}");
+    if show {
+        open(&url);
+    }
     Ok(())
 }
 
@@ -465,6 +555,25 @@ fn open(what: impl AsRef<OsStr>) {
         .spawn();
 }
 
+/// Shows `url` in a window if the desktop has no browser that opens it. Linux starts a
+/// program after a double click without a terminal, so nobody would see the address.
+#[cfg(target_os = "linux")]
+fn say_address(url: &str) {
+    let run = |program: &str, args: &[&str]| {
+        let mut c = Command::new(program);
+        c.args(args).stdin(Stdio::null()).stdout(Stdio::null());
+        c.stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+    };
+    if !run("xdg-open", &[url]) && !run("gio", &["open", url]) {
+        let text = format!(
+            "frugl is running but no browser opened. Open your browser and type this into its \
+             address line:\n\n{url}"
+        );
+        let _ = run("zenity", &["--info", "--title=frugl", "--text", &text])
+            || run("notify-send", &["frugl", &text]);
+    }
+}
+
 /// Whether the server on `port` is another `frugl app`.
 fn is_app(port: u16) -> bool {
     let ask = || -> std::io::Result<String> {
@@ -498,6 +607,30 @@ impl App {
         f(self.lock().run.as_mut().expect("a run was started"))
     }
 
+    /// Ends the app once the page was closed and nothing is left to do. It counts
+    /// seconds that it was awake, so a computer that slept does not end it.
+    fn end_when_left(&self) {
+        loop {
+            std::thread::sleep(Duration::from_secs(1));
+            let busy = (self.lock().run.as_ref()).is_some_and(|r| r.active() || r.saving());
+            if busy {
+                self.quiet.store(0, Ordering::Relaxed);
+            } else if self.quiet.fetch_add(1, Ordering::Relaxed) >= QUIET {
+                self.quit();
+            }
+        }
+    }
+
+    /// Ends the app and all that it started.
+    fn quit(&self) -> ! {
+        let mut state = self.lock();
+        if let Some(run) = &mut state.run {
+            run.end();
+        }
+        state.chat = None;
+        std::process::exit(0);
+    }
+
     fn accept(&'static self, mut conn: TcpStream) {
         let _ = conn.set_read_timeout(Some(TIMEOUT));
         let _ = conn.set_write_timeout(Some(TIMEOUT));
@@ -505,6 +638,11 @@ impl App {
             Ok(Answer::Json(body)) => respond(&mut conn, 200, &body),
             Ok(Answer::Page(kind, body)) => respond_as(&mut conn, 200, &page_headers(kind), &body),
             Ok(Answer::Chat(reply)) => reply.send(&mut conn),
+            Ok(Answer::Quit) => {
+                let _ = respond(&mut conn, 200, "{}");
+                read_rest(&conn);
+                self.quit()
+            }
             Err(e) => {
                 let body = format!(r#"{{"error":{}}}"#, quote(&e.message));
                 let sent = respond(&mut conn, e.status, &body);
@@ -524,6 +662,9 @@ impl App {
                 403,
                 "this page is from an earlier start of frugl app. Load it again".into(),
             ));
+        }
+        if r.path.starts_with("/api/") {
+            self.quiet.store(0, Ordering::Relaxed);
         }
         // The text that the body has as `name`.
         let text = |name: &str| {
@@ -593,6 +734,7 @@ impl App {
             }
             ("POST", "/api/save") => save::start(self, &r.body)?,
             ("POST", "/api/show") => save::show(self)?,
+            ("POST", "/api/quit") => return Ok(Answer::Quit),
             ("POST", "/api/chat") => return chat::ask(self, &r.body).map(Answer::Chat),
             _ => return Err(HttpError::new(404, "there is nothing here".into())),
         }
@@ -766,8 +908,9 @@ impl App {
         });
         let suggested: Vec<String> = suggested.collect();
         format!(
-            r#"{{"dir":{},"models":[{}],"pick":{},"suggested":[{}],"examples":{examples},"table":{table},"run":{}}}"#,
+            r#"{{"dir":{},"clicked":{},"models":[{}],"pick":{},"suggested":[{}],"examples":{examples},"table":{table},"run":{}}}"#,
             quote(&self.dir.display().to_string()),
+            self.clicked,
             models.join(","),
             (state.pick).map_or("null".into(), |i| quote(&state.models[i].id)),
             suggested.join(","),
@@ -972,6 +1115,8 @@ enum Answer {
     Page(&'static str, String),
     /// What the trained model says.
     Chat(Reply),
+    /// The app ends after it.
+    Quit,
 }
 
 /// The headers of the page's parts. The page may load only its own parts,
@@ -1011,6 +1156,8 @@ mod tests {
             memory: Some(16 << 30),
             vulkan: false,
             steps: None,
+            clicked: false,
+            quiet: AtomicU32::new(0),
             state: Mutex::new(State::new()),
         }))
     }
@@ -1129,6 +1276,7 @@ mod tests {
             "/api/show",
             "/api/pick",
             "/api/search",
+            "/api/quit",
         ] {
             assert_eq!(
                 status(app, "POST", path, &[("host", "127.0.0.1:8090")]),

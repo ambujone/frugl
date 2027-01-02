@@ -145,6 +145,9 @@ fn main() -> ExitCode {
     let last = folder::last_model(&args);
     let args = folder::files(args);
     if args.is_empty() {
+        if app::was_clicked() {
+            return app::by_click();
+        }
         eprint!("{SHORT_USAGE}");
         return ExitCode::FAILURE;
     }

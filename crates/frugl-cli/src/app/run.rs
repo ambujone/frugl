@@ -103,6 +103,13 @@ impl Run {
             .any(Copy::working)
     }
 
+    /// Ends the command that runs.
+    pub fn end(&mut self) {
+        if let Some(child) = &mut self.child {
+            end(child);
+        }
+    }
+
     /// Starts the copy `to` of the trained model, for Ollama or in a folder.
     /// Skipping the test stopped the commands of the run, and this one may
     /// run again.
