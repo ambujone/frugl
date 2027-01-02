@@ -762,6 +762,31 @@ mod tests {
         }
     }
 
+    /// A state that changes in the graph of the loss changes in every step, also
+    /// where all rows are short and nothing else reads it.
+    #[test]
+    fn a_state_changes_on_short_rows() {
+        let text: String = (1..=40)
+            .map(|n| format!("{} > a\n", "b".repeat(n)))
+            .collect();
+        let count = "  state     seen: f32 = zeros;\n  let       one = 1.0 + 0.0 * mean(model.wte[batch.idx]);\n  update    seen = seen + one;\n  steps ";
+        let m = module(&[("  steps ", count)]);
+        let mut t = Trainer::from_texts(&m, &[&text]).unwrap();
+        let fit = t.fit(None).unwrap();
+        t.add_short_steps(&m, &fit, u64::MAX).unwrap();
+        let at = t.step.states.iter().position(|s| s.name == "seen").unwrap();
+        let o = || crate::RunOptions::new(4, 3);
+        let run = t.run::<f32>(o(), |_| ()).unwrap();
+        assert_eq!(run.env.states[at].data, [4.0]);
+        if crate::grpo::tools::have_cc() {
+            let c = t
+                .build_native(&Default::default(), crate::Device::Cpu, || {})
+                .unwrap();
+            let run = t.run_c(&c, o(), |_| ()).unwrap();
+            assert_eq!(run.env.states[at].data, [4.0]);
+        }
+    }
+
     /// The further graphs of a step read rows of `T` tokens, so a program with a
     /// copy of the model has no steps for short rows.
     #[test]

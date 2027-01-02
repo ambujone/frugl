@@ -3,7 +3,7 @@
 //! losses, and a run that stops and goes on gives those of one that does not.
 
 use crate::small::{dir, portable};
-use crate::table::{f32s, write};
+use crate::table::{f32s, i32s, write};
 use crate::tools::have_cc;
 use frugl_codegen_wgsl::{prelude, spirv};
 use frugl_interp::Env;
@@ -12,6 +12,7 @@ use frugl_train::{
     COptions, Checkpoint, Device, Log, RunOptions, Session, Trainer, Weights, build_step,
     check_program, graphs,
 };
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 const MODEL: &str = "
 const B = 3;  const D = 4;
@@ -82,9 +83,12 @@ train adversarial {
 
 /// The trainer of `train` on a file of its own, with the edit `more`.
 fn trainer(train: &str, more: (&str, &str)) -> Trainer {
-    let dir = dir(&format!("parts-{}", train.len()));
+    static MADE: AtomicUsize = AtomicUsize::new(0);
+    let dir = dir(&format!("parts-data-{}", MADE.fetch_add(1, Relaxed)));
     let x = (0..13 * 4).map(|i| ((i * i) as f32 * 0.37).sin());
-    write(&dir.join("d.safetensors"), &[f32s("x", &[13, 4], x)]);
+    let rows: Vec<i32> = (0..13).map(|i| i % 4).collect();
+    let file = [f32s("x", &[13, 4], x), i32s("row", &rows)];
+    write(&dir.join("d.safetensors"), &file);
     assert!(train.contains(more.0));
     let src = format!("{MODEL}{}", train.replacen(more.0, more.1, 1));
     let m = frugl_front::compile(&src).unwrap_or_else(|e| panic!("{}", e[0].message));
@@ -534,4 +538,129 @@ fn a_block_with_a_loss_of_nan_shows_in_the_run() {
     let broke = run.losses.iter().position(|l| !l.is_finite());
     assert_eq!((broke, logs.len()), (Some(3), 7));
     assert!(t.has_update("avg.gen_w") && t.has_update("moves") && !t.has_update("m.gen_w"));
+}
+
+/// A value that one graph of a step only carries to the next one is in no
+/// checkpoint, also one that is no f32. The run goes on with the same bits.
+#[test]
+fn a_carried_value_is_not_saved() {
+    let train = "
+train t {
+  model Net;
+  data d = columns(\"d.safetensors\");
+  batch x: f32[B, D], row: i32[B];
+  state slow = model;
+  state usual: f32[D] = zeros;
+  loss mean((make(model, batch.x) @ model.critic_w - 1.0) ** 2);
+  optimizer AdamW(lr = 1e-2);
+  update slow = where(mean(batch.x) > 0.0, 0.9 * slow + 0.1 * model, slow);
+  update usual = 0.9 * usual + 0.1 * mean(model.gen_w[batch.row], 0);
+  steps 7;
+}
+";
+    let t = trainer(train, SAME);
+    let carried: Vec<_> = (t.step.states.iter())
+        .filter(|s| s.name.contains(".keep."))
+        .map(|s| s.ty.dtype)
+        .collect();
+    use frugl_ir::DType;
+    assert!(
+        carried.contains(&DType::Bool) && carried.contains(&DType::I32),
+        "{carried:?}"
+    );
+    let ck = dir("parts-carried").join("four.ck");
+    let whole = interp(&t, RunOptions::new(7, 3));
+    let (_, env) = interp(&t, RunOptions::new(4, 3));
+    t.checkpoint(env, 4).unwrap().write(&ck).unwrap();
+    let o = || RunOptions {
+        resume: Some(Checkpoint::read(&ck).unwrap()),
+        ..RunOptions::new(3, 3)
+    };
+    let on = |name: &str| state(&t, &whole.1, name).to_vec();
+    let go = |ran: Ran| {
+        assert_eq!(ran.0, whole.0[4..]);
+        assert_eq!(ran.1.params, whole.1.params);
+        for name in ["usual", "slow.gen_w"] {
+            assert_eq!(state(&t, &ran.1, name), on(name));
+        }
+    };
+    go(interp(&t, o()));
+    if have_cc() {
+        go(compiled(&t, &portable(), Device::Cpu, o()));
+    }
+}
+
+/// A run that goes on waits for the first loss of a block that has an `every`.
+/// Until then no loss is NaN.
+#[test]
+fn a_loss_that_is_not_known_yet_is_not_broken() {
+    let train = "
+train t {
+  model Net;
+  data d = columns(\"d.safetensors\");
+  batch x: f32[B, D];
+  steps 9;
+  step gen every 5 from 1 {
+    loss -mean(make(model, batch.x) @ model.critic_w);
+    optimizer AdamW(lr = 1e-2) for gen_*;
+  }
+  step critic {
+    loss mean((make(model, batch.x) @ model.critic_w) ** 2);
+    optimizer AdamW(lr = 1e-2) for critic_*;
+  }
+}
+";
+    let t = trainer(train, SAME);
+    let ck = dir("parts-known").join("seven.ck");
+    let (_, env) = interp(&t, RunOptions::new(7, 3));
+    t.checkpoint(env, 7).unwrap().write(&ck).unwrap();
+    let o = || RunOptions {
+        resume: Some(Checkpoint::read(&ck).unwrap()),
+        ..RunOptions::new(5, 3)
+    };
+    let losses = t.run::<f32>(o(), |_| ()).unwrap().losses;
+    assert!(losses.iter().all(|l| l.is_finite()), "{losses:?}");
+    if have_cc() {
+        let c = t.build_native(&portable(), Device::Cpu, || {}).unwrap();
+        let losses = t.run_c(&c, o(), |_| ()).unwrap().losses;
+        assert!(losses.iter().all(|l| l.is_finite()), "{losses:?}");
+    }
+}
+
+/// A step that only the batch and the params before it change a state in has one
+/// graph with work. Two devices refuse it all the same, and they refuse a `log`.
+#[test]
+fn two_devices_refuse_a_state_and_a_log() {
+    let plain = "
+train t {
+  model Net;
+  data d = columns(\"d.safetensors\");
+  batch x: f32[B, D];
+  let got = make(model, batch.x) @ model.critic_w;
+  let size = mean(got);
+  loss mean((got - 1.0) ** 2);
+  optimizer AdamW(lr = 1e-2);
+  MORE
+  steps 7;
+}
+";
+    for (more, error) in [
+        (
+            "accumulate 2; log size;",
+            "a step with a `log` line trains on one device",
+        ),
+        (
+            "accumulate 2; log grad_norm;",
+            "a step with a `log` line trains on one device",
+        ),
+        (
+            "state usual: f32[D] = zeros; let x = mean(batch.x, 0); update usual = 0.9 * usual + 0.1 * x;",
+            "a step with `state` or several `step` blocks trains on one device",
+        ),
+    ] {
+        let mut t = trainer(plain, ("MORE", more));
+        t.devices = 2;
+        let e = t.build_native(&portable(), Device::CudaEmulated, || {});
+        assert_eq!(e.map(|_| ()).unwrap_err(), error);
+    }
 }

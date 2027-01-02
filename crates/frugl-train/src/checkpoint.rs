@@ -87,7 +87,7 @@ use crate::hf::{Rounded, Small, other_part};
 use crate::learned::{BASE_KEY, Base, BaseHash, Frozen, STEP_KEY, places};
 use crate::lora::{ReadParam, Update, merged};
 use crate::native::{Fnv, in_parallel};
-use crate::parts::is_own;
+use crate::parts::{is_own, unsaved};
 use crate::quantized;
 use crate::safetensors::{
     self, Out, SafeTensors, TensorInfo, Values, bf16_to_f32, is_index, is_safetensors,
@@ -95,7 +95,6 @@ use crate::safetensors::{
 use crate::sample::{SamplePlan, stored_dtypes};
 use crate::weights::{OnDisk, Seen, Written};
 use crate::{FIRST_SCALE, Files, Saves, Trainer, Vocab, Weights, io_message, tell, write_file};
-use frugl_autodiff::is_sum;
 use frugl_front::LOW;
 use frugl_interp::{
     Env, Float, Tensor, check_env, init_tensor, persistents, round_values, to_bf16,
@@ -1608,7 +1607,7 @@ impl Trainer {
     }
 
     /// The tensors of a checkpoint of the training step, in file order:
-    /// the root params, then each optimizer state but the gradient sums.
+    /// the root params, then each state but those that hold nothing between steps.
     /// An int8 state is saved as one f32 tensor of the values it holds.
     pub(crate) fn checkpoint_parts(&self) -> Result<Vec<Part>, String> {
         let g = &self.step;
@@ -1622,7 +1621,7 @@ impl Trainer {
                 Persistent::State(k) => Some(k),
                 Persistent::Param(_) => None,
             };
-            if state.is_some_and(|k| is_sum(&g.states[k as usize]))
+            if state.is_some_and(|k| unsaved(&g.states[k as usize]))
                 || self.stored.iter().any(|q| Some(q.scales) == state)
             {
                 continue;
@@ -1778,7 +1777,8 @@ impl Trainer {
             }
             (Persistent::State(i), states) => {
                 let name = &g.states[i as usize].name;
-                let Some(saved) = states.as_mut().filter(|_| !is_sum(&g.states[i as usize])) else {
+                let Some(saved) = states.as_mut().filter(|_| !unsaved(&g.states[i as usize]))
+                else {
                     // A file of weights may hold a `state` of the program too, as
                     // the running means of a batch norm.
                     let held = is_own(name) || self.is_copy(i);
@@ -1883,9 +1883,9 @@ impl Trainer {
                 None => "the checkpoint has params the program does not".into(),
             });
         }
-        let sums = self.step.states.iter().filter(|s| is_sum(s));
+        let unsaved = self.step.states.iter().filter(|s| unsaved(s));
         if let Some(states) = &start.states
-            && states.len() != self.step.states.len() - self.stored.len() - sums.count()
+            && states.len() != self.step.states.len() - self.stored.len() - unsaved.count()
         {
             return Err("the checkpoint has params or state the program does not".into());
         }

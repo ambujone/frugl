@@ -33,7 +33,7 @@ use crate::kv::{CLASSES, Cache, DRAW as DRAWN, PICKED, SORTED as SORTS, UNIFORM}
 use crate::learned::{Base, Learned};
 use crate::nvrtc::Nvrtc;
 use crate::own;
-use crate::parts::{self, Named, is_own};
+use crate::parts::{self, Named, is_carried, is_own, logged};
 use crate::pictures::{self, INPUTS, Placed, Shown};
 use crate::profile::{Clock, Spent, WatchFn};
 use crate::rows::Replies;
@@ -985,6 +985,11 @@ impl Trainer {
         }
         if !self.parts.is_empty() && (self.devices > 1 || self.split.is_some() || self.two_parts) {
             return Err("a step with `state` or several `step` blocks trains on one device".into());
+        }
+        if !logged(&self.step, None).is_empty()
+            && (self.devices > 1 || self.split.is_some() || self.two_parts)
+        {
+            return Err("a step with a `log` line trains on one device".into());
         }
         check_device(device)?;
         let target = device.step_target(self.f16_matmuls);
@@ -2225,6 +2230,9 @@ impl Trainer {
                     Persistent::State(k) => is_own(&self.step.states[k as usize].name),
                     Persistent::Param(_) => false,
                 };
+                if matches!(p, Persistent::State(k) if is_carried(&self.step.states[k as usize])) {
+                    continue;
+                }
                 // Those of the file come after the start of the others, below.
                 if let Persistent::State(k) = p
                     && !start.resumes()
@@ -5890,6 +5898,7 @@ impl NativeRun<'_> {
                 Persistent::State(s) => Some((i, s)),
                 Persistent::Param(_) => None,
             })
+            .filter(|(_, s)| !is_carried(&g.states[*s as usize]))
             .find(|(i, _)| self.engine.any_broken(vec![*i]))?;
         Some(&g.states[s as usize].name)
     }

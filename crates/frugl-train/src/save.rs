@@ -246,7 +246,10 @@ impl Trainer {
             env.get(g, Leaf::State(*s as u32))
                 .is_ok_and(|v| v.data.iter().any(|v| !v.to_f64().is_finite()))
         };
-        (0..g.states.len()).find(bad).map(|s| &*g.states[s].name)
+        (0..g.states.len())
+            .filter(|s| !crate::parts::is_carried(&g.states[*s]))
+            .find(bad)
+            .map(|s| &*g.states[s].name)
     }
 }
 
