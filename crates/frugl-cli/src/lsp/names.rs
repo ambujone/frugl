@@ -177,10 +177,33 @@ impl<'a> Finder<'a> {
                 }
             }
         }
+        // A state can come after the line that reads it.
         for c in &t.clauses {
+            if let ClauseKind::State(k) = &c.kind {
+                self.expr(&k.init);
+                k.ty.iter().for_each(|t| self.ty(t));
+                params(self, &k.params);
+                let copy = k.ty.is_none().then_some(model).flatten();
+                self.declare(&k.name, copy.map(|m| &*m.name));
+            }
+        }
+        self.clauses(&t.clauses, model);
+    }
+
+    fn clauses(&mut self, clauses: &'a [Clause], model: Option<&'a Ident>) {
+        let params = |f: &mut Self, names: &'a [Ident]| {
+            let model = model.map_or("", |m| &m.name);
+            names.iter().for_each(|n| f.param(model, n));
+        };
+        // The `let`s of a step come before all that reads them.
+        for c in clauses {
+            if let ClauseKind::Let(s) = &c.kind {
+                self.stmt(s);
+            }
+        }
+        for c in clauses {
             match &c.kind {
                 ClauseKind::Loss(e)
-                | ClauseKind::ClipGradNorm(e)
                 | ClauseKind::Accumulate(e)
                 | ClauseKind::Draft(e)
                 | ClauseKind::Steps(e)
@@ -190,15 +213,25 @@ impl<'a> Finder<'a> {
                     self.name(&on.name, on.span);
                     self.expr(batches);
                 }
-                ClauseKind::Optimizer { name, args, groups } => {
+                ClauseKind::Optimizer {
+                    name,
+                    args,
+                    only,
+                    groups,
+                } => {
                     self.global(name);
                     self.args(name, args);
+                    params(self, only);
                     for g in groups {
                         let of = g.optimizer.as_ref().unwrap_or(name);
                         self.global(of);
                         self.args(of, &g.args);
                         params(self, &g.params);
                     }
+                }
+                ClauseKind::ClipGradNorm(e, only) => {
+                    self.expr(e);
+                    params(self, only);
                 }
                 ClauseKind::Batch(columns) => columns.iter().for_each(|(_, t)| self.ty(t)),
                 ClauseKind::Freeze(names) => params(self, names),
@@ -212,7 +245,23 @@ impl<'a> Finder<'a> {
                 | ClauseKind::Budget(None)
                 | ClauseKind::Allow(_)
                 | ClauseKind::Reward(_)
+                | ClauseKind::State(_)
+                | ClauseKind::Let(_)
                 | ClauseKind::Agent(_) => {}
+                ClauseKind::Log(names) => names.iter().for_each(|n| self.name(&n.name, n.span)),
+                ClauseKind::Update { name, value } => {
+                    self.name(&name.name, name.span);
+                    self.expr(value);
+                }
+                ClauseKind::Step(s) => {
+                    let before = self.locals.len();
+                    [&s.every, &s.from]
+                        .into_iter()
+                        .flatten()
+                        .for_each(|e| self.expr(e));
+                    self.clauses(&s.clauses, model);
+                    self.locals.truncate(before);
+                }
             }
         }
     }
@@ -234,47 +283,49 @@ impl<'a> Finder<'a> {
 
     fn block(&mut self, b: &'a Block) {
         let outer = self.locals.len();
-        for s in &b.stmts {
-            match &s.kind {
-                StmtKind::Let {
-                    name,
-                    more,
-                    ty,
-                    value,
-                    ..
-                } => {
-                    ty.iter().for_each(|t| self.ty(t));
-                    self.expr(value);
-                    std::iter::once(name)
-                        .chain(more)
-                        .for_each(|n| self.declare(n, None));
-                }
-                StmtKind::Assign { name, value } => {
-                    self.name(&name.name, name.span);
-                    self.expr(value);
-                }
-                StmtKind::Return(es) => es.iter().for_each(|e| self.expr(e)),
-                StmtKind::For { var, lo, hi, body } => {
-                    self.expr(lo);
-                    self.expr(hi);
-                    let outer = self.locals.len();
-                    self.declare(var, None);
-                    self.block(body);
-                    self.locals.truncate(outer);
-                }
-                StmtKind::If {
-                    cond,
-                    then,
-                    otherwise,
-                } => {
-                    self.expr(cond);
-                    for b in std::iter::once(then).chain(otherwise) {
-                        self.block(b);
-                    }
+        b.stmts.iter().for_each(|s| self.stmt(s));
+        self.locals.truncate(outer);
+    }
+
+    fn stmt(&mut self, s: &'a Stmt) {
+        match &s.kind {
+            StmtKind::Let {
+                name,
+                more,
+                ty,
+                value,
+                ..
+            } => {
+                ty.iter().for_each(|t| self.ty(t));
+                self.expr(value);
+                std::iter::once(name)
+                    .chain(more)
+                    .for_each(|n| self.declare(n, None));
+            }
+            StmtKind::Assign { name, value } => {
+                self.name(&name.name, name.span);
+                self.expr(value);
+            }
+            StmtKind::Return(es) => es.iter().for_each(|e| self.expr(e)),
+            StmtKind::For { var, lo, hi, body } => {
+                self.expr(lo);
+                self.expr(hi);
+                let outer = self.locals.len();
+                self.declare(var, None);
+                self.block(body);
+                self.locals.truncate(outer);
+            }
+            StmtKind::If {
+                cond,
+                then,
+                otherwise,
+            } => {
+                self.expr(cond);
+                for b in std::iter::once(then).chain(otherwise) {
+                    self.block(b);
                 }
             }
         }
-        self.locals.truncate(outer);
     }
 
     /// The arguments of a call of `callee`, whose names are its parameters.

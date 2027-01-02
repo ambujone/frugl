@@ -30,7 +30,7 @@ pub const RESERVED: [&str; 11] = [
 ];
 
 /// The words that start a clause of a `train` block.
-const CLAUSES: [&str; 17] = [
+const CLAUSES: [&str; 22] = [
     "model",
     "data",
     "batch",
@@ -48,6 +48,11 @@ const CLAUSES: [&str; 17] = [
     "reward",
     "agent",
     "sample",
+    "state",
+    "let",
+    "log",
+    "update",
+    "step",
 ];
 
 /// What an item starts with.
@@ -507,6 +512,14 @@ impl<'a> Parser<'a> {
         let d = self.error::<()>("`}`").unwrap_err();
         self.errors.as_mut().unwrap().push(d);
         true
+    }
+
+    /// The params after `for`, or none without one.
+    fn only(&mut self) -> Result<Vec<Ident>, Diagnostic> {
+        match self.eat_kw("for") {
+            true => self.commas(Self::pattern),
+            false => Ok(Vec::new()),
+        }
     }
 
     /// What `read` reads up to the `}`, without the parts with an error.
@@ -1223,6 +1236,7 @@ impl<'a> Parser<'a> {
                     return Err(Diagnostic::new(name.span, msg));
                 }
                 let args = self.args(&name.name)?;
+                let only = self.only()?;
                 let mut groups = Vec::new();
                 while self.is_kw("with") {
                     groups.push(self.opt_group().map_err(|d| {
@@ -1233,10 +1247,74 @@ impl<'a> Parser<'a> {
                         }
                     })?);
                 }
-                ClauseKind::Optimizer { name, args, groups }
+                ClauseKind::Optimizer {
+                    name,
+                    args,
+                    only,
+                    groups,
+                }
+            }
+            "state" => {
+                let name = self.binder()?;
+                let ty = match self.eat(":") {
+                    true => Some(self.ty()?),
+                    false => None,
+                };
+                self.expect("=")?;
+                let init = self.expr()?;
+                let params = match ty {
+                    None => self.only()?,
+                    Some(_) => Vec::new(),
+                };
+                ClauseKind::State(KeptDecl {
+                    name,
+                    ty,
+                    init,
+                    params,
+                })
+            }
+            "log" => ClauseKind::Log(self.commas(Self::ident)?),
+            "update" => {
+                let name = self.ident()?;
+                self.expect("=")?;
+                let value = self.expr()?;
+                ClauseKind::Update { name, value }
+            }
+            "let" => {
+                self.pos -= 1;
+                let s = self.stmt()?;
+                return Ok(Clause {
+                    span: s.span,
+                    kind: ClauseKind::Let(s),
+                });
+            }
+            "step" => {
+                let name = self.ident()?;
+                let every = match self.eat_kw("every") {
+                    true => Some(self.expr()?),
+                    false => None,
+                };
+                let from = match self.eat_kw("from") {
+                    true => Some(self.expr()?),
+                    false => None,
+                };
+                self.expect("{")?;
+                let clauses = self.body(Self::clause)?;
+                return Ok(Clause {
+                    kind: ClauseKind::Step(StepDecl {
+                        name,
+                        every,
+                        from,
+                        clauses,
+                    }),
+                    span: lo.to(self.last()),
+                });
             }
             "freeze" => ClauseKind::Freeze(self.commas(Self::pattern)?),
-            "clip_grad_norm" => ClauseKind::ClipGradNorm(self.expr()?),
+            "clip_grad_norm" => {
+                let max = self.expr()?;
+                ClauseKind::ClipGradNorm(max, self.only()?)
+            }
             "accumulate" => ClauseKind::Accumulate(self.expr()?),
             "draft" => ClauseKind::Draft(self.expr()?),
             "steps" => ClauseKind::Steps(self.expr()?),
@@ -2361,6 +2439,11 @@ pub(crate) fn example(word: &str) -> Option<&'static str> {
         "store" => "store q4 for frozen;",
         "reward" => "reward \"python3 score.py\";",
         "sample" => "sample group 8, tokens 200, temperature 1.0;",
+        "state" => "state teacher = model;",
+        "let" => "let logits = forward(model, batch.x);",
+        "log" => "log kl, entropy;",
+        "update" => "update teacher = 0.99 * teacher + 0.01 * model;",
+        "step" => "step critic { loss ...; optimizer AdamW(lr = 1e-4) for critic_*; }",
         _ => return None,
     })
 }
@@ -2380,6 +2463,11 @@ fn unknown_clause(word: &str, span: Span) -> Diagnostic {
         "quantize" | "quantization" => "store",
         "dataset" | "train_data" | "dataloader" => "data",
         "frozen" => "freeze",
+        "buffer" | "register_buffer" | "queue" | "ema" | "ema_decay" | "teacher" | "target" => {
+            "state"
+        }
+        "metric" | "metrics" | "print" | "wandb" => "log",
+        "phase" | "substep" | "critic" | "discriminator" | "generator" => "step",
         _ => "",
     };
     let msg = match word {

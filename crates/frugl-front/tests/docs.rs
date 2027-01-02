@@ -147,6 +147,11 @@ fn with_clauses(text: &str) -> Result<String, Diagnostic> {
             .any(|p| discriminant(&p.kind) == discriminant(c))
     };
     train.clauses.retain(|c| !new(&c.kind));
+    // Int8 states of the optimizer are for a program without copies.
+    if (part.clauses.iter()).any(|c| matches!(c.kind, ClauseKind::State(_) | ClauseKind::Step(_))) {
+        let allow = |c: &ClauseKind| matches!(c, ClauseKind::Allow(_));
+        train.clauses.retain(|c| !allow(&c.kind));
+    }
     train.clauses.extend(part.clauses.iter().cloned());
     Ok(print(&frame))
 }

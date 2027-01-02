@@ -307,7 +307,8 @@ fn align(lines: &mut [Line], rows: &[(usize, usize)], pad: usize) {
 /// Lines up the tables: params, constants, clauses and values that the author
 /// lined up.
 fn columns(lines: &mut [Line]) {
-    for l in lines.iter_mut().filter(|l| l.clause && l.words.len() > 1) {
+    let clause = |l: &&mut Line| l.clause && l.words.len() > 1 && l.first() != "step";
+    for l in lines.iter_mut().filter(clause) {
         l.words[1].gap = CLAUSE.saturating_sub(l.first().chars().count()) + 1;
     }
     let kind = |l: &Line| match l.first() {
