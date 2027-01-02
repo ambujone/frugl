@@ -97,7 +97,8 @@ pub const LOG: &str = "log.";
 
 impl Module {
     /// Whether a training step is `graph` with `step` alone, with nothing in
-    /// `after`, `start` and `more`.
+    /// `after`, `start` and `more`. A program with an `update` always has a graph
+    /// in `after`, which is empty if `graph` computes the new values.
     pub fn one_graph(&self) -> bool {
         self.after.is_none() && self.start.is_none() && self.more.is_empty()
     }
@@ -819,6 +820,12 @@ fn update<'c, 't>(
     for c in clauses {
         if let ClauseKind::Let(s) = &c.kind {
             lw.stmts(std::slice::from_ref(s))?;
+            if lw.local(GRAD_NORM).is_some() {
+                let msg = format!(
+                    "`{GRAD_NORM}` is the norm of all gradients in the log, give this `let` another name"
+                );
+                return err(s.span, msg);
+            }
         }
     }
     match find("loss").map(|c| &c.kind) {
@@ -835,7 +842,7 @@ fn update<'c, 't>(
                     step => format!("{step}."),
                 };
                 let output = format!("{LOG}{of}{}", n.name);
-                if n.name == GRAD_NORM && lw.local(GRAD_NORM).is_none() && find("loss").is_some() {
+                if n.name == GRAD_NORM && find("loss").is_some() {
                     grad_norm = Some(output);
                 } else {
                     log(&mut lw, n, &output)?;
@@ -1184,6 +1191,16 @@ fn optimizer(
                     format!("the optimizer reads a number `{name}`, give the param another name"),
                 );
             }
+            let states = scene.t.clauses.iter().filter_map(|c| match &c.kind {
+                ClauseKind::State(k) => Some(&k.name),
+                _ => None,
+            });
+            if let Some(s) = states.into_iter().find(|s| s.name == *name) {
+                return err(
+                    s.span,
+                    format!("the optimizer reads a number `{name}`, give the state another name"),
+                );
+            }
         }
     }
     Ok(step)
@@ -1523,9 +1540,23 @@ pub(crate) fn lower_train<'c>(cx: &'c Ctx<'c>, t: &TrainDecl) -> R<Module> {
     let mut warnings = std::mem::take(&mut lw.warnings);
     // The params that learn nothing in any step.
     let mut idle = unused(&lw.g, &declared, &scene.frozen);
+    let mut left = kept.clone();
     for u in &others {
         let here = unused(&u.lw.g, &declared, &scene.frozen);
         idle = (idle.iter().zip(here)).map(|(a, b)| *a && b).collect();
+        if u.step.is_some() {
+            left = (left.iter().zip(&u.kept)).map(|(a, b)| *a && *b).collect();
+        }
+    }
+    for (i, p) in declared.iter().enumerate() {
+        if left[i] && !idle[i] && !scene.frozen[i] {
+            let msg = format!(
+                "no optimizer trains param `{0}`, so it keeps its start value: add it to the `for` of \
+                 one or write `freeze {0};`",
+                p.name
+            );
+            warnings.push(Diagnostic::new(p.span, msg));
+        }
     }
     warnings.extend((declared.iter().zip(idle)).filter(|p| p.1).map(|(p, _)| {
         let msg = format!(
@@ -1637,7 +1668,7 @@ pub(crate) fn lower_train<'c>(cx: &'c Ctx<'c>, t: &TrainDecl) -> R<Module> {
 }
 
 /// Whether each param of `declared` learns nothing from the loss of `g`: the
-/// loss does not depend on it or the optimizer leaves it, as `kept` says. A
+/// loss does not depend on it. A
 /// `frozen` param does not train anyway, so it is not idle.
 fn unused(g: &Graph, declared: &[&Ident], frozen: &[bool]) -> Vec<bool> {
     let mut read = vec![false; g.nodes.len()];

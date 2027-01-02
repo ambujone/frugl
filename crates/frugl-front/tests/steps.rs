@@ -341,3 +341,81 @@ fn a_clause_that_could_do_nothing_or_something_else_is_an_error() {
         fails(train, from, to, message);
     }
 }
+
+#[test]
+fn a_name_that_the_step_uses_is_no_state() {
+    let tiny = include_str!("../../../examples/tiny/tiny.frugl");
+    for name in ["idx", "tgt"] {
+        let src = tiny.replacen(
+            "  steps ",
+            &format!(
+                "  state {name}: f32 = zeros;
+  steps "
+            ),
+            1,
+        );
+        let Err(e) = compile(&src) else {
+            panic!("no error for {name}")
+        };
+        let want = format!("`{name}` is the name of `batch.{name}`, give the state another name");
+        assert!(e[0].message == want && e[0].span.lo > 0, "{}", e[0].message);
+    }
+    for (train, name, message) in [
+        (
+            TWO,
+            "t",
+            "the optimizer reads a number `t`, give the state another name",
+        ),
+        (
+            TWO,
+            "lr",
+            "the optimizer reads a number `lr`, give the state another name",
+        ),
+    ] {
+        let state = format!(
+            "  data      d = columns(\"d.safetensors\");\n  state     {name}: f32 = zeros;"
+        );
+        fails(
+            train,
+            "  data      d = columns(\"d.safetensors\");",
+            &state,
+            message,
+        );
+    }
+    let named = "  let       grad_norm = mean(got);\n  log       match, grad_norm;";
+    fails(
+        TEACHER,
+        "  log       match, grad_norm;",
+        named,
+        "`grad_norm` is the norm of all gradients in the log, give this `let` another name",
+    );
+}
+
+/// A param that the loss reads and no optimizer names keeps its start value.
+#[test]
+fn a_param_that_no_optimizer_trains_gets_a_warning() {
+    let train = |edit: &str| {
+        let m = compile(&format!("{PROGRAM}{}", edit)).unwrap();
+        m.warnings
+            .iter()
+            .map(|w| w.message.clone())
+            .collect::<Vec<_>>()
+    };
+    let one = "train t {
+  model     Net;
+  data      d = columns(\"d.safetensors\");
+  batch     x: f32[B, D];
+  steps     7;
+  step critic { loss mean((make(model, batch.x) @ model.critic_w) ** 2); optimizer AdamW(lr = 1e-2) for critic_*; }
+  step gen { loss -mean(make(model, batch.x) @ model.critic_w); optimizer AdamW(lr = 1e-2) for GEN; }
+}
+";
+    assert_eq!(train(&one.replace("GEN", "gen_*")), [""; 0]);
+    let left = train(&one.replace("GEN", "gen_w"));
+    assert_eq!(left.len(), 1);
+    assert!(left[0].starts_with("no optimizer trains param `gen_b`, so it keeps its start value"));
+    let frozen = one
+        .replace("GEN", "gen_w")
+        .replace("  steps ", "  freeze gen_b;\n  steps ");
+    assert_eq!(train(&frozen), [""; 0]);
+}

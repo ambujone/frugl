@@ -35,6 +35,7 @@ pub use check::{Analysis, Function, tensor_names};
 pub use diag::{Diagnostic, Note, Span, line_col, render_all};
 pub use fmt::format;
 pub use k4::LOW;
+pub use kept::KEEP;
 pub use lower::Value;
 pub use near::edit_distance;
 pub use parse::{RESERVED, STACK, parse};
