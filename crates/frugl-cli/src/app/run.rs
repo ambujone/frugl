@@ -69,6 +69,9 @@ pub struct Run {
     pub filling: bool,
     /// What is wrong with the lines that the last table it filled in has no rows for.
     pub left_out: String,
+    /// How many cells of that table it filled in and where it would write something else.
+    pub filled: usize,
+    pub other: usize,
     pub phase: Phase,
     pub steps: u64,
     /// A line of the log for each step so far.
@@ -237,6 +240,8 @@ pub fn start(app: &'static App, model: usize) -> Result<(), HttpError> {
             .map(|f| f.0.clone()),
         filling: false,
         left_out: String::new(),
+        filled: 0,
+        other: 0,
         phase: Phase::Prepare,
         steps,
         log: Vec::new(),
@@ -363,6 +368,8 @@ pub fn last(app: &App) {
             given: text("given").filter(|g| !g.is_empty()),
             filling: false,
             left_out: String::new(),
+            filled: 0,
+            other: 0,
             phase: Phase::Done,
             steps: page.get("steps").and_then(Json::as_u64)?,
             log: Tail::new(dir.join("log.jsonl").to_str()?).read(),
@@ -778,6 +785,8 @@ mod tests {
             given: None,
             filling: false,
             left_out: String::new(),
+            filled: 0,
+            other: 0,
             phase: Phase::Train,
             steps,
             log,
