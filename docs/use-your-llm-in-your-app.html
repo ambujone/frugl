@@ -30,7 +30,7 @@ try { look(localStorage.getItem("guides-look")); } catch {}</script>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="guides.css">
 <script src="guides.js" defer></script>
-<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Use your own LLM in your app", "description": "Call your own LLM from your app as you call OpenAI. Start it with one command and change one address. It runs on your computer and sends no bill for a call.", "url": "https://ambujone.github.io/frugl/use-your-llm-in-your-app.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/use-your-llm-in-your-app.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-26T09:30:01Z", "dateModified": "2026-12-31T08:42:09Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Use your own LLM in your app", "item": "https://ambujone.github.io/frugl/use-your-llm-in-your-app.html"}]}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Use your own LLM in your app", "description": "Call your own LLM from your app as you call OpenAI. Start it with one command and change one address. It runs on your computer and sends no bill for a call.", "url": "https://ambujone.github.io/frugl/use-your-llm-in-your-app.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/use-your-llm-in-your-app.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-26T09:30:01Z", "dateModified": "2027-01-02T07:13:13Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Use your own LLM in your app", "item": "https://ambujone.github.io/frugl/use-your-llm-in-your-app.html"}]}]}</script>
 </head>
 <body>
 <a class="skip" href="#text">Go to the text</a>
@@ -97,8 +97,9 @@ r = client.chat.completions.create(
     temperature=<i class="o">0</i>,
 )
 print(r.choices[<i class="o">0</i>].message.content)</code></pre></div>
-<p>If the folder of your model has a <code>system.txt</code>, send its text as the first message with the role <code>system</code>. Your
-model learned with it.</p>
+<p>Send only the question. With <a href="install.html#the-newest-code">the newest code</a> <code>frugl serve FOLDER</code> adds the system message
+that your model learned with, unless your app sends one of its own. Before that send the text of <code>system.txt</code> in the folder
+as the first message with the role <code>system</code>.</p>
 <a id="get-json-that-always-fits-your-schema"></a>
 <h2 id="get-structured-output-as-json-of-your-schema">Get structured output as JSON of your schema <a class="at" href="#get-structured-output-as-json-of-your-schema" aria-label="Link to this part"></a></h2>
 <p>List your fields in <code>response_format</code> and the JSON from <code>frugl serve</code> has them, also with a small model, unless <code>max_tokens</code>
@@ -129,7 +130,7 @@ for Open WebUI, LangChain and LiteLLM. See also
 <a href="chat-templates.html"><span>Guide before</span><strong>Chat templates</strong></a>
 </nav>
 <footer>
-<p>Last change on <time datetime="2026-12-31T08:42:09Z">31 December 2026</time>. <a href="use-your-llm-in-your-app.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/use-your-llm-in-your-app.md">correct it on GitHub</a>.</p>
+<p>Last change on <time datetime="2027-01-02T07:13:13Z">2 January 2027</time>. <a href="use-your-llm-in-your-app.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/use-your-llm-in-your-app.md">correct it on GitHub</a>.</p>
 <p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
 </main>
