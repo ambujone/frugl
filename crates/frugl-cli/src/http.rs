@@ -282,14 +282,16 @@ pub fn respond_as(
     conn: &mut impl Write,
     status: u16,
     headers: &str,
-    body: &str,
+    body: impl AsRef<[u8]>,
 ) -> std::io::Result<()> {
+    let body = body.as_ref();
     write!(
         conn,
-        "HTTP/1.1 {status} {}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status} {}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n",
         reason(status),
         body.len()
     )?;
+    conn.write_all(body)?;
     conn.flush()
 }
 

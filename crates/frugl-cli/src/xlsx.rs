@@ -127,6 +127,139 @@ pub fn read(bytes: &[u8]) -> Result<Sheet, String> {
     first.ok_or_else(|| "the Excel file has no sheet to read".into())
 }
 
+/// An Excel file with one sheet of `rows`. Its parts are not packed.
+pub fn write(rows: &[Vec<String>]) -> Result<Vec<u8>, String> {
+    if rows.len() > ROWS || rows.iter().any(|r| r.len() > COLUMNS) {
+        return Err("the table has more rows or columns than Excel takes".into());
+    }
+    let mut sheet = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>",
+    );
+    for row in rows {
+        sheet += "<row>";
+        for cell in row {
+            sheet += &match is_number(cell) {
+                true => format!("<c><v>{cell}</v></c>"),
+                false => format!(
+                    "<c t=\"inlineStr\"><is><t xml:space=\"preserve\">{}</t></is></c>",
+                    in_xml(cell)
+                ),
+            };
+        }
+        sheet += "</row>";
+    }
+    sheet += "</sheetData></worksheet>";
+    let head = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>";
+    let office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let links = "http://schemas.openxmlformats.org/package/2006/relationships";
+    let kind = "application/vnd.openxmlformats-officedocument.spreadsheetml";
+    zip(&[
+        (
+            "[Content_Types].xml",
+            format!(
+                "{head}<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"{kind}.sheet.main+xml\"/><Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"{kind}.worksheet+xml\"/></Types>"
+            ),
+        ),
+        (
+            "_rels/.rels",
+            format!(
+                "{head}<Relationships xmlns=\"{links}\"><Relationship Id=\"rId1\" Type=\"{office}/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>"
+            ),
+        ),
+        (
+            "xl/workbook.xml",
+            format!(
+                "{head}<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"{office}\"><sheets><sheet name=\"frugl\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>"
+            ),
+        ),
+        (
+            "xl/_rels/workbook.xml.rels",
+            format!(
+                "{head}<Relationships xmlns=\"{links}\"><Relationship Id=\"rId1\" Type=\"{office}/worksheet\" Target=\"worksheets/sheet1.xml\"/></Relationships>"
+            ),
+        ),
+        ("xl/worksheets/sheet1.xml", sheet),
+    ])
+}
+
+/// Whether Excel shows the number `cell` with the same letters. A postcode such as
+/// 01067 or a price such as 1.50 stays a text.
+fn is_number(cell: &str) -> bool {
+    let digits = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
+    let (whole, part) = cell
+        .split_once('.')
+        .map_or((cell, None), |(w, p)| (w, Some(p)));
+    let whole = whole.strip_prefix('-').unwrap_or(whole);
+    cell.len() < 12
+        && digits(whole)
+        && (whole == "0" || !whole.starts_with('0'))
+        && part.is_none_or(|p| digits(p) && !p.ends_with('0'))
+}
+
+/// `text` in XML, without the characters that it cannot have.
+fn in_xml(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        match c {
+            '&' => out += "&amp;",
+            '<' => out += "&lt;",
+            '>' => out += "&gt;",
+            '\t' | '\n' => out.push(c),
+            c if c < ' ' || matches!(c, '\u{fffe}' | '\u{ffff}') => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// A zip archive of `parts`, each a name and its text.
+fn zip(parts: &[(&str, String)]) -> Result<Vec<u8>, String> {
+    let (mut out, mut list) = (Vec::new(), Vec::new());
+    for (name, text) in parts {
+        let at = u32::try_from(out.len()).map_err(|_| LARGE)?;
+        let size = u32::try_from(text.len()).map_err(|_| LARGE)?;
+        // Version 2.0, no flags, not packed and the first day that a zip file knows.
+        let mut same = vec![20, 0, 0, 0, 0, 0, 0, 0, 0x21, 0];
+        same.extend(crc32(text.as_bytes()).to_le_bytes());
+        same.extend([size.to_le_bytes(), size.to_le_bytes()].concat());
+        same.extend((name.len() as u16).to_le_bytes());
+        same.extend([0, 0]);
+        out.extend(b"PK\x03\x04");
+        out.extend(&same);
+        out.extend(name.as_bytes());
+        out.extend(text.as_bytes());
+        list.extend(b"PK\x01\x02\x14\x00");
+        list.extend(&same);
+        // No comment, the first disk and no attributes.
+        list.extend([0; 10]);
+        list.extend(at.to_le_bytes());
+        list.extend(name.as_bytes());
+    }
+    let (at, n) = (
+        u32::try_from(out.len()).map_err(|_| LARGE)?,
+        parts.len() as u16,
+    );
+    out.extend(&list);
+    out.extend(b"PK\x05\x06\0\0\0\0");
+    out.extend([n.to_le_bytes(), n.to_le_bytes()].concat());
+    out.extend((list.len() as u32).to_le_bytes());
+    out.extend(at.to_le_bytes());
+    out.extend([0, 0]);
+    Ok(out)
+}
+
+/// The checksum of a zip archive.
+fn crc32(bytes: &[u8]) -> u32 {
+    let table: [u32; 256] = std::array::from_fn(|i| {
+        (0..8).fold(i as u32, |c, _| {
+            (c >> 1) ^ (0xedb8_8320 & (c & 1).wrapping_neg())
+        })
+    });
+    !bytes.iter().fold(!0, |c, &b| {
+        (c >> 8) ^ table[((c ^ u32::from(b)) & 0xff) as usize]
+    })
+}
+
 /// A zip archive.
 struct Zip<'a> {
     bytes: &'a [u8],
@@ -603,6 +736,26 @@ fn cells(
 mod tests {
     use super::*;
     use crate::table::{Stop, Table};
+
+    /// What `write` makes is read as it was. A number is one in Excel too, and what only
+    /// looks like one, such as a postcode, stays as it is.
+    #[test]
+    fn what_it_writes_reads_the_same() {
+        let rows = [
+            ["Text", "Nr"],
+            ["a < b & \"c\"\nm\u{fc}ll", "01067"],
+            ["=1+1", "-12.5"],
+            [" x ", "1.50"],
+        ];
+        let rows: Vec<Vec<String>> = rows.iter().map(|r| r.map(String::from).to_vec()).collect();
+        let bytes = write(&rows).unwrap();
+        let sheet = read(&bytes).unwrap();
+        let cells: Vec<Vec<String>> = sheet.records.into_iter().map(|r| r.1).collect();
+        assert_eq!(cells, rows);
+        let has = |t: &str| bytes.windows(t.len()).any(|w| w == t.as_bytes());
+        assert!(has("<v>-12.5</v>") && !has("<v>01067</v>") && !has("<v>1.50</v>"));
+        assert_eq!(crc32(b"123456789"), 0xcbf4_3926);
+    }
 
     /// A zip archive with `parts`: the name of each, its method, its size and
     /// its data.

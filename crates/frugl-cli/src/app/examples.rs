@@ -88,10 +88,79 @@ pub struct Picked {
 /// format, or a table (CSV or Excel). On failure says what is wrong, a
 /// sentence or two for each problem.
 pub fn read(name: &str, bytes: &[u8]) -> Result<Given, Vec<String>> {
+    read_from(name, bytes, FEWEST)
+}
+
+/// Reads the table `bytes` to fill it in: the names of its columns, its rows and what is
+/// wrong with lines that are in no row. `asks` are the columns that the model reads,
+/// which say whether the first line has the names.
+pub fn to_fill(name: &str, bytes: &[u8], asks: &[String]) -> Result<ToFill, Vec<String>> {
+    if let [ask] = asks
+        && let Some(mut texts) = only_column(bytes, ask)
+    {
+        texts.retain(|t| !t.trim().is_empty());
+        if texts
+            .first()
+            .is_some_and(|t| t.trim().eq_ignore_ascii_case(ask))
+        {
+            texts.remove(0);
+        }
+        let rows = texts.into_iter().map(|t| vec![t]).collect();
+        return Ok((vec![ask.clone()], rows, Vec::new()));
+    }
+    let Given::Table(mut table) = read_from(name, bytes, 1)? else {
+        return Err(vec![
+            "This is no spreadsheet. Give it an Excel or CSV file.".into(),
+        ]);
+    };
+    let has = |t: &Picked| asks.iter().all(|a| table::called(&t.names, a).is_some());
+    if !has(&table) {
+        table.turn();
+        if !has(&table) {
+            table.turn();
+            let missing = asks
+                .iter()
+                .find(|a| table::called(&table.names, a).is_none());
+            return Err(vec![format!(
+                "{name} has no column {:?}, which your AI reads. Its columns are {}. Write {0:?} \
+                 above the right one in the spreadsheet.",
+                missing.map_or("", String::as_str),
+                crate::list(&table.names)
+            )]);
+        }
+    }
+    let left = problems(&table.table);
+    let rows = table.table.rows.into_iter().map(|r| r.1).collect();
+    Ok((table.names, rows, left))
+}
+
+/// The texts of a file with one column, which are all that the model needs to fill in
+/// another one. It is one also if the first line is only the name `ask`, whatever commas
+/// the texts have.
+fn only_column(bytes: &[u8], ask: &str) -> Option<Vec<String>> {
+    let first = |r: datafile::Record| r.1.into_iter().next().unwrap_or_default();
+    let one = |t: Result<Table, Stop>| matches!(t, Err(Stop::OneColumn));
+    if let Some(sheet) = table::sheet(bytes) {
+        one(Table::of_sheet(sheet.ok()?)).then_some(())?;
+        let sheet = table::sheet(bytes)?.ok()?;
+        return Some(sheet.records.into_iter().map(first).collect());
+    }
+    let text = datafile::text(bytes).ok()?;
+    // No text has this character, so each record is one cell.
+    let named = (text.lines().next()).is_some_and(|l| l.trim().eq_ignore_ascii_case(ask));
+    (named || !text.trim_start().starts_with(['[', '{']) && one(Table::of_text(text)))
+        .then(|| datafile::records(text, '\0').map(first).collect())
+}
+
+/// The names of the columns, the rows and what is wrong with the other lines.
+pub type ToFill = (Vec<String>, Vec<Vec<String>>, Vec<String>);
+
+/// As [`read`], for a table with `fewest` rows or more.
+fn read_from(name: &str, bytes: &[u8], fewest: usize) -> Result<Given, Vec<String>> {
     let one = |s: &str| vec![s.to_string()];
     if let Some(sheet) = table::sheet(bytes) {
         let table = Table::of_sheet(sheet.map_err(|e| vec![format!("{name}: {e}.")])?);
-        return picked(name, table, Vec::new()).map(Given::Table);
+        return picked(name, table, Vec::new(), fewest).map(Given::Table);
     }
     let old;
     let mut said = Vec::new();
@@ -130,7 +199,7 @@ pub fn read(name: &str, bytes: &[u8]) -> Result<Given, Vec<String>> {
             e.notes.splice(0..0, said);
             Ok(Given::Chats(e))
         }
-        Some(_) => picked(name, Table::of_text(text), said).map(Given::Table),
+        Some(_) => picked(name, Table::of_text(text), said, fewest).map(Given::Table),
     }
 }
 
@@ -231,12 +300,13 @@ fn picked(
     name: &str,
     table: Result<Table, Stop>,
     mut read: Vec<String>,
+    fewest: usize,
 ) -> Result<Picked, Vec<String>> {
     let (table, named) = ready(table, |t| !t.first_is_row())?;
     if table.bad.len() > table.rows.len() {
         return Err(problems(&table));
     }
-    if table.rows.len() < FEWEST {
+    if table.rows.len() < fewest {
         return Err(vec![too_few(table.rows.len(), "row")]);
     }
     if let Some((sheet, others)) = table.sheet.as_ref().filter(|s| s.1 > 0) {
@@ -248,7 +318,7 @@ fn picked(
     if !table.above.is_empty() && named {
         let one = table.above.len() == 1;
         read.push(format!(
-            "Above the names of the columns {} {} ({}), which the model does not read.",
+            "Above the names of the columns {} {} ({}), which the AI does not read.",
             if one { "is" } else { "are" },
             if one { "a line" } else { "lines" },
             lines(&table.above)
@@ -352,14 +422,21 @@ impl Picked {
         let mut notes = self.read.clone();
         let said = decided.say(&self.name, &table.names, &refused);
         notes.extend(said.map_err(|e| vec![e + "."])?.map(|s| s + "."));
-        for (at, name) in [(&unasked, &asked), (&open, &given)] {
-            if !at.is_empty() {
-                notes.push(format!(
-                    "{} nothing in {name}, so the model does not learn from {}.",
-                    with(at),
-                    if at.len() == 1 { "it" } else { "them" }
-                ));
-            }
+        let it = |at: &[usize]| if at.len() == 1 { "it" } else { "them" };
+        if !unasked.is_empty() {
+            notes.push(format!(
+                "{} nothing in {asked}, so the AI does not learn from {}.",
+                with(&unasked),
+                it(&unasked)
+            ));
+        }
+        if !open.is_empty() {
+            notes.push(format!(
+                "{} nothing in {given}. The AI learns from the other rows and can fill {} in \
+                 afterwards.",
+                with(&open),
+                it(&open)
+            ));
         }
         if !self.table.bad.is_empty() {
             let n = self.table.bad.len();
@@ -624,7 +701,7 @@ fn split(name: &str, mut rows: Vec<Row>) -> Result<Examples, Vec<String>> {
     if !again.is_empty() {
         let n = again.len();
         notes.push(format!(
-            "{n} row{} ({}) {} the same question and answer as an earlier one, so the model learns \
+            "{n} row{} ({}) {} the same question and answer as an earlier one, so the AI learns \
              each once.",
             if n == 1 { "" } else { "s" },
             lines(&again),
@@ -633,7 +710,7 @@ fn split(name: &str, mut rows: Vec<Row>) -> Result<Examples, Vec<String>> {
     }
     if !differ.is_empty() {
         notes.push(format!(
-            "{} rows ({}) have a question that comes again with another answer. The model learns \
+            "{} rows ({}) have a question that comes again with another answer. The AI learns \
              all of them, so it can give either.",
             differ.len(),
             lines(&differ)
@@ -806,8 +883,8 @@ mod tests {
         assert_eq!(
             take(text.as_bytes()).unwrap().notes,
             [
-                "1 row (line 16) has nothing in \"text\", so the model does not learn from it.",
-                "1 row (line 17) has nothing in \"label\", so the model does not learn from it.",
+                "1 row (line 16) has nothing in \"text\", so the AI does not learn from it.",
+                "1 row (line 17) has nothing in \"label\". The AI learns from the other rows and can fill it in afterwards.",
                 "2 rows are left out. Line 14: there is 1 cell and line 1 names 2 columns. Write \
                  a comma for each empty cell at its end. If a text goes on in the next line, put \
                  double quotes around it. Line 15: there are 3 cells \
@@ -986,7 +1063,8 @@ mod tests {
     #[test]
     fn the_examples_of_the_page_are_good() {
         let own = |id| match super::super::own_example(id) {
-            Some(Given::Chats(e)) => e,
+            Some((Given::Chats(e), None)) => e,
+            Some((Given::Table(t), Some(_))) => t.examples(1).unwrap(),
             _ => panic!("{id}"),
         };
         let e = own("pirates");
@@ -994,7 +1072,32 @@ mod tests {
         assert_eq!(e.system, None);
         let e = own("requests");
         assert_eq!((e.train.len() + e.kept.len(), again(&e)), (254, 0));
-        assert!(e.system.unwrap().starts_with("Sort the request."));
+        assert_eq!(e.asks, ["Request"]);
+    }
+
+    /// A table to fill in may have any number of rows, no names, no answers yet or only
+    /// the texts.
+    #[test]
+    fn a_table_to_fill_in_needs_only_what_the_model_reads() {
+        let fill = |text: &str, ask: &str| to_fill("t.csv", text.as_bytes(), &[ask.into()]);
+        let (names, rows, _) = fill("Nr,Request,Kind\n1,\"a, b\",\n", "request").unwrap();
+        assert_eq!(names, ["Nr", "Request", "Kind"]);
+        assert_eq!(rows, [["1", "a, b", ""]]);
+        for text in ["Request\nhello, you\nhi\n", "\"hello, you\"\n\nhi\n"] {
+            let (names, rows, _) = fill(text, "Request").unwrap();
+            assert_eq!(
+                (names, rows),
+                (
+                    vec!["Request".into()],
+                    vec![vec!["hello, you".into()], vec!["hi".into()]]
+                )
+            );
+        }
+        let (names, rows, _) = fill("a b c,x\nd e f,y\n", "Column 1").unwrap();
+        assert_eq!((names.len(), rows.len()), (2, 2));
+        let e = fill("Nr,Text\n1,a\n", "Request").unwrap_err().join("");
+        assert!(e.contains("has no column \"Request\""), "{e}");
+        assert!(e.contains("Write \"Request\" above"), "{e}");
     }
 
     /// An answer of weight 0 is neither shown nor what an example teaches.
@@ -1098,12 +1201,12 @@ mod tests {
         assert_eq!(
             e.examples(2).unwrap().notes,
             [
-                "1 row (line 16) has nothing in \"Description\", so the model does not learn from it.",
-                "1 row (line 15) has nothing in \"Category\", so the model does not learn from it.",
+                "1 row (line 16) has nothing in \"Description\", so the AI does not learn from it.",
+                "1 row (line 15) has nothing in \"Category\". The AI learns from the other rows and can fill it in afterwards.",
                 "1 row is left out. Line 18: there are 2 cells and line 1 names 3 columns. Write \
                  a comma for each empty cell at its end. If a text goes on in the next line, put \
                  double quotes around it.",
-                "1 row (line 14) has the same question and answer as an earlier one, so the model \
+                "1 row (line 14) has the same question and answer as an earlier one, so the AI \
                  learns each once. Only \"Description\" and \"Category\" count here.",
             ]
         );
