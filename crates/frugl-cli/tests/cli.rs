@@ -14745,7 +14745,7 @@ fn a_new_version_keeps_the_test_of_the_last_one() {
     }
     let out = score(&["--last", "one", "-o", "one/answers.jsonl"]);
     let e = String::from_utf8(out.stderr).unwrap();
-    assert!(e.contains("which --last only reads"), "{e}");
+    assert!(e.contains("--last writes compared.txt"), "{e}");
     assert!(!dir.join("one/answers.jsonl").exists());
     let said = stdout(score(&["--last", "one/", "-o", "answers.jsonl"]));
     let n = test.len();
@@ -14758,6 +14758,15 @@ fn a_new_version_keeps_the_test_of_the_last_one() {
     assert!(!said.contains("One of the two versions learned"), "{said}");
     let answers = std::fs::read_to_string(dir.join("answers.jsonl")).unwrap();
     assert_eq!(answers.matches(",\"last_correct\":false,").count(), n);
+
+    // The log has a line for the new version, also if it is scored again, and
+    // goes along with it.
+    let log = |name: &str| std::fs::read_to_string(dir.join(name).join("compared.txt")).unwrap();
+    let line = format!(" | two | 0 of {} right, one has 0 | ", n - 1);
+    assert_eq!(log("one").matches(&line).count(), 1, "{}", log("one"));
+    assert_eq!(log("one"), log("two"));
+    stdout(score(&["--last", "one"]));
+    assert_eq!(log("one").matches(&line).count(), 1, "{}", log("one"));
 
     // The model needs its system message in the folder of an export too.
     for (file, more, system) in [

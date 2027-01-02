@@ -1,0 +1,1 @@
+- `frugl score NEW --last OLD` says if the new version is better, not better or if the test cannot tell yet and how many questions would settle it, shows what got worse by kind and asks more of each further model that you try on the same test.

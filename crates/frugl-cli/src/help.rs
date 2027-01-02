@@ -649,7 +649,12 @@ options for score:
   --last FOLDER                ask the last version in this folder of `frugl
                                new --job` too and say which of its mistakes
                                are gone, which are still there and which are
-                               new. -o then has its answers as `last`
+                               new. It ends with `Better`, `Not better` or
+                               `Cannot tell yet` and the number of questions
+                               that would settle it. FOLDER/compared.txt logs
+                               each one. The more models you try on the same
+                               test, the more each has to win by. -o then
+                               has its answers as `last`
   --wrong P                    for labels: how many texts it can answer
                                alone if at most P of 100 of those answers
                                may be wrong, with 90% confidence on new

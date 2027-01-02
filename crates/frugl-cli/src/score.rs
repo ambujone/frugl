@@ -9,6 +9,7 @@ mod page;
 mod report;
 mod sure;
 pub mod table;
+pub mod versions;
 mod words;
 
 use crate::datafile::{one_line, shared_system};
@@ -103,6 +104,8 @@ struct Options<'a> {
     new: Option<&'a Texts>,
     /// The folder of the last version, to ask that one too.
     last: Option<&'a Path>,
+    /// The file of `--test`.
+    test: Option<&'a Path>,
 }
 
 /// Which data source of `train` has the questions: `val`, or the one that
@@ -265,8 +268,8 @@ pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(),
             check_output(option, out, (path, m), &o, &read)?;
             if last.is_some_and(|dir| is_in(out, dir)) {
                 return Err(format!(
-                    "{option} {} is in the folder of the last version, which --last only reads. \
-                     Name a file in another place",
+                    "{option} {} is in the folder of the last version. --last writes compared.txt \
+                     there and leaves the other files. Name a file in another place",
                     out.display()
                 ));
             }
@@ -300,6 +303,7 @@ pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(),
         wrong,
         new: new.as_ref(),
         last,
+        test,
     };
     if let (Some(_), None, Some(asked)) = (o.data, test, &files.test) {
         eprintln!(
@@ -1798,7 +1802,9 @@ impl Answered {
         }
         let mut text = report.text();
         if let Some(dir) = opts.last {
-            text += &report::against(&rows, &dir.display().to_string());
+            let model = crate::sha256::file(opts.load).map_err(|e| file_error(opts.load, &e))?;
+            let new = program_dir(files.program);
+            text += &versions::compare(&rows, new, dir, opts.test, &model);
         }
         let mut cut = None;
         if let Some(wrong) = opts.wrong {
