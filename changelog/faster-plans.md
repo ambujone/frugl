@@ -1,0 +1,1 @@
+- `frugl plan` is up to four times as fast. A plan for a LoRA of Qwen3-30B-A3B on two GPUs took 20 seconds and not 88.
