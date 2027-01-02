@@ -15303,6 +15303,41 @@ fn new_job_labels_trains_and_answers() {
         assert!(e.starts_with(note), "{e}");
         assert!(e.contains("Name a file in a folder that is there"), "{e}");
         assert!(!e.contains("texts are done"), "{e}");
+        // A folder has each text once, also those in the folders inside it, and its
+        // links lead to nothing outside.
+        std::fs::create_dir_all(dir.join("mails/2026/may")).unwrap();
+        for (name, text) in [
+            ("mails/b.txt", "cat miau"),
+            ("mails/2026/a.txt", "dog wuff"),
+            ("mails/2026/may/c.md", "cat miau"),
+            ("mails/2026/d.pdf", "%PDF"),
+        ] {
+            std::fs::write(dir.join(name), text).unwrap();
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink(&dir, dir.join("mails/up")).unwrap();
+            symlink(dir.join("list.csv"), dir.join("mails/list.txt")).unwrap();
+        }
+        let out = (Command::new(env!("CARGO_BIN_EXE_frugl")).current_dir(&dir))
+            .args(["predict", "my job", "mails"])
+            .output()
+            .unwrap();
+        let (e, rows) = (String::from_utf8_lossy(&out.stderr), stdout(out.clone()));
+        let files: Vec<&str> = rows.lines().filter_map(|l| l.split(',').next()).collect();
+        let want = ["file", "2026/a.txt", "2026/may/c.md", "b.txt"];
+        assert_eq!(files, want, "{e}");
+        assert!(
+            e.contains("2 of the 3 texts of mails are in folders inside it"),
+            "{e}"
+        );
+        let others = if cfg!(unix) {
+            "3 other names"
+        } else {
+            "1 other name"
+        };
+        assert!(e.contains(&format!("{others}, such as 2026/d.pdf")), "{e}");
         // Without the file that it learned from it says how to get one.
         let (train, away) = (job.join("train.jsonl"), job.join("away.jsonl"));
         std::fs::rename(&train, &away).unwrap();

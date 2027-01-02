@@ -1,0 +1,1 @@
+- `frugl predict MODEL FOLDER` and `frugl score --sort FOLDER` read the folders inside the folder too, in the order of their names, and name the files that they do not read.

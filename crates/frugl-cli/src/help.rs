@@ -175,7 +175,8 @@ usage:
                                that a trained model gives to each text. A
                                model of `--job fields` also gives a column
                                for each field. TEXTS can also be a folder with
-                               a text in each .txt or .md file. FOLDER is
+                               a text in each .txt or .md file, also in
+                               the folders inside it. FOLDER is
                                that of `frugl new --job`
   frugl predict FILE.frugl --load FILE ROWS.safetensors -o OUT.safetensors
                                for a program that reads `columns`: write what

@@ -94,22 +94,21 @@ impl Texts {
         if column.is_some() {
             return Err(format!("{shown} is a folder of texts and has no columns"));
         }
-        let all = std::fs::read_dir(dir).map_err(|e| file_error(dir, &e))?;
-        let all = (all.flatten()).map(|e| e.file_name().to_string_lossy().into_owned());
-        let all = all.filter(|name| !name.starts_with('.'));
-        let (mut names, mut others): (Vec<_>, Vec<_>) = all.partition(|name| is_text_file(name));
-        names.sort();
-        others.sort();
-        if names.is_empty() {
+        let Folder { texts, others } = Folder::read(dir)?;
+        let inside = texts.iter().filter(|(name, _)| name.contains('/')).count();
+        if let Some(note) = not_read(&others) {
+            eprintln!("note: {shown} has {note}");
+        }
+        if texts.is_empty() {
             return Err(format!(
                 "the folder {shown} has no text files (.txt or .md)"
             ));
         }
-        if let Some(note) = not_read(&others) {
-            eprintln!("note: {shown} has {note}");
+        if inside > 0 {
+            let n = texts.len();
+            eprintln!("note: {inside} of the {n} texts of {shown} are in folders inside it");
         }
-        let read = |(i, name): (usize, String)| {
-            let path = dir.join(&name);
+        let read = |(i, (name, path)): (usize, (String, PathBuf))| {
             let bytes = std::fs::read(&path).map_err(|e| file_error(&path, &e))?;
             let text = read_text(&path.display().to_string(), &bytes)?
                 .trim()
@@ -117,7 +116,7 @@ impl Texts {
             // Its line in the table that comes out.
             Ok((i + 2, vec![name], text))
         };
-        let rows = names.into_iter().enumerate().map(read);
+        let rows = texts.into_iter().enumerate().map(read);
         Ok(Texts {
             head: row(&["file".to_string()], added, ',', "\n"),
             sep: ',',
@@ -284,11 +283,53 @@ impl Texts {
     }
 }
 
-/// The text files in the folder `dir`. None if it is no folder.
+/// What a folder of texts has, with the names in it, which have a `/` after each folder
+/// on every system, in their order.
+struct Folder {
+    texts: Vec<(String, PathBuf)>,
+    /// What frugl does not read.
+    others: Vec<String>,
+}
+
+impl Folder {
+    /// Reads the names in `dir` and in the folders inside it. A link is followed only to
+    /// a file in `dir`, so the texts are those of `dir` and no folder has itself inside.
+    fn read(dir: &Path) -> Result<Folder, String> {
+        let root = dir.canonicalize().map_err(|e| file_error(dir, &e))?;
+        let (mut texts, mut others) = (Vec::new(), Vec::new());
+        let mut todo = vec![(String::new(), dir.to_path_buf())];
+        while let Some((at, folder)) = todo.pop() {
+            let error = |e: std::io::Error| file_error(&folder, &e);
+            for entry in std::fs::read_dir(&folder).map_err(error)? {
+                let entry = entry.map_err(error)?;
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.starts_with('.') {
+                    continue;
+                }
+                let (path, name) = (entry.path(), format!("{at}{name}"));
+                let kind = entry.file_type().map_err(error)?;
+                let here = |p: PathBuf| p.starts_with(&root) && p.is_file();
+                let file = match kind.is_symlink() {
+                    true => path.canonicalize().is_ok_and(here),
+                    false => kind.is_file(),
+                };
+                match () {
+                    _ if kind.is_dir() => todo.push((name + "/", path)),
+                    _ if file && is_text_file(&name) => texts.push((name, path)),
+                    _ => others.push(name),
+                }
+            }
+        }
+        texts.sort();
+        others.sort();
+        Ok(Folder { texts, others })
+    }
+}
+
+/// The text files of the folder `dir`. None if it is no folder.
 pub fn files_in(dir: &Path) -> Vec<PathBuf> {
-    let all = std::fs::read_dir(dir).into_iter().flatten().flatten();
-    let text = |e: &std::fs::DirEntry| is_text_file(&e.file_name().to_string_lossy());
-    all.filter(text).map(|e| e.path()).collect()
+    let all = Folder::read(dir).map_or(Vec::new(), |f| f.texts);
+    all.into_iter().map(|t| t.1).collect()
 }
 
 /// What to say of the names `others` in a folder of texts, if there are any.
@@ -297,7 +338,7 @@ fn not_read(others: &[String]) -> Option<String> {
     let s = if n == 1 { "" } else { "s" };
     Some(format!(
         "{n} other name{s}, such as {first}, and frugl does not read what is in there. Texts are \
-         the files right in the folder that end in .txt or .md"
+         the files that end in .txt or .md, without links out of the folder"
     ))
 }
 
