@@ -1,0 +1,1 @@
+- The first run that also writes text starts sooner on a computer without a BLAS library: `cc` compiles the matrix products once for the step and the sampler.
