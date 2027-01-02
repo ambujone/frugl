@@ -29,6 +29,9 @@ pub struct Compare {
     pub score: Option<Score>,
     /// Whether the answers could have a score if there were more of them.
     pub few: bool,
+    /// The answers that are in the examples and that no question asked for, if the answers
+    /// can have a score.
+    pub untested: Vec<String>,
 }
 
 pub struct Row {
@@ -155,7 +158,15 @@ impl Compare {
             .chain(kept.iter().map(|c| answer(&c.1)))
             .collect();
         let labels = are_labels(&all);
+        let mut untested: Vec<String> = Vec::new();
+        for a in train.iter().filter(|_| labels) {
+            let same = |b: &str| plain(a) == plain(b);
+            if !rows.iter().any(|r| same(&r.right)) && !untested.iter().any(|u| same(u)) {
+                untested.push(a.to_string());
+            }
+        }
         Ok(Compare {
+            untested,
             score: (labels && rows.len() >= FEWEST).then(|| Score::of(&rows, &train)),
             few: labels && rows.len() < FEWEST,
             rows,
@@ -166,9 +177,9 @@ impl Compare {
     pub fn json(&self) -> String {
         let rows: Vec<String> = (self.rows.iter())
             .map(|r| {
-                let right = |a: &str| match self.score {
-                    Some(_) => (plain(a) == plain(&r.right)).to_string(),
-                    None => "null".into(),
+                let right = |a: &str| match self.score.is_some() || self.few {
+                    true => (plain(a) == plain(&r.right)).to_string(),
+                    false => "null".into(),
                 };
                 format!(
                     r#"{{"question":{},"right":{},"before":{},"after":{},"beforeRight":{},"afterRight":{}}}"#,
@@ -192,8 +203,9 @@ impl Compare {
             )
         });
         format!(
-            r#"{{"score":{score},"few":{},"rows":[{}]}}"#,
+            r#"{{"score":{score},"few":{},"untested":{},"rows":[{}]}}"#,
             self.few,
+            super::list_json(&self.untested),
             rows.join(",")
         )
     }
@@ -301,7 +313,7 @@ mod tests {
     fn a_few_answers_have_no_score() {
         let c = compare(FEWEST - 1);
         assert!(c.score.is_none() && c.few);
-        assert!(c.json().contains(r#""beforeRight":null"#));
+        assert!(c.untested.is_empty() && c.json().contains(r#""few":true"#));
     }
 
     /// `frugl sample` asks without tools, so an example that needs them is

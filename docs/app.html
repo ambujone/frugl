@@ -64,7 +64,7 @@
       <button class="button" type="button" data-own="requests">Sort requests</button>
       <button class="button" type="button" data-own="pirates">Talk like a pirate</button>
     </p>
-    <p class="muted">The first has 254 requests to a home assistant and the kind of each, such as news or weather. The requests are from <a href="https://github.com/alexa/massive">MASSIVE</a> by Amazon and SLURP under <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. The second has 247 short chats with a pirate.</p>
+    <p class="muted">The first has 254 requests to a home assistant and the kind of each, such as news or weather. The second has 247 short chats with a pirate.</p>
   </div>
   <div class="bad" id="file-bad" role="alert" hidden></div>
   <div id="table" hidden>
@@ -87,6 +87,7 @@
 2026-03-04,"Lunch, two guests",41.50,Meals</pre>
     <p>Or, to teach it how to chat, a JSONL file with one chat on each line, as for OpenAI's chat models:</p>
     <pre>{"messages": [{"role": "user", "content": "Where is my order?"}, {"role": "assistant", "content": "It left our shop on Monday."}]}</pre>
+    <p>The requests of our example are from <a href="https://github.com/alexa/massive">MASSIVE</a> by Amazon and SLURP under <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>.</p>
   </details>
 </section>
 
@@ -218,7 +219,7 @@
     <p class="muted" id="whole-how"></p>
     <p class="actions">
       <button class="button" type="button" id="fill-given"></button>
-      <label class="button" id="fill-label">Choose a spreadsheet<input class="hide" type="file" id="fill-file" accept=".csv,.tsv,.xlsx"></label>
+      <label class="button" id="fill-label">Fill in another spreadsheet<input class="hide" type="file" id="fill-file" accept=".csv,.tsv,.xlsx"></label>
     </p>
     <p id="fill-what" role="status"></p>
   </div>

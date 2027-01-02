@@ -1,5 +1,6 @@
-//! Filling in a whole table on the page: the user's table in and an Excel file out that
-//! has one more column, the answers of the trained model.
+//! Filling in a whole table on the page: the user's table in and an Excel file out with the
+//! answers of the trained model in the empty cells. What the user wrote stays. One more
+//! column says which cells are from the AI and where it would write something else.
 
 use super::App;
 use super::chat::changed;
@@ -7,7 +8,8 @@ use super::examples;
 use super::run::{self, Phase};
 use crate::datafile::records;
 use crate::http::HttpError;
-use crate::{file_error, xlsx};
+use crate::right::plain;
+use crate::{file_error, table, xlsx};
 
 /// The copy of the user's table in the folder of a run.
 pub const GIVEN: &str = "given-table";
@@ -15,6 +17,9 @@ pub const GIVEN: &str = "given-table";
 /// The table that `frugl predict` reads and the one that it writes.
 const TO_FILL: &str = "to-fill.csv";
 const FILLED: &str = "filled.csv";
+
+/// The name of the column that says which cells are from the AI.
+const DID: &str = "What the AI did";
 
 /// Fills in the table in `body`, its name, a newline and the file. Without the file it
 /// is the one that the model learned from.
@@ -71,14 +76,37 @@ pub fn fill(app: &App, body: &[u8]) -> Result<Vec<u8>, HttpError> {
             let e = done.err().unwrap_or_else(|| "The AI stopped early.".into());
             return Err(changed(&dir, &e).unwrap_or_else(|| e.replace(&from, &name)));
         }
-        names.push(format!("{fills} (AI)"));
-        rows.iter_mut().zip(answers).for_each(|(r, a)| r.push(a));
+        let column = table::called(&names, &fills).unwrap_or_else(|| {
+            names.push(fills.clone());
+            rows.iter_mut().for_each(|r| r.push(String::new()));
+            names.len() - 1
+        });
+        names.push(DID.into());
+        let (mut filled, mut other) = (0, 0);
+        for (row, answer) in rows.iter_mut().zip(answers) {
+            let did = if answer.is_empty() {
+                "no answer, the text is too long".into()
+            } else if row[column].trim().is_empty() {
+                filled += 1;
+                row[column] = answer;
+                "filled in".into()
+            } else if plain(&answer) == plain(&row[column]) {
+                String::new()
+            } else {
+                other += 1;
+                format!("would write {answer}")
+            };
+            row.push(did);
+        }
         rows.insert(0, names);
-        Ok((xlsx::write(&rows)?, left_out))
+        Ok((xlsx::write(&rows)?, filled, other, left_out))
     };
     let done = work();
     app.run(|run| run.filling = false);
-    let (bytes, left_out) = done.map_err(|e| HttpError::new(400, e))?;
-    app.run(|run| run.left_out = left_out.join(" "));
+    let (bytes, filled, other, left_out) = done.map_err(|e| HttpError::new(400, e))?;
+    app.run(|run| {
+        (run.filled, run.other) = (filled, other);
+        run.left_out = left_out.join(" ");
+    });
     Ok(bytes)
 }

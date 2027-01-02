@@ -12090,6 +12090,11 @@ echo "$@" >> "$0.log"
     for (table, rows) in [("my.csv\n", 20), ("new.csv\nping 1\u{fc}\nping 2\n", 2)] {
         let (status, file) = app.send_bytes("POST", "/api/fill", table.as_bytes());
         assert_eq!(status, 200, "{}", String::from_utf8_lossy(&file));
+        // Only empty cells are filled in. What the user wrote stays.
+        let state = app.wait(|_| true);
+        let run = state.get("run").unwrap();
+        let filled = run.get("filled").and_then(Json::as_u64);
+        assert_eq!(filled, Some(if rows == 2 { 2 } else { 0 }), "{run:?}");
         let file = [&b"filled.xlsx\n"[..], &file].concat();
         let (status, text) = app.send_bytes("POST", "/api/examples", &file);
         let text = String::from_utf8(text).unwrap();

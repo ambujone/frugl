@@ -494,8 +494,8 @@ let filling = false;
 function showWhole(r) {
   $("whole").hidden = !r.asks.length || !r.fills;
   if ($("whole").hidden) return;
-  $("whole-how").textContent = "You get a new Excel file with one more column, \"" + r.fills + " (AI)\". Your own file stays as it is. Rows without a "
-    + r.fills + " are fine. The column " + quoted(r.asks) + " has to be there.";
+  $("whole-how").textContent = "It writes the " + r.fills + " in the rows where that cell is empty. You get a new Excel file and your own one stays as it is. The last column says what the AI did. The column "
+    + quoted(r.asks) + " has to be there.";
   $("fill-given").hidden = !r.given;
   $("fill-given").textContent = filling ? "Filling in" : "Fill in " + r.given;
   $("fill-given").disabled = $("fill-file").disabled = filling || waiting || saving();
@@ -513,8 +513,11 @@ async function fillWhole(name, file) {
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 60000);
     $("fill-what").className = "good";
-    $("fill-what").textContent = "Done. \"" + to + "\" is with your downloads.";
     now = await ask("/api/state");
+    const { filled, other } = now.run, rows = (n) => n + (n === 1 ? " row" : " rows");
+    $("fill-what").textContent = "Done. " + (filled ? "It filled in " + rows(filled) + "." : "No cell was empty, so it filled in nothing.")
+      + (other ? " In " + rows(other) + " it would write something else than you did. Look at the last column." : "")
+      + " \"" + to + "\" is with your downloads.";
     if (now.run.left_out) $("fill-what").append(" These lines are not in it. " + now.run.left_out);
   } catch (e) {
     $("fill-what").className = "bad";
@@ -601,7 +604,7 @@ function showResult(r) {
   if (score) {
     $("result-what").textContent = "Right answers on " + score.of + " rows it has not seen";
     [before, after] = [score.before, score.after].map((n) => n + " of " + score.of);
-    more = "Right means the same answer as yours. Capitals do not count. Always answering \"" + score.common + "\" would get " + score.always + ". ";
+    more = "Right means the same answer as yours. Capitals do not count. To compare: the word \"" + score.common + "\" in every row would get " + score.always + " right. ";
     if (score.after <= score.before) more += "This did not help. " + MORE;
     else if (score.after <= score.always) more += "The AI is no better than that yet. " + MORE;
     // Without this a low number before looks like a broken model.
@@ -612,6 +615,10 @@ function showResult(r) {
       why = "Before it learned it mostly answered in sentences and only the same answer counts as right. That is why the first number is "
         + (score.before ? "low." : "0.");
     }
+  } else if (r.compare?.few) {
+    const rows = r.compare.rows;
+    $("result-what").textContent = "A first look: the same answer as yours on " + rows.filter((a) => a.afterRight).length + " of " + rows.length + " rows it has not seen";
+    more = "So few rows do not say much. Give it more rows to know how often it is right.";
   } else if (r.kept.length > 1) {
     $("result-what").textContent = "Error on examples it has not seen";
     // More digits only where one would show no change.
@@ -622,9 +629,12 @@ function showResult(r) {
       ? "Lower is better. This says how far its answers are from yours."
       : "Lower is better, so this did not help. " + MORE;
   }
+  const untested = r.compare?.untested || [];
+  if (untested.length && untested.length <= 5) more += " None of these rows was " + untested.map((u) => "\"" + u + "\"").join(" or ") + ", so look at those answers yourself.";
   $("result-why").hidden = !why;
   $("result-why").textContent = why;
-  document.querySelector(".result").hidden = before === undefined;
+  document.querySelector(".result").hidden = more === undefined;
+  document.querySelector(".result .three").hidden = before === undefined;
   $("before").textContent = before;
   $("after").textContent = after;
   $("after-what").textContent = when;
@@ -634,15 +644,14 @@ function showResult(r) {
 
 /** The first questions kept aside, each with the two answers of the model and the right one. */
 function showAnswers(r) {
-  const c = r.compare;
+  const c = r.compare, labels = c && (c.score || c.few);
   $("compare").hidden = !c;
   if (!c) return;
   $("all").hidden = all || c.rows.length <= FIRST;
-  $("compare-more").textContent = "It did not learn from these. " + (c.score ? "Those that it still gets wrong come first." : "They come in the order of the file.")
-    + (c.few ? " There are too few of them for a score." : "");
+  $("compare-more").textContent = "It did not learn from these. " + (!labels ? "They come in the order of the file." : c.rows.every((a) => a.afterRight) ? "" : "Those that it still gets wrong come first.");
   $("all").textContent = "Show all " + c.rows.length;
   // The wrong ones say more, so they come first.
-  const sorted = c.score ? [...c.rows].sort((a, b) => a.afterRight - b.afterRight) : c.rows;
+  const sorted = labels ? [...c.rows].sort((a, b) => a.afterRight - b.afterRight) : c.rows;
   const rows = all ? sorted : sorted.slice(0, FIRST);
   const key = r.dir + rows.length;
   if ($("answers").dataset.key === key) return;
@@ -651,7 +660,8 @@ function showAnswers(r) {
     el("dd", { className: right === null ? "" : right ? "right" : "wrong" }, text || "(no answer)",
       ...(right === null ? [] : [el("span", { className: "hide" }, right ? " (right)" : " (wrong)")])));
   $("answers").replaceChildren(...rows.map((a) => el("article", {}, el("p", {}, a.question),
-    el("dl", {}, reply("Before it learned", a.before, a.beforeRight), reply("Now", a.after, a.afterRight), reply("Your answer", a.right, null)))));
+    // Beside a single word the sentences from before look like a fault.
+    el("dl", {}, labels ? "" : reply("Before it learned", a.before, a.beforeRight), reply(labels ? "The AI" : "Now", a.after, a.afterRight), reply("Your answer", a.right, null)))));
 }
 
 /** The error at each step: a line for the examples it learns from and dots for those kept aside. */

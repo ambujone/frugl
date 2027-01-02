@@ -1143,7 +1143,7 @@ fn run_json(dir: &Path, run: &Run, m: &Offer) -> String {
         _ => String::new(),
     };
     format!(
-        r#"{{"model":{},"name":{},"size":{},"dir":{},"examples":{},"asks":{},"fills":{},"given":{},"left_out":{},"phase":"{phase}","keep":{},"error":{},"waits":{},"note":{},"have":{have:.4},"steps":{},"step":{},"left":{},"loss":[{}],"kept":[{}],"compare":{},"gguf":{},"save_as":{},"saved":{},"ollama":{}}}"#,
+        r#"{{"model":{},"name":{},"size":{},"dir":{},"examples":{},"asks":{},"fills":{},"given":{},"left_out":{},"filled":{},"other":{},"phase":"{phase}","keep":{},"error":{},"waits":{},"note":{},"have":{have:.4},"steps":{},"step":{},"left":{},"loss":[{}],"kept":[{}],"compare":{},"gguf":{},"save_as":{},"saved":{},"ollama":{}}}"#,
         quote(&m.id),
         quote(&m.name),
         quote(&hub::megabytes(m.bytes)),
@@ -1153,6 +1153,8 @@ fn run_json(dir: &Path, run: &Run, m: &Offer) -> String {
         quote(&run.fills),
         (run.given.as_ref()).map_or("null".into(), |g| quote(g)),
         quote(&run.left_out),
+        run.filled,
+        run.other,
         run.keep,
         quote(error),
         run.waits.is_some(),
