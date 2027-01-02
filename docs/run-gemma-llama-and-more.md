@@ -234,8 +234,6 @@ You chat with [LFM3-1.7B](https://huggingface.co/LiquidAI/LFM3-1.7B) or teach it
 It has 24 layers. A convolution over 7 tokens takes the
 place of attention in 13 of them.
 
-This needs the newest code. `pip install --force-reinstall git+https://github.com/ambujone/frugl` [builds it with Rust](install.md#the-newest-code) in about two minutes.
-
 ```
 frugl chat LiquidAI/LFM3-1.7B
 frugl new LiquidAI/LFM3-1.7B --chat --lora 16 --weights q4 --batch 4 --context 512 -o lfm3.frugl

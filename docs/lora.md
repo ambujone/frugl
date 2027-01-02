@@ -449,7 +449,6 @@ that it wrote 90 of 120 new ones exactly right. Before, with 8 examples in its p
 The weights in the matrices of [Ternary-Bonsai-2.5-27B](https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF) (2026-11-24) have one of
 three values each and stay as they are.
 
-This needs the newest code. `pip install --force-reinstall git+https://github.com/ambujone/frugl` [builds it with Rust](install.md#the-newest-code) in about two minutes.
 Give `frugl new` the file that you chat with:
 
 ```

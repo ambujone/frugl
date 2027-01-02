@@ -208,8 +208,6 @@ requests to a home assistant the loss on 128 others went from 6.48 to 0.31. That
 [Qwen3.5-35B-A3B](https://huggingface.co/Qwen/Qwen3.5-35B-A3B), held to 6 GiB of memory on a server with 4
 cores. The weights stay on the disk. Three commands do it.
 
-This needs the newest code. `pip install --force-reinstall git+https://github.com/ambujone/frugl` [builds it with Rust](install.md#the-newest-code) in about two minutes.
-
 ```
 frugl download Qwen/Qwen3.5-35B-A3B --no-weights
 frugl new Qwen/Qwen3.5-35B-A3B --lora 16 --chat --weights q4 --batch 64 --context 64 -o my.frugl
@@ -231,8 +229,8 @@ python3 examples/small-computer/teach.py
 
 ### Ask it on the same computer
 
-**The computer that taught the 35B model answers with it, in 6 GiB of memory and without a graphics card.** With
-[the newest code](install.md#the-newest-code) run this in the folder where you taught it:
+**The computer that taught the 35B model answers with it, in 6 GiB of memory and without a graphics card.** Run
+this in the folder where you taught it:
 
 ```
 frugl chat my.frugl --load my.ck --tokenizer tokenizer.json
@@ -252,8 +250,8 @@ starts, keeps the experts there that your texts need most and says how many toke
 **A model with 122 billion parameters learned from requests in 12 GiB of memory without a graphics card.** After
 24 steps on 1,536 requests to a home assistant the loss on 128 others went from 6.50 to 0.28. That was
 [Qwen3.5-122B-A10B](https://huggingface.co/Qwen/Qwen3.5-122B-A10B) on 31 December 2026, on a server with 4 cores
-where frugl was held to 12 GiB of memory, the cache of its files included. With [the newest code](install.md#the-newest-code)
-this script gets the requests and the model and starts the training:
+where frugl was held to 12 GiB of memory, the cache of its files included.
+This script gets the requests and the model and starts the training:
 
 ```
 python3 examples/small-computer/teach.py --model 122B --steps 24

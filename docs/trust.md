@@ -145,8 +145,7 @@ frugl is pre-alpha with one author. This page says what you can rely on:
   large models, where frugl finds a file that is cut short but not a changed
   byte. On Linux and macOS only you can open that folder if frugl created it
   after 0.5.9. An older one keeps its permissions.
-- **Your chats on the disk.** This [needs the newest code](install.md#the-newest-code):
-  `frugl serve` keeps long chats in `~/.cache/frugl/chats` to go on with them after a restart. They are not
+- **Your chats on the disk.** `frugl serve` keeps long chats in `~/.cache/frugl/chats` to go on with them after a restart. They are not
   encrypted. On Linux and macOS only your user can read the files. A checksum finds a
   damaged one, not one that somebody with your rights wrote on purpose.
   `frugl serve --disk none` writes none and leaves those that are there.

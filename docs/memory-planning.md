@@ -29,7 +29,6 @@ pages](more-than-your-card-holds.md#texts-of-80-pages) says how it works.
 **A LoRA of a model with 32 billion parameters plans 89.58 GiB of a GPU at its fastest and 14.39 GiB at about 1.3 times the
 time.**
 
-This needs the newest code. `pip install --force-reinstall git+https://github.com/ambujone/frugl` [builds it with Rust](install.md#the-newest-code) in about two minutes.
 `frugl plan --choices` shows the few plans worth having side by side. You need no graphics card for it:
 
 ```

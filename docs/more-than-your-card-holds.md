@@ -90,9 +90,6 @@ the optimizer state.
 **Put 16 texts of 1,024 tokens in each step of a LoRA of Qwen3-8B, by the plan in 6.44 GiB of the GPU.** `--rows 4` runs
 each layer on 4 of the texts at a time.
 
-This needs the newest code. `pip install --force-reinstall git+https://github.com/ambujone/frugl` [builds it with Rust](install.md#the-newest-code) in about two minutes.
-
-
 ```
 frugl new Qwen/Qwen3-8B --lora 16 --chat --weights q4 --batch 16 --rows 4 --context 1024 -o many.frugl
 frugl plan many.frugl --backend cuda --budget 6GiB
@@ -107,8 +104,6 @@ computer's memory. `--rows` works for Llama, the dense Qwen3 and the text models
 
 `frugl plan` fits a rank-16 LoRA of a dense 32B model in 6.35 GiB of the GPU, with 7.86 GiB of the computer's memory for the
 weights that wait. The rest of them stays on the disk.
-
-This needs the newest code. `pip install --force-reinstall git+https://github.com/ambujone/frugl` [builds it with Rust](install.md#the-newest-code) in about two minutes.
 
 ```
 frugl new Qwen/Qwen2.5-32B-Instruct --lora 16 --weights q4 --batch 1 --context 1024 -o lora.frugl
@@ -134,7 +129,7 @@ Tests check that a step that reads from the disk gives the same bits.
 <a id="a-model-of-122-billion-parameters"></a>
 ## Plan a fine-tune of a 122B model on one GPU
 
-With [the newest code](install.md#the-newest-code) `frugl plan` fits a rank-16 LoRA of Qwen3.5-122B-A10B with 64 rows of 256
+`frugl plan` fits a rank-16 LoRA of Qwen3.5-122B-A10B with 64 rows of 256
 tokens in 12.93 GiB of the GPU and 7.71 GiB of the computer's memory. Its files have 250 GB and by the same plan `frugl train` needs 72 GB of your disk for them:
 
 ```

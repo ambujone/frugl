@@ -1,7 +1,7 @@
 # Check a training
 
 **An AI learned wrong answers in 6 of 115 steps, in secret. Its score looks fine and the audit names the
-steps.** This [needs the newest code](../../docs/install.md#the-newest-code):
+steps.** Run it yourself:
 
 ```sh
 git clone --depth 1 https://github.com/ambujone/frugl && cd frugl
