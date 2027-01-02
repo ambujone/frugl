@@ -1753,7 +1753,7 @@ Language:
 - `conv2d` has no dilation. Pooling has no dilation and no `ceil_mode`. There
   is no transposed convolution.
 - `max` and `min` take one axis or all axes.
-- No strides in `reshape`. An index takes one tensor.
+- A slice has no strides. An index takes one tensor.
 - `@` needs rank 1 or more on both sides. A scalar must be reshaped first.
 - No dynamic shapes. Batch size and context length are fixed at compile
   time.

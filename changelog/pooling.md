@@ -1,1 +1,1 @@
-- Pool images with `max_pool2d` and `avg_pool2d`. A model imported from PyTorch now writes `max_pool2d` for `MaxPool2d`.
+- Pool images with `max_pool2d` and `avg_pool2d`. Both are now builtin names, so a function of your own with that name needs another one.
