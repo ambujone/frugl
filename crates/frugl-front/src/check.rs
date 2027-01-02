@@ -10,7 +10,7 @@
 use crate::ast::*;
 use crate::diag::{Diagnostic, Span};
 use crate::idiom;
-use crate::lower::{Ctx, Lowerer, Model, Val, Value, Watch};
+use crate::lower::{Ctx, Lowerer, Model, Val, Value, Watch, Which};
 use crate::near::did_you_mean;
 use crate::num::{MATH, Num, math_fn};
 use crate::train::{self, Module};
@@ -184,14 +184,26 @@ fn lowered<'a>(
                 }
             }
             Item::Train(t) => {
-                let names = ["model", "batch"].map(String::from).to_vec();
+                let mut names = ["model", "batch"].map(String::from).to_vec();
+                let model = trained(&cx, t);
+                let mut models: Vec<_> = model.map(|m| (0, m)).into_iter().collect();
                 for c in &t.clauses {
-                    if let ClauseKind::Loss(e) = &c.kind {
-                        let mut r = Resolver::new(&cx, names.clone(), Vec::new());
-                        r.models = trained(&cx, t).map(|m| (0, m)).into_iter().collect();
-                        r.loss = Some(t.columns().map(|(n, _)| n.name.as_str()).collect());
-                        r.expr(e, &mut errs);
+                    if let ClauseKind::State(k) = &c.kind {
+                        if k.ty.is_none() {
+                            models.extend(model.map(|m| (names.len(), m)));
+                        }
+                        names.push(k.name.name.clone());
                     }
+                }
+                if let Err(d) = crate::train::placed(t) {
+                    errs.push(d);
+                    continue;
+                }
+                for (_, clauses) in t.updates() {
+                    let mut r = Resolver::new(&cx, names.clone(), Vec::new());
+                    r.models = models.clone();
+                    r.loss = Some(t.columns().map(|(n, _)| n.name.as_str()).collect());
+                    r.train(&clauses, &mut errs);
                 }
             }
             _ => {}
@@ -297,7 +309,7 @@ fn lower_fn(cx: &Ctx, f: &FnDecl) -> Result<Graph, Diagnostic> {
     let mut args = Vec::new();
     for p in &f.params {
         let v = match &p.ty.kind {
-            TypeKind::Named(_) => Val::Model(model(p).unwrap()),
+            TypeKind::Named(_) => Val::Model(model(p).unwrap(), Which::Now),
             TypeKind::Tensor { .. } => {
                 let ty = lw.eval_type(&p.ty, &HashMap::new())?;
                 // `m.w` and an argument `w` are not the same.
@@ -1506,6 +1518,33 @@ impl<'c, 'a> Resolver<'c, 'a> {
         }
     }
 
+    /// Checks the names of the clauses of an update of a `train` block. Each
+    /// `let` comes first, in the order of the program.
+    fn train(&mut self, clauses: &[&Clause], errs: &mut Vec<Diagnostic>) {
+        for c in clauses {
+            if let ClauseKind::Let(Stmt {
+                kind: StmtKind::Let {
+                    name, more, value, ..
+                },
+                ..
+            }) = &c.kind
+            {
+                self.expr(value, errs);
+                let all = std::iter::once(name).chain(more);
+                let taken = all.clone().find(|n| n.name == "batch");
+                errs.extend(taken.map(|n| {
+                    Diagnostic::new(n.span, "`batch` is the data of the step, pick another name")
+                }));
+                self.scope.extend(all.map(|n| n.name.clone()));
+            }
+        }
+        for c in clauses {
+            if let ClauseKind::Loss(e) | ClauseKind::Update { value: e, .. } = &c.kind {
+                self.expr(e, errs);
+            }
+        }
+    }
+
     fn block(&mut self, stmts: &[Stmt], errs: &mut Vec<Diagnostic>) {
         let mark = self.scope.len();
         for s in stmts {
@@ -1731,6 +1770,12 @@ impl<'c, 'a> Resolver<'c, 'a> {
         let model = self.cx.models.iter().find(|m| m.decl.name.name == n);
         if let Some(columns) = &self.loss {
             let field = match n {
+                "grad_norm" => {
+                    return Some(
+                        ", it goes only in `log grad_norm;`, as the gradients come after the loss"
+                            .into(),
+                    );
+                }
                 _ if columns.contains(&n) => n,
                 _ if !columns.is_empty() => "",
                 "idx" | "x" | "input" | "inputs" | "input_ids" | "ids" | "tokens" => "idx",
@@ -1743,8 +1788,8 @@ impl<'c, 'a> Resolver<'c, 'a> {
                     Some(", the loss calls the model `model`".into())
                 }
                 ("", ..) if did_you_mean(n, self.names()).is_empty() => Some(
-                    ", the loss reads `model`, `batch` and constants, as in \
-                     `forward(model, batch.idx)`"
+                    ", the loss reads `model`, `batch`, constants and each `let` of the block, \
+                     as in `forward(model, batch.idx)`"
                         .into(),
                 ),
                 ("", ..) => None,

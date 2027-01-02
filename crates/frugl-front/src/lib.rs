@@ -18,6 +18,7 @@ mod diag;
 mod fmt;
 mod idiom;
 mod k4;
+mod kept;
 mod lex;
 mod lower;
 mod near;
@@ -41,7 +42,10 @@ pub use parts::PARTS;
 pub use print::print;
 pub use shrink::{Number, numbers, shrink, with_numbers, work};
 pub use torch::Torch;
-pub use train::{EXCEPT_NOTE, Eval, Group, Grpo, Module, Step, Train, parse_budget, parse_size};
+pub use train::{
+    EXCEPT_NOTE, Eval, Group, Grpo, LOG, MOST_STEPS, Module, Part, Step, Train, When, parse_budget,
+    parse_size,
+};
 
 /// Parses and compiles a program, which can use the [`PARTS`]. On failure,
 /// returns every error found.

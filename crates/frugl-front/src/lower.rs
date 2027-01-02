@@ -105,12 +105,30 @@ pub(crate) enum Val {
     /// A compile-time condition, such as `l % 2 == 0`.
     Bool(bool),
     Tensor(NodeId),
-    /// The params of `models[i]`.
-    Model(usize),
+    /// The params of `models[i]`, as the second says.
+    Model(usize, Which),
     /// A training batch: named i32 inputs.
     Batch(Vec<(String, NodeId)>),
     /// The values of a function that returns more than one.
     Many(Vec<Val>),
+}
+
+/// Which values of the params of a model are read.
+#[derive(Copy, Clone, PartialEq, Debug)]
+pub(crate) enum Which {
+    /// Those from before the update.
+    Now,
+    /// Those from after it, as an `update` of the `train` block reads them.
+    After,
+    /// Those of [`Lowerer::copies`], by its index.
+    Copy(usize),
+}
+
+/// A `state NAME = model;` of the `train` block.
+pub(crate) struct Copied {
+    pub name: String,
+    /// The state of each param of the model that the copy has.
+    pub states: Vec<Option<u32>>,
 }
 
 struct Local {
@@ -195,6 +213,13 @@ pub(crate) struct Lowerer<'a> {
     /// Graph param of each declared model param, keyed by (model, param).
     model_params: HashMap<(usize, usize), u32>,
     param_nodes: HashMap<u32, NodeId>,
+    /// The params as an `update` reads them, and the states.
+    pub after_nodes: HashMap<u32, NodeId>,
+    state_nodes: HashMap<u32, NodeId>,
+    /// The copies of the model that the `train` block keeps.
+    pub copies: Vec<Copied>,
+    /// The params of the model that never train.
+    pub frozen: Vec<bool>,
     /// The `..` packs of the function being inlined, for `let` annotations.
     packs: HashMap<String, Vec<usize>>,
     /// The name of the runtime scalar that holds the step number, which is
@@ -204,7 +229,7 @@ pub(crate) struct Lowerer<'a> {
     /// has needed them.
     pub(crate) step: Option<[NodeId; 2]>,
     /// Dropouts emitted so far. Each gets the next number as its seed.
-    dropouts: u32,
+    pub dropouts: u32,
     /// The inputs of [`LAZY_FIELDS`] that the loss has read.
     lazy: Vec<(&'static str, NodeId)>,
     /// The channels of `batch.image`, if the batch has pictures.
@@ -268,6 +293,10 @@ impl<'a> Lowerer<'a> {
             next_layer: 0,
             model_params: HashMap::new(),
             param_nodes: HashMap::new(),
+            after_nodes: HashMap::new(),
+            state_nodes: HashMap::new(),
+            copies: Vec::new(),
+            frozen: Vec::new(),
             packs: HashMap::new(),
             step_name: None,
             step: None,
@@ -430,7 +459,7 @@ impl<'a> Lowerer<'a> {
     }
 
     /// The value of an op that gives its own type.
-    fn op(&mut self, op: Op, args: &[NodeId], span: Span) -> R<Val> {
+    pub fn op(&mut self, op: Op, args: &[NodeId], span: Span) -> R<Val> {
         self.emit(op, args, None, span).map(Val::Tensor)
     }
 
@@ -509,6 +538,16 @@ impl<'a> Lowerer<'a> {
         });
     }
 
+    /// How many locals are bound.
+    pub fn bound(&self) -> usize {
+        self.locals.len()
+    }
+
+    /// Drops all locals after the first `n`.
+    pub fn unbound(&mut self, n: usize) {
+        self.locals.truncate(n);
+    }
+
     /// The current value of a local, if bound.
     pub fn local(&self, name: &str) -> Option<&Val> {
         self.locals
@@ -532,7 +571,11 @@ impl<'a> Lowerer<'a> {
             Val::Num(n) => format!("the number {n}"),
             Val::Bool(b) => format!("the condition {b}"),
             Val::Tensor(t) => self.ty(*t).to_string(),
-            Val::Model(m) => format!("model `{}`", self.cx.models[*m].decl.name.name),
+            Val::Model(_, Which::Copy(k)) => {
+                let name = &self.copies[*k].name;
+                format!("`{name}`, a copy of the model, write one of its params, as in `{name}.w`")
+            }
+            Val::Model(m, _) => format!("model `{}`", self.cx.models[*m].decl.name.name),
             Val::Batch(fields) => format!(
                 "a batch, write one of its tensors, as in `batch.{}`",
                 fields.first().map_or("step", |f| &f.0)
@@ -638,7 +681,7 @@ impl<'a> Lowerer<'a> {
                     names: (0..ty.rank()).map(name).collect(),
                 }
             }
-            Val::Model(_) | Val::Batch(_) | Val::Many(_) => return,
+            Val::Model(..) | Val::Batch(_) | Val::Many(_) => return,
         };
         // A kind of value that comes late still counts: whether all are
         // integers says how PyTorch divides them.
@@ -1022,7 +1065,7 @@ impl<'a> Lowerer<'a> {
             (a, b) => {
                 let bad = if matches!(
                     a,
-                    Val::Model(_) | Val::Batch(_) | Val::Bool(_) | Val::Many(_)
+                    Val::Model(..) | Val::Batch(_) | Val::Bool(_) | Val::Many(_)
                 ) {
                     a
                 } else {
@@ -1239,23 +1282,56 @@ impl<'a> Lowerer<'a> {
         }
     }
 
+    /// Param `i` of `models[m]`, or the copy of it. One that is frozen has no
+    /// copy, as it never changes.
+    pub fn param(&mut self, m: usize, i: usize, which: Which, span: Span) -> R<NodeId> {
+        let id = self.model_params[&(m, i)];
+        let decl = &self.cx.models[m].decl.params[i];
+        let (op, nodes) = match which {
+            Which::Now => (Op::Param(id), &self.param_nodes),
+            Which::After => (Op::Param(id), &self.after_nodes),
+            Which::Copy(k) => match self.copies[k].states[i] {
+                Some(s) => (Op::State(s), &self.state_nodes),
+                None if self.frozen[i] => return self.param(m, i, Which::Now, span),
+                None => {
+                    let (copy, name) = (&self.copies[k].name, &decl.name.name);
+                    return err(
+                        span,
+                        format!(
+                            "`{copy}` has no copy of `{name}`, add `{name}` to the `for` of its \
+                             `state` line, or read `model.{name}`"
+                        ),
+                    );
+                }
+            },
+        };
+        let key = match op {
+            Op::State(s) => s,
+            _ => id,
+        };
+        if let Some(n) = nodes.get(&key) {
+            return Ok(*n);
+        }
+        let n = self.leaf(op, decl.name.span);
+        match which {
+            Which::Now => self.param_nodes.insert(key, n),
+            Which::After => self.after_nodes.insert(key, n),
+            Which::Copy(_) => self.state_nodes.insert(key, n),
+        };
+        self.write_type(n, &decl.ty);
+        Ok(n)
+    }
+
     fn field(&mut self, v: Val, vspan: Span, name: &Ident, span: Span) -> R<Val> {
         match v {
-            Val::Model(m) => {
+            Val::Model(m, which) => {
                 let cx = self.cx;
                 let model = &cx.models[m];
                 let params = &model.decl.params;
                 let Some(i) = params.iter().position(|p| p.name.name == name.name) else {
                     return Err(no_param(model.decl, name));
                 };
-                let id = self.model_params[&(m, i)];
-                if let Some(n) = self.param_nodes.get(&id) {
-                    return Ok(Val::Tensor(*n));
-                }
-                let n = self.leaf(Op::Param(id), model.decl.params[i].name.span);
-                self.param_nodes.insert(id, n);
-                self.write_type(n, &model.decl.params[i].ty);
-                Ok(Val::Tensor(n))
+                Ok(Val::Tensor(self.param(m, i, which, name.span)?))
             }
             Val::Batch(_) if self.phase == Phase::Update && name.name != "step" => err(
                 name.span,
@@ -2929,7 +3005,7 @@ impl<'a> Lowerer<'a> {
         let (dtype, dims) = match &p.ty.kind {
             TypeKind::Named(m) => {
                 return match v {
-                    Val::Model(i) if self.cx.models[i].decl.name.name == m.name => Ok(v),
+                    Val::Model(i, _) if self.cx.models[i].decl.name.name == m.name => Ok(v),
                     v => Err(mismatch(format!(
                         "must be a `{}` model, got {}",
                         m.name,

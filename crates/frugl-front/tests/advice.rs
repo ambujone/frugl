@@ -659,8 +659,8 @@ fn the_loss_says_what_it_reads() {
             "model, prompt",
             "batch.tgt",
             42,
-            "unknown name `prompt`, the loss reads `model`, `batch` and constants, as in \
-             `forward(model, batch.idx)`",
+            "unknown name `prompt`, the loss reads `model`, `batch`, constants and each `let` of \
+             the block, as in `forward(model, batch.idx)`",
         ),
         (
             "model, batch.idx",

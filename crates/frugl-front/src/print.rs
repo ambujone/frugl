@@ -65,13 +65,40 @@ fn print_item(out: &mut String, item: &Item) {
         }
         Item::Train(t) => {
             writeln!(out, "train {} {{", t.name.name).unwrap();
-            for c in &t.clauses {
-                writeln!(out, "  {};", clause(&c.kind)).unwrap();
-            }
+            clauses(out, &t.clauses, 1);
             writeln!(out, "}}")
         }
     }
     .unwrap();
+}
+
+/// ` for PARAMS`, or nothing for all of them.
+fn only_for(params: &[Ident]) -> String {
+    match params {
+        [] => String::new(),
+        p => format!(" for {}", names(p)),
+    }
+}
+
+fn clauses(out: &mut String, all: &[Clause], depth: usize) {
+    let indent = "  ".repeat(depth);
+    for c in all {
+        match &c.kind {
+            ClauseKind::Let(s) => stmt(out, s, depth),
+            ClauseKind::Step(s) => {
+                write!(out, "{indent}step {} ", s.name.name).unwrap();
+                for (word, e) in [("every", &s.every), ("from", &s.from)] {
+                    if let Some(e) = e {
+                        write!(out, "{word} {} ", expr(e)).unwrap();
+                    }
+                }
+                out.push_str("{\n");
+                clauses(out, &s.clauses, depth + 1);
+                writeln!(out, "{indent}}}").unwrap();
+            }
+            k => writeln!(out, "{indent}{};", clause(k)).unwrap(),
+        }
+    }
 }
 
 /// `all`, each as `f` writes it, with commas between them.
@@ -113,9 +140,10 @@ fn clause(c: &ClauseKind) -> String {
         ClauseKind::Optimizer {
             name,
             args: a,
+            only,
             groups,
         } => {
-            let mut s = format!("optimizer {}{}", name.name, args(a));
+            let mut s = format!("optimizer {}{}{}", name.name, args(a), only_for(only));
             for g in groups {
                 let a = args(&g.args);
                 let a = match &g.optimizer {
@@ -127,7 +155,9 @@ fn clause(c: &ClauseKind) -> String {
             s
         }
         ClauseKind::Freeze(pats) => format!("freeze {}", names(pats)),
-        ClauseKind::ClipGradNorm(e) => format!("clip_grad_norm {}", expr(e)),
+        ClauseKind::ClipGradNorm(e, only) => {
+            format!("clip_grad_norm {}{}", expr(e), only_for(only))
+        }
         ClauseKind::Accumulate(e) => format!("accumulate {}", expr(e)),
         ClauseKind::Draft(e) => format!("draft {}", expr(e)),
         ClauseKind::Steps(e) => format!("steps {}", expr(e)),
@@ -160,6 +190,16 @@ fn clause(c: &ClauseKind) -> String {
             let s = commas(items, |(n, e)| format!("{} {}", n.name, expr(e)));
             format!("sample {s}")
         }
+        ClauseKind::State(k) => {
+            let of =
+                k.ty.as_ref()
+                    .map_or(String::new(), |t| format!(": {}", ty(t)));
+            let only = only_for(&k.params);
+            format!("state {}{of} = {}{only}", k.name.name, expr(&k.init))
+        }
+        ClauseKind::Log(all) => format!("log {}", names(all)),
+        ClauseKind::Update { name, value } => format!("update {} = {}", name.name, expr(value)),
+        ClauseKind::Let(_) | ClauseKind::Step(_) => unreachable!("written by `clauses`"),
     }
 }
 

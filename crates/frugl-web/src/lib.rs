@@ -53,6 +53,13 @@ impl Plans {
             .step
             .as_ref()
             .ok_or("the train block selects no optimizer")?;
+        if !m.one_graph() {
+            return Err(
+                "this page plans programs with one graph. `frugl plan` on the command \
+                        line plans `state` and several `step` blocks"
+                    .into(),
+            );
+        }
         let o = frugl_train::step_options(train);
         let weights = frugl_train::Weights::frozen(train);
         let step = frugl_train::build_step(&m.graph, "loss", opt, &o, weights)

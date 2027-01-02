@@ -1525,9 +1525,9 @@ t.frugl:5:10: note: in this call to `mix` with ..N = [2, 3], D = 4
 #[test]
 fn near_misses_name_the_word() {
     fails(
-        &train("  optimizer", "  stesp 3;\n  optimizer"),
-        "stesp",
-        "there is no train clause `stesp`, did you mean `steps`?",
+        &train("  optimizer", "  stepss 3;\n  optimizer"),
+        "stepss",
+        "there is no train clause `stepss`, did you mean `steps`?",
     );
     let epochs = train("  optimizer", "  epochs 3;\n  optimizer");
     let out = render_all(&compile(&epochs).unwrap_err(), "t.frugl", &epochs);
@@ -1539,7 +1539,7 @@ fn near_misses_name_the_word() {
     fails(
         &train("  optimizer", "  speed 3;\n  optimizer"),
         "speed",
-        "expected a train clause (`model`, `data`, `batch`, `loss`, `optimizer`, `freeze`, `clip_grad_norm`, `accumulate`, `draft`, `steps`, `eval`, `budget`, `allow`, `store`, `reward`, `agent` or `sample`), found `speed`",
+        "expected a train clause (`model`, `data`, `batch`, `loss`, `optimizer`, `freeze`, `clip_grad_norm`, `accumulate`, `draft`, `steps`, `eval`, `budget`, `allow`, `store`, `reward`, `agent`, `sample`, `state`, `let`, `log`, `update` or `step`), found `speed`",
     );
     for (word, hint) in [
         ("learning_rate", "did you mean `lr`?"),

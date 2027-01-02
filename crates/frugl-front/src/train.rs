@@ -4,11 +4,14 @@ use crate::ast::*;
 use crate::check::{init, names_in};
 use crate::diag::{Diagnostic, Span};
 use crate::k4;
-use crate::lower::{Binding, Ctx, Lowerer, Model, Val};
+use crate::kept;
+use crate::lower::{Binding, Ctx, Lowerer, Model, Val, Which};
 use crate::near::did_you_mean;
 use crate::num::Num;
 use crate::parse::example;
-use frugl_ir::{DType, Graph, Init, NodeId, Op, ParamInfo, Persistent, Phase, TensorType};
+use frugl_ir::{
+    BinaryOp, DType, Graph, Init, NodeId, Op, ParamInfo, Persistent, Phase, TensorType,
+};
 use std::collections::HashMap;
 use std::fmt;
 
@@ -29,12 +32,76 @@ pub struct Module {
     pub budget_at: Option<Span>,
     /// Where the `optimizer` clause is, if there is one.
     pub optimizer_at: Option<Span>,
+    /// What runs after the update of the params: the `update` clauses, or the
+    /// part of them that `graph` does not update itself. It reads no batch.
+    pub after: Option<Graph>,
+    /// What a new run does before its first step: it sets each copy of the
+    /// params, `state teacher = model`, to the params it starts from.
+    pub start: Option<Graph>,
+    /// The `step` blocks after the first one, which `graph`, `step` and
+    /// `after` hold. All graphs have the same params and the same first
+    /// states.
+    pub more: Vec<Part>,
     /// What each condition of an `if` in `graph` was, with the place where it
     /// starts, in the order of the calls and the turns of the loops.
     pub choices: Vec<(u32, bool)>,
 }
 
+/// A `step` block of the `train` block after the first one.
+#[derive(Clone, Debug)]
+pub struct Part {
+    pub when: When,
+    /// As [`Module::graph`]. Without a `loss` clause it has no output `loss`.
+    pub graph: Graph,
+    /// As [`Module::step`], for a block with a loss.
+    pub step: Option<Step>,
+    pub clip_grad_norm: Option<f64>,
+    /// The groups of params that `clip_grad_norm ... for PARAMS` clips by the
+    /// norm of their own gradients. `clip_grad_norm` is for the others.
+    pub clips: Vec<(f64, Vec<String>)>,
+    /// The output that a `log grad_norm` asks for: the norm of all gradients
+    /// before they are clipped.
+    pub grad_norm: Option<String>,
+    /// As [`Train::kept`].
+    pub kept: Vec<String>,
+    /// As [`Module::after`].
+    pub after: Option<Graph>,
+}
+
+/// The name of a `step` block and the steps of a run that it is in: each
+/// `every`th one that starts at step `from`.
+#[derive(Clone, PartialEq, Debug)]
+pub struct When {
+    /// Empty for a `train` block without `step` blocks.
+    pub name: String,
+    pub every: u64,
+    pub from: u64,
+}
+
+impl When {
+    const ALWAYS: When = When {
+        name: String::new(),
+        every: 1,
+        from: 1,
+    };
+
+    /// Whether the block runs in step `k`, counted from 1.
+    pub fn runs(&self, k: u64) -> bool {
+        k >= self.from && (k - self.from).is_multiple_of(self.every)
+    }
+}
+
+/// The start of the names of the outputs that the log prints, which a `log`
+/// clause names.
+pub const LOG: &str = "log.";
+
 impl Module {
+    /// Whether a training step is `graph` with `step` alone, with nothing in
+    /// `after`, `start` and `more`.
+    pub fn one_graph(&self) -> bool {
+        self.after.is_none() && self.start.is_none() && self.more.is_empty()
+    }
+
     /// The program for weights that no run of it changed, which can be ternary
     /// also where the program trains them. Params that no file gives, such as
     /// those of a LoRA, stay in f32.
@@ -84,9 +151,20 @@ pub struct Train {
     /// The params that keep their values (`freeze wte, *_w`), in
     /// declaration order. They get no gradient and no optimizer state.
     pub frozen: Vec<String>,
+    /// The params that the optimizer leaves as they are and another `step`
+    /// block may train: those that `optimizer ... for PARAMS` does not name.
+    pub kept: Vec<String>,
+    /// When the first `step` block runs.
+    pub when: When,
     /// The largest global norm of the gradients (`clip_grad_norm 1.0`).
     /// Larger gradients are scaled down to it before the optimizer step.
     pub clip_grad_norm: Option<f64>,
+    /// The groups of params that `clip_grad_norm ... for PARAMS` clips by the
+    /// norm of their own gradients. `clip_grad_norm` is for the others.
+    pub clips: Vec<(f64, Vec<String>)>,
+    /// The output that a `log grad_norm` asks for: the norm of all gradients
+    /// before they are clipped.
+    pub grad_norm: Option<String>,
     /// The batches whose gradients go into one optimizer step
     /// (`accumulate 4`). 1 without the clause.
     pub accumulate: u64,
@@ -293,11 +371,14 @@ pub(crate) fn lower_step(
     // Only `batch.step` is there, and `dropout` and `rand` cannot be, so
     // the seed of the run is never read.
     lw.step = Some([tn, tn]);
+    let count = how
+        .when
+        .map_or(Ok(tn), |w| counted(&mut lw, tn, w, t.span))?;
     lw.bind("batch", Val::Batch(Vec::new()), Binding::Train);
     let mut values = Vec::new();
     for hp in &o.params {
         let v = match (&hp.default, given(&hp.name.name)) {
-            (Some(d), a) => match setting(&mut lw, a.map_or(d, |a| &a.value), &t.name)? {
+            (Some(d), a) => match setting(&mut lw, how.lets, a.map_or(d, |a| &a.value), &t.name)? {
                 Val::Num(n) => Val::Num(Num::Float(n.to_f64())),
                 v => v,
             },
@@ -309,13 +390,13 @@ pub(crate) fn lower_step(
                 let value = match (in_group(&hp.name.name), a, group) {
                     (Some(a), _, Some((k, _))) => {
                         scalar = format!("{scalar}.{k}");
-                        Some(setting(&mut lw, &a.value, &t.name)?)
+                        Some(setting(&mut lw, how.lets, &a.value, &t.name)?)
                     }
-                    (_, Some(a), None) => Some(setting(&mut lw, &a.value, &t.name)?),
+                    (_, Some(a), None) => Some(setting(&mut lw, how.lets, &a.value, &t.name)?),
                     // The call's value: a schedule is computed again, a
                     // number is the scalar that the step without a group
                     // fills.
-                    (_, Some(a), Some(_)) => match setting(&mut lw, &a.value, &t.name)? {
+                    (_, Some(a), Some(_)) => match setting(&mut lw, how.lets, &a.value, &t.name)? {
                         v @ Val::Tensor(_) => Some(v),
                         _ => None,
                     },
@@ -347,7 +428,7 @@ pub(crate) fn lower_step(
         lw.bind(&hp.name.name, v, Binding::Hyper);
     }
     lw.unbind("batch");
-    lw.bind(&t.name, Val::Tensor(tn), Binding::StepNumber);
+    lw.bind(&t.name, Val::Tensor(count), Binding::StepNumber);
     lw.stmts(&o.body.stmts)?;
     let updated = |lw: &Lowerer, name: &str, leaf| match lw.local(name) {
         Some(Val::Tensor(n)) if *n != leaf => Some(*n),
@@ -370,11 +451,62 @@ pub(crate) fn lower_step(
     })
 }
 
+/// How often a `step` block that runs as `w` says has run in step `n`: the
+/// step number that its optimizer reads.
+fn counted(lw: &mut Lowerer, n: NodeId, w: &When, span: Span) -> R<NodeId> {
+    let mut number = |v: u64| {
+        let v = Num::Float(v as f64);
+        lw.constant(v, TensorType::scalar(DType::F32), span)
+    };
+    if w.every == 1 && w.from == 1 {
+        return Ok(n);
+    }
+    let (from, every, one) = (number(w.from)?, number(w.every)?, number(1)?);
+    let mut op = |op, args: [NodeId; 2]| match lw.op(Op::Binary(op), &args, span)? {
+        Val::Tensor(n) => Ok(n),
+        _ => unreachable!("an op on tensors"),
+    };
+    let since = op(BinaryOp::Sub, [n, from])?;
+    let before = match w.every {
+        1 => since,
+        _ => op(BinaryOp::Div, [since, every])?,
+    };
+    op(BinaryOp::Add, [before, one])
+}
+
 /// The value that an optimizer gets for `e`: a number, or a number for
 /// each step that `e` computes from `batch.step`. `t` is the name of the
-/// step number in its `step`.
-fn setting(lw: &mut Lowerer, e: &Expr, t: &str) -> R<Val> {
-    let v = lw.expr(e).map_err(|d| {
+/// step number in its `step` and `lets` are the `let` lines that it may read.
+fn setting(lw: &mut Lowerer, lets: &[&Stmt], e: &Expr, t: &str) -> R<Val> {
+    let mark = lw.bound();
+    let mut read = Vec::new();
+    names_in(e, &mut read);
+    let mut needed = Vec::new();
+    for s in lets.iter().rev() {
+        let StmtKind::Let {
+            name, more, value, ..
+        } = &s.kind
+        else {
+            continue;
+        };
+        let given = |n: &str| std::iter::once(name).chain(more).any(|m| m.name == n);
+        if let Some(&(name, at)) = read.iter().find(|(n, _)| given(n)) {
+            needed.push((*s, name, at));
+            read.retain(|(n, _)| !given(n));
+            names_in(value, &mut read);
+        }
+    }
+    for (s, name, at) in needed.into_iter().rev() {
+        lw.stmts(std::slice::from_ref(s)).map_err(|d| {
+            let msg = format!(
+                "an optimizer value can read `batch.step` and constants, `{name}` reads more"
+            );
+            Diagnostic::new(at, msg).with_note(Some(d.span), "here")
+        })?;
+    }
+    let v = lw.expr(e);
+    lw.unbound(mark);
+    let v = v.map_err(|d| {
         let mut used = Vec::new();
         names_in(e, &mut used);
         match used.into_iter().find(|(n, _)| *n == t) {
@@ -422,6 +554,10 @@ pub(crate) struct How<'a> {
     /// The name of the step number, if not the optimizer's own: a group's
     /// optimizer reads that of the train block's optimizer.
     pub t: Option<&'a str>,
+    /// When the `step` block of the optimizer runs.
+    pub when: Option<&'a When>,
+    /// The `let` lines of the block, which its values may read.
+    pub lets: &'a [&'a Stmt],
 }
 
 /// What an optimizer's unknown argument `word` was meant to be: one of its
@@ -472,13 +608,135 @@ pub(crate) fn valid(g: Graph, span: Span) -> R<Graph> {
     }
 }
 
-/// Builds the forward graph of a `train` block and reads its settings.
-pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
-    let mut seen: Vec<(&str, Span)> = Vec::new();
+/// What the `train` block gives every one of its updates.
+struct Scene<'t> {
+    t: &'t TrainDecl,
+    /// The index of the model and its `model` clause.
+    mi: usize,
+    model: &'t Ident,
+    /// The params that a `freeze` clause names.
+    frozen: Vec<bool>,
+    sums: bool,
+}
+
+impl<'t> Scene<'t> {
+    fn find(&self, kind: &str) -> Option<&'t Clause> {
+        find(&self.t.clauses, kind)
+    }
+
+    /// A graph with the params, the batch and the states of the block, and
+    /// the names that its updates read.
+    fn lowerer<'c>(&self, cx: &'c Ctx<'c>, data: Span) -> R<(Lowerer<'c>, Read)> {
+        let (t, mi) = (self.t, self.mi);
+        let mut lw = Lowerer::new(cx, "fwd", Phase::Forward);
+        lw.declare_model(mi)?;
+        lw.frozen = self.frozen.clone();
+        let mut sources: Vec<(&Ident, &Expr)> = Vec::new();
+        for c in &t.clauses {
+            let ClauseKind::Data(line) = &c.kind else {
+                continue;
+            };
+            for (name, e) in line {
+                if let Some((first, _)) = sources.iter().find(|(n, _)| n.name == name.name) {
+                    return Err(Diagnostic::new(
+                        name.span,
+                        format!("there are two data sources `{}`", name.name),
+                    )
+                    .with_note(Some(first.span), "first given here"));
+                }
+                sources.push((name, e));
+            }
+        }
+        let table = sources.iter().any(|(_, e)| is_columns(e));
+        let read = match (table, self.find("batch")) {
+            (true, clause) => read_columns(&mut lw, &sources, clause)?,
+            (false, None) => {
+                lw.rewards = self.find("reward").is_some();
+                read_tokens(&mut lw, &sources, data)?
+            }
+            (false, Some(c)) => {
+                return err(
+                    c.span,
+                    "a `batch` clause names the columns of `columns(\"file.safetensors\")` data, and \
+                     `tokens` and `lines` make a batch without it",
+                );
+            }
+        };
+        lw.bind("model", Val::Model(mi, Which::Now), Binding::Train);
+        kept::declare(&mut lw, t, mi)?;
+        Ok((lw, read))
+    }
+}
+
+fn find<'c>(clauses: impl IntoIterator<Item = &'c Clause>, kind: &str) -> Option<&'c Clause> {
+    clauses.into_iter().find(|c| clause_name(&c.kind) == kind)
+}
+
+/// The clauses that each update of a step has for itself.
+const OF_A_STEP: [&str; 6] = [
+    "let",
+    "loss",
+    "optimizer",
+    "clip_grad_norm",
+    "log",
+    "update",
+];
+
+/// Checks which clauses are in the block and which in its `step` blocks.
+pub(crate) fn placed(t: &TrainDecl) -> R<()> {
+    unique(&t.clauses)?;
+    let steps = t.updates();
+    let Some((Some(first), _)) = steps.first() else {
+        return Ok(());
+    };
     for c in &t.clauses {
         let kind = clause_name(&c.kind);
+        if OF_A_STEP.contains(&kind) {
+            let msg = format!(
+                "this block has `step` blocks, so move this line into one of them, such as `{}`",
+                first.name.name
+            );
+            return err(c.span, msg);
+        }
+    }
+    let mut names: Vec<&Ident> = Vec::new();
+    for s in steps.iter().filter_map(|(s, _)| *s) {
+        if let Some(n) = names.iter().find(|n| n.name == s.name.name) {
+            let msg = format!("there are two steps `{}`", s.name.name);
+            return Err(
+                Diagnostic::new(s.name.span, msg).with_note(Some(n.span), "first given here")
+            );
+        }
+        names.push(&s.name);
+        unique(&s.clauses)?;
+        for c in &s.clauses {
+            let kind = clause_name(&c.kind);
+            if !OF_A_STEP.contains(&kind) {
+                let msg = format!("`{kind}` is for the whole run, move it out of the `step` block");
+                return err(c.span, msg);
+            }
+        }
+    }
+    if names.len() > MOST_STEPS {
+        let msg = format!("a `train` block has at most {MOST_STEPS} `step` blocks");
+        return err(names[MOST_STEPS].span, msg);
+    }
+    Ok(())
+}
+
+/// The most `step` blocks of a program.
+pub const MOST_STEPS: usize = 8;
+
+/// An error for a clause that comes twice and may not.
+fn unique(clauses: &[Clause]) -> R<()> {
+    let mut seen: Vec<(&str, Span)> = Vec::new();
+    for c in clauses {
+        let kind = clause_name(&c.kind);
         // More than one `data` line makes one list.
-        if kind == "data" {
+        if matches!(
+            kind,
+            "data" | "state" | "let" | "log" | "update" | "step" | "clip_grad_norm"
+        ) {
             continue;
         }
         if let Some((_, first)) = seen.iter().find(|(k, _)| *k == kind) {
@@ -496,85 +754,59 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
         }
         seen.push((kind, c.span));
     }
-    let find = |kind: &str| t.clauses.iter().find(|c| clause_name(&c.kind) == kind);
-    let need = |kind: &str| {
-        find(kind).ok_or_else(|| {
-            let mut such = example(kind).unwrap_or_default().to_string();
-            if let ("model", Some(m)) = (kind, cx.models.first()) {
-                such = format!("model {};", m.decl.name.name);
+    Ok(())
+}
+
+/// An update of a step, lowered.
+struct Update<'c, 't> {
+    lw: Lowerer<'c>,
+    when: When,
+    step: Option<Step>,
+    clip_grad_norm: Option<f64>,
+    clips: Vec<(f64, Vec<String>)>,
+    grad_norm: Option<String>,
+    /// Whether the optimizer leaves each param to another step.
+    kept: Vec<bool>,
+    after: Option<Graph>,
+    optimizer: Option<&'t Clause>,
+}
+
+/// Lowers an update: its `let`s, its loss, what it logs, its optimizer and its
+/// `update` clauses. `decl` is its `step` block and `nth` its place among them.
+fn update<'c, 't>(
+    cx: &'c Ctx<'c>,
+    scene: &Scene<'t>,
+    (mut lw, read): (Lowerer<'c>, &Read),
+    (nth, decl, clauses): (usize, Option<&'t StepDecl>, &[&'t Clause]),
+) -> R<Update<'c, 't>> {
+    let (t, mi, model) = (scene.t, scene.mi, scene.model);
+    let find = |kind: &str| find(clauses.iter().copied(), kind);
+    let named = match decl {
+        Some(s) => (s.name.span, format!("step `{}`", s.name.name)),
+        None => (t.name.span, format!("train block `{}`", t.name.name)),
+    };
+    let when = match decl {
+        None => When::ALWAYS,
+        Some(s) => {
+            let mut count = |e: &Option<Expr>, what: &str| match e {
+                Some(e) => positive(lw.num(e)?, e.span, what).map(Some),
+                None => Ok(None),
+            };
+            let every = count(&s.every, "`every`")?.unwrap_or(1);
+            let from = count(&s.from, "`from`")?.unwrap_or(every);
+            let name = s.name.name.clone();
+            if nth == 0 && from > 1 {
+                let msg = format!(
+                    "the first `step` runs in step 1, as the log prints its loss: write another \
+                     one first or `step {name} every {every} from 1`"
+                );
+                return err(s.name.span, msg);
             }
-            Diagnostic::new(
-                t.name.span,
-                format!(
-                    "train block `{}` needs a `{kind}` clause, such as `{such}`",
-                    t.name.name
-                ),
-            )
-        })
-    };
-    let mut lw = Lowerer::new(cx, "fwd", Phase::Forward);
-
-    let ClauseKind::Model { name: model, from } = &need("model")?.kind else {
-        unreachable!()
-    };
-    let Some(mi) = cx
-        .models
-        .iter()
-        .position(|m| m.decl.name.name == model.name)
-    else {
-        let hint = did_you_mean(&model.name, cx.models.iter().map(|m| &*m.decl.name.name));
-        let hint = match cx.models.first() {
-            _ if !hint.is_empty() => hint,
-            Some(m) => format!(", the program has `{}`", m.decl.name.name),
-            None => format!(
-                ", write `model {} {{ ... }}` with its params above",
-                model.name
-            ),
-        };
-        return err(model.span, format!("unknown model `{}`{hint}", model.name));
-    };
-    lw.declare_model(mi)?;
-
-    let data = need("data")?;
-    let mut sources: Vec<(&Ident, &Expr)> = Vec::new();
-    for c in &t.clauses {
-        let ClauseKind::Data(line) = &c.kind else {
-            continue;
-        };
-        for (name, e) in line {
-            if let Some((first, _)) = sources.iter().find(|(n, _)| n.name == name.name) {
-                return Err(Diagnostic::new(
-                    name.span,
-                    format!("there are two data sources `{}`", name.name),
-                )
-                .with_note(Some(first.span), "first given here"));
-            }
-            sources.push((name, e));
-        }
-    }
-    let table = sources.iter().any(|(_, e)| is_columns(e));
-    let Read {
-        files,
-        shape: bt,
-        answer_after,
-        eos,
-        columns,
-    } = match (table, find("batch")) {
-        (true, clause) => read_columns(&mut lw, &sources, clause)?,
-        (false, None) => {
-            lw.rewards = find("reward").is_some();
-            read_tokens(&mut lw, &sources, data.span)?
-        }
-        (false, Some(c)) => {
-            return err(
-                c.span,
-                "a `batch` clause names the columns of `columns(\"file.safetensors\")` data, and \
-                 `tokens` and `lines` make a batch without it",
-            );
+            When { name, every, from }
         }
     };
-    lw.bind("model", Val::Model(mi), Binding::Train);
-
+    // Each step draws random numbers of its own.
+    lw.dropouts = (nth as u32) << 20;
     // A dropout in the loss reads the step number under the name the
     // optimizer gives it.
     lw.step_name = find("optimizer").and_then(|c| match &c.kind {
@@ -584,18 +816,130 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
         }
         _ => None,
     });
-    let ClauseKind::Loss(e) = &need("loss")?.kind else {
-        unreachable!()
+    for c in clauses {
+        if let ClauseKind::Let(s) = &c.kind {
+            lw.stmts(std::slice::from_ref(s))?;
+        }
+    }
+    match find("loss").map(|c| &c.kind) {
+        Some(ClauseKind::Loss(e)) => loss(&mut lw, e, read)?,
+        _ if nth > 0 && find("optimizer").is_none() && find("update").is_some() => {}
+        _ => return Err(needs(cx, "loss", named.0, &named.1)),
+    }
+    let mut grad_norm = None;
+    for c in clauses {
+        if let ClauseKind::Log(names) = &c.kind {
+            for n in names {
+                let of = match &*when.name {
+                    "" => String::new(),
+                    step => format!("{step}."),
+                };
+                let output = format!("{LOG}{of}{}", n.name);
+                if n.name == GRAD_NORM && lw.local(GRAD_NORM).is_none() && find("loss").is_some() {
+                    grad_norm = Some(output);
+                } else {
+                    log(&mut lw, n, &output)?;
+                }
+            }
+        }
+    }
+    let params: Vec<&Ident> = cx.models[mi].decl.params.iter().map(|p| &p.name).collect();
+    let (mut clip_grad_norm, mut clips) = (None, Vec::<(f64, Vec<String>)>::new());
+    let mut clipped = Vec::new();
+    for c in clauses {
+        let ClauseKind::ClipGradNorm(e, only) = &c.kind else {
+            continue;
+        };
+        if find("loss").is_none() {
+            return err(
+                c.span,
+                "this step has no loss, so it has no gradients to clip",
+            );
+        }
+        let v = lw.num(e)?.to_f64();
+        if !(v > 0.0 && v.is_finite()) {
+            return err(e.span, "`clip_grad_norm` must be a positive number");
+        }
+        if only.is_empty() {
+            if clip_grad_norm.replace(v).is_some() {
+                let msg =
+                    "a second `clip_grad_norm` names its params, as in `clip_grad_norm 1.0 for w;`";
+                return err(c.span, msg);
+            }
+            continue;
+        }
+        let mut own = Vec::new();
+        for pat in only {
+            for i in params_matching(&params, pat, &model.name)? {
+                let name = &params[i].name;
+                if clips.iter().any(|c| c.1.contains(name)) {
+                    let msg = format!("another `clip_grad_norm` has param `{name}` already");
+                    return err(pat.span, msg);
+                }
+                own.push(name.clone());
+            }
+        }
+        clipped.push(c.span);
+        clips.push((v, own));
+    }
+    let (mut kept, mut step) = (vec![false; params.len()], None);
+    let lets: Vec<&Stmt> = (clauses.iter())
+        .filter_map(|c| match &c.kind {
+            ClauseKind::Let(s) => Some(s),
+            _ => None,
+        })
+        .collect();
+    if find("loss").is_some() {
+        step = Some(optimizer(
+            cx,
+            scene,
+            find("optimizer"),
+            &when,
+            &lets,
+            named,
+            &mut kept,
+        )?);
+    }
+    let trains = |name: &String| {
+        let i = params.iter().position(|p| p.name == *name);
+        i.is_some_and(|i| !kept[i] && !scene.frozen[i])
     };
-    let loss = match answer_after {
-        Some(_) => answer_loss(&mut lw, e, &bt)?,
+    for (c, span) in clips.iter().zip(clipped) {
+        if !c.1.iter().any(trains) {
+            let msg = "this `clip_grad_norm` names no param that the step trains";
+            return err(span, msg);
+        }
+    }
+    let name = match &*when.name {
+        "" => &t.name.name,
+        name => name,
+    };
+    let after = kept::after(&mut lw, clauses, mi, name, scene.sums)?;
+    Ok(Update {
+        lw,
+        when,
+        step,
+        clip_grad_norm,
+        clips,
+        grad_norm,
+        kept,
+        after,
+        optimizer: find("optimizer"),
+    })
+}
+
+/// Lowers the loss `e` as the output `loss`.
+fn loss(lw: &mut Lowerer, e: &Expr, read: &Read) -> R<()> {
+    let loss = match read.answer_after {
+        Some(_) => answer_loss(lw, e, &read.shape)?,
         None => lw.tensor(e)?,
     };
     let ty = lw.ty(loss);
     if ty.rank() != 0 || !ty.dtype.is_float() {
-        let hint = match ty.dtype.is_float() && (table || ty.shape == bt) {
+        let hint = match ty.dtype.is_float() && (!read.columns.is_empty() || ty.shape == read.shape)
+        {
             true => "take its `mean`",
-            false if table => "reduce it as in `mean((guess - batch.y) ** 2)`",
+            false if !read.columns.is_empty() => "reduce it as in `mean((guess - batch.y) ** 2)`",
             false => "reduce it as in `mean(cross_entropy(logits, batch.tgt))`",
         };
         let msg = format!("the loss must be a float scalar, got {ty}, {hint}");
@@ -603,18 +947,83 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
     }
     lw.g.add_output("loss", loss);
 
-    let defined_here = "`AdamW` comes with frugl, write any other optimizer in the program";
-    let ClauseKind::Optimizer { name, args, groups } = &find("optimizer")
-        .ok_or_else(|| {
-            Diagnostic::new(
-                t.name.span,
-                format!(
-                    "train block `{}` needs an `optimizer` clause, such as `optimizer AdamW(lr = 1e-3);`",
-                    t.name.name
+    Ok(())
+}
+
+/// What a `log` calls the norm of all gradients before they are clipped.
+const GRAD_NORM: &str = "grad_norm";
+
+/// Adds the value `n` to what the log prints, as the output `name`.
+fn log(lw: &mut Lowerer, n: &Ident, name: &str) -> R<()> {
+    let value = match lw.local(&n.name) {
+        Some(Val::Tensor(v)) => *v,
+        Some(Val::Num(_)) => return err(n.span, format!("`{}` is the same in every step", n.name)),
+        Some(v) => {
+            let msg = format!("the log prints numbers, `{}` is {}", n.name, lw.describe(v));
+            return err(n.span, msg);
+        }
+        None => {
+            let msg = match &*n.name {
+                "loss" => "the log has the loss already, leave it out".to_string(),
+                n => format!(
+                    "`log` prints the value of a `let`, write `let {n} = ...;` in the block"
                 ),
-            )
-            .with_note(None, defined_here)
-        })?
+            };
+            return err(n.span, msg);
+        }
+    };
+    let ty = lw.ty(value).clone();
+    if ty.rank() != 0 || !ty.dtype.is_float() {
+        let hint = match ty.dtype.is_float() {
+            true => "take its `mean`",
+            false => "write it `as f32`",
+        };
+        let msg = format!("the log prints one float, `{}` is {ty}, {hint}", n.name);
+        return err(n.span, msg);
+    }
+    if lw.g.output(name).is_some() {
+        return err(n.span, format!("the log has `{}` already", n.name));
+    }
+    lw.g.add_output(name, value);
+    Ok(())
+}
+
+/// The error for the clause `kind` that `what` at `span` does not have.
+fn needs(cx: &Ctx, kind: &str, span: Span, what: &str) -> Diagnostic {
+    let mut such = example(kind).unwrap_or_default().to_string();
+    if let ("model", Some(m)) = (kind, cx.models.first()) {
+        such = format!("model {};", m.decl.name.name);
+    }
+    let a = match kind.starts_with(['a', 'e', 'i', 'o', 'u']) {
+        true => "an",
+        false => "a",
+    };
+    Diagnostic::new(
+        span,
+        format!("{what} needs {a} `{kind}` clause, such as `{such}`"),
+    )
+}
+
+/// Lowers the step of the `optimizer` clause `clause` of the update that `when`
+/// and `named` name. Marks the params in `kept` that it leaves to others.
+fn optimizer(
+    cx: &Ctx,
+    scene: &Scene,
+    clause: Option<&Clause>,
+    when: &When,
+    lets: &[&Stmt],
+    (at, what): (Span, String),
+    kept: &mut [bool],
+) -> R<Step> {
+    let (mi, model) = (scene.mi, scene.model);
+    let defined_here = "`AdamW` comes with frugl, write any other optimizer in the program";
+    let ClauseKind::Optimizer {
+        name,
+        args,
+        only,
+        groups,
+    } = &clause
+        .ok_or_else(|| needs(cx, "optimizer", at, &what).with_note(None, defined_here))?
         .kind
     else {
         unreachable!()
@@ -632,6 +1041,12 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
     };
     let declared: Vec<&Ident> = cx.models[mi].decl.params.iter().map(|p| &p.name).collect();
     let matching = |pat: &Ident| params_matching(&declared, pat, &model.name);
+    if !only.is_empty() {
+        kept.fill(true);
+        for pat in only {
+            matching(pat)?.into_iter().for_each(|i| kept[i] = false);
+        }
+    }
     // The group of each param and the pattern that put it there.
     let mut owner: Vec<Option<(usize, Span)>> = vec![None; declared.len()];
     let mut members = Vec::new();
@@ -658,13 +1073,24 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
         params.sort();
         members.push(params);
     }
-    let mut frozen = vec![false; declared.len()];
-    if let Some(c) = find("freeze")
+    if let Some((i, (_, span))) = (owner.iter().enumerate())
+        .filter(|(i, _)| kept[*i])
+        .find_map(|(i, o)| Some((i, (*o)?)))
+    {
+        return err(
+            span,
+            format!(
+                "this optimizer does not train param `{}`, add it to the `for` after `{}(...)`",
+                declared[i].name, name.name
+            ),
+        );
+    }
+    let frozen = &scene.frozen;
+    if let Some(c) = scene.find("freeze")
         && let ClauseKind::Freeze(pats) = &c.kind
     {
         for pat in pats {
             for i in matching(pat)? {
-                frozen[i] = true;
                 if let Some((_, first)) = owner[i] {
                     return Err(Diagnostic::new(
                         pat.span,
@@ -687,13 +1113,24 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
             );
         }
     }
+    if !only.is_empty() && (0..declared.len()).all(|i| frozen[i] || kept[i]) {
+        return err(
+            only[0].span,
+            "these params are frozen, so nothing would train",
+        );
+    }
     let rest: Vec<(usize, Span)> = (0..declared.len())
-        .filter(|&i| owner[i].is_none() && !frozen[i])
+        .filter(|&i| owner[i].is_none() && !frozen[i] && !kept[i])
         .map(|i| (i, name.span))
         .collect();
     let trained = &cx.models[mi];
     let call = Some((&args[..], name.span));
-    let mut step = lower_for(cx, o, call, None, How::default(), &rest, trained)?;
+    let how = || How {
+        when: Some(when),
+        lets,
+        ..How::default()
+    };
+    let mut step = lower_for(cx, o, call, None, how(), &rest, trained)?;
     let t_name = &o.step_params[2].name;
     for (k, (g, params)) in groups.iter().zip(&members).enumerate() {
         let spans = |i: &usize| (*i, owner[*i].expect("in the group").1);
@@ -701,7 +1138,7 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
         let s = match &g.optimizer {
             None => {
                 let group = Some((k + 1, &g.args[..]));
-                lower_for(cx, o, call, group, How::default(), &params, trained)?
+                lower_for(cx, o, call, group, how(), &params, trained)?
             }
             Some(other) => {
                 let Some(go) = cx.opts.get(other.name.as_str()) else {
@@ -714,7 +1151,7 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
                 let how = How {
                     own: Some(k + 1),
                     t: Some(t_name),
-                    ..How::default()
+                    ..how()
                 };
                 let call = Some((&g.args[..], other.span));
                 lower_for(cx, go, call, None, how, &params, trained)?
@@ -749,22 +1186,95 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
             }
         }
     }
-    let mut frozen: Vec<String> = (declared.iter().zip(frozen))
-        .filter(|x| x.1)
-        .map(|x| x.0.name.clone())
-        .collect();
-    let step = Some(step);
+    Ok(step)
+}
 
-    let clip_grad_norm = match find("clip_grad_norm").map(|c| &c.kind) {
-        Some(ClauseKind::ClipGradNorm(e)) => {
-            let v = lw.num(e)?.to_f64();
-            if !(v > 0.0 && v.is_finite()) {
-                return err(e.span, "`clip_grad_norm` must be a positive number");
-            }
-            Some(v)
-        }
-        _ => None,
+/// Builds the forward graph of a `train` block and reads its settings.
+pub(crate) fn lower_train<'c>(cx: &'c Ctx<'c>, t: &TrainDecl) -> R<Module> {
+    placed(t)?;
+    let find = |kind: &str| find(&t.clauses, kind);
+    let need = |kind: &str| {
+        let what = format!("train block `{}`", t.name.name);
+        find(kind).ok_or_else(|| needs(cx, kind, t.name.span, &what))
     };
+    let ClauseKind::Model { name: model, from } = &need("model")?.kind else {
+        unreachable!()
+    };
+    let Some(mi) = cx
+        .models
+        .iter()
+        .position(|m| m.decl.name.name == model.name)
+    else {
+        let hint = did_you_mean(&model.name, cx.models.iter().map(|m| &*m.decl.name.name));
+        let hint = match cx.models.first() {
+            _ if !hint.is_empty() => hint,
+            Some(m) => format!(", the program has `{}`", m.decl.name.name),
+            None => format!(
+                ", write `model {} {{ ... }}` with its params above",
+                model.name
+            ),
+        };
+        return err(model.span, format!("unknown model `{}`{hint}", model.name));
+    };
+    let declared: Vec<&Ident> = cx.models[mi].decl.params.iter().map(|p| &p.name).collect();
+    let matching = |pat: &Ident| params_matching(&declared, pat, &model.name);
+    let freezes: &[Ident] = match find("freeze").map(|c| &c.kind) {
+        Some(ClauseKind::Freeze(pats)) => pats,
+        _ => &[],
+    };
+    let scene = Scene {
+        t,
+        mi,
+        model,
+        frozen: (declared.iter())
+            .map(|d| freezes.iter().any(|p| glob(&p.name, &d.name)))
+            .collect(),
+        sums: find("accumulate").is_some(),
+    };
+    let data = need("data")?;
+    let (lw, read) = scene.lowerer(cx, data.span)?;
+    let blocks = t.updates();
+    let (decl, clauses) = &blocks[0];
+    let Update {
+        mut lw,
+        when,
+        step,
+        clip_grad_norm,
+        clips,
+        grad_norm,
+        kept,
+        after,
+        optimizer,
+    } = update(cx, &scene, (lw, &read), (0, *decl, clauses))?;
+    let start = kept::start(&lw, t.name.span)?;
+    let mut others = Vec::new();
+    for (k, (decl, clauses)) in blocks.iter().enumerate().skip(1) {
+        let (lw, read) = scene.lowerer(cx, data.span)?;
+        others.push(update(cx, &scene, (lw, &read), (k, *decl, clauses))?);
+    }
+    if !others.is_empty() {
+        for kind in ["accumulate", "reward", "draft"] {
+            if let Some(c) = find(kind) {
+                return err(c.span, format!("`{kind}` needs a program with one `step`"));
+            }
+        }
+    }
+    let table = !read.columns.is_empty();
+    let Read {
+        files,
+        answer_after,
+        eos,
+        columns,
+        ..
+    } = read;
+    let names = |which: &[bool]| -> Vec<String> {
+        (declared.iter().zip(which))
+            .filter(|x| *x.1)
+            .map(|x| x.0.name.clone())
+            .collect()
+    };
+    let mut frozen = names(&scene.frozen);
+
     let mut count = |e: &Expr, what: &str| -> R<u64> { positive(lw.num(e)?, e.span, what) };
     let accumulate = match find("accumulate").map(|c| &c.kind) {
         Some(ClauseKind::Accumulate(e)) => count(e, "`accumulate`")?,
@@ -965,6 +1475,12 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
                 );
             }
             if a.dtype.name == K4 {
+                if let (Some(c), _) | (_, Some(c)) = (find("step"), find("state")) {
+                    return err(
+                        c.span,
+                        "a program with this line stores its frozen params in q4, not in k4",
+                    );
+                }
                 let keeps = |p: &ParamInfo| p.stored.is_none() && frozen.contains(&p.name);
                 let known = lw.g.params.len();
                 lw.g = k4::split(std::mem::take(&mut lw.g), keeps);
@@ -1005,18 +1521,92 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
         _ => None,
     };
     let mut warnings = std::mem::take(&mut lw.warnings);
-    // `store k4` may have made new nodes.
-    let loss = lw.g.output("loss").expect("it was added");
-    warnings.extend(unused(&lw.g, loss, &declared, &frozen));
-    for args in std::iter::once(args).chain(groups.iter().map(|g| &g.args)) {
-        warnings.extend(given_twice(args));
+    // The params that learn nothing in any step.
+    let mut idle = unused(&lw.g, &declared, &scene.frozen);
+    for u in &others {
+        let here = unused(&u.lw.g, &declared, &scene.frozen);
+        idle = (idle.iter().zip(here)).map(|(a, b)| *a && b).collect();
+    }
+    warnings.extend((declared.iter().zip(idle)).filter(|p| p.1).map(|(p, _)| {
+        let msg = format!(
+            "the loss does not use param `{}`, so it learns nothing",
+            p.name
+        );
+        Diagnostic::new(p.span, msg)
+    }));
+    for c in &t.clauses {
+        if let ClauseKind::State(k) = &c.kind
+            && k.ty.is_some()
+            && !t.all().any(
+                |c| matches!(&c.kind, ClauseKind::Update { name, .. } if name.name == k.name.name),
+            )
+        {
+            let msg = format!(
+                "no `update` changes `{}`, so it keeps its start value",
+                k.name.name
+            );
+            warnings.push(Diagnostic::new(k.name.span, msg));
+        }
+    }
+    for c in std::iter::once(optimizer).chain(others.iter().map(|u| u.optimizer)) {
+        if let Some(ClauseKind::Optimizer { args, groups, .. }) = c.map(|c| &c.kind) {
+            for args in std::iter::once(args).chain(groups.iter().map(|g| &g.args)) {
+                warnings.extend(given_twice(args));
+            }
+        }
+    }
+    if let Some(step) = &step {
+        for c in &t.clauses {
+            let ClauseKind::State(k) = &c.kind else {
+                continue;
+            };
+            let mut states = (step.graph.states.iter())
+                .chain(step.groups.iter().flat_map(|g| &g.graph.states))
+                .map(|s| &s.name);
+            if k.ty.is_none() && states.any(|s| *s == k.name.name) {
+                let msg = format!(
+                    "`{}` is a state of the optimizer, give this one another name",
+                    k.name.name
+                );
+                return err(k.name.span, msg);
+            }
+        }
+    }
+    let one = others.is_empty() && after.is_none() && start.is_none();
+    if let Some(c) = find("allow").filter(|_| !one && allow.iter().any(|a| a.0 == DType::I8)) {
+        let msg = "`store int8 for optimizer` works in a program without copies of the model, \
+                   updates after the step and `step` blocks: take it out";
+        return err(c.span, msg);
+    }
+    // Every graph stores a param in the same way.
+    let params = lw.g.params.clone();
+    let same = |g: Graph| {
+        let params = params.clone();
+        valid(Graph { params, ..g }, t.name.span)
+    };
+    let mut more = Vec::new();
+    for u in others {
+        warnings.extend(u.lw.warnings);
+        more.push(Part {
+            when: u.when,
+            graph: same(u.lw.g)?,
+            step: u.step,
+            clip_grad_norm: u.clip_grad_norm,
+            clips: u.clips,
+            grad_norm: u.grad_norm,
+            kept: names(&u.kept),
+            after: u.after.map(same).transpose()?,
+        });
     }
     Ok(Module {
         warnings,
         budget_at: find("budget").map(|c| c.span),
-        optimizer_at: find("optimizer").map(|c| c.span),
+        optimizer_at: optimizer.map(|c| c.span),
         choices: lw.choices,
         graph: valid(lw.g, t.name.span)?,
+        after: after.map(same).transpose()?,
+        start: start.map(same).transpose()?,
+        more,
         train: Some(Train {
             name: t.name.name.clone(),
             model: model.name.clone(),
@@ -1027,7 +1617,11 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
             eos,
             columns,
             frozen,
+            kept: names(&kept),
+            when,
             clip_grad_norm,
+            clips,
+            grad_norm,
             accumulate,
             steps,
             eval,
@@ -1042,11 +1636,14 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
     })
 }
 
-/// A warning for each param that `loss` does not depend on. A frozen param
-/// does not train anyway.
-fn unused(g: &Graph, loss: NodeId, declared: &[&Ident], frozen: &[String]) -> Vec<Diagnostic> {
+/// Whether each param of `declared` learns nothing from the loss of `g`: the
+/// loss does not depend on it or the optimizer leaves it, as `kept` says. A
+/// `frozen` param does not train anyway, so it is not idle.
+fn unused(g: &Graph, declared: &[&Ident], frozen: &[bool]) -> Vec<bool> {
     let mut read = vec![false; g.nodes.len()];
-    read[loss.index()] = true;
+    if let Some(loss) = g.output("loss") {
+        read[loss.index()] = true;
+    }
     let mut used = Vec::new();
     // The args of a node come before it.
     for (i, node) in g.nodes.iter().enumerate().rev() {
@@ -1057,15 +1654,8 @@ fn unused(g: &Graph, loss: NodeId, declared: &[&Ident], frozen: &[String]) -> Ve
             }
         }
     }
-    (declared.iter())
-        .filter(|p| !used.contains(&p.name.as_str()) && !frozen.contains(&p.name))
-        .map(|p| {
-            let msg = format!(
-                "the loss does not use param `{}`, so it learns nothing",
-                p.name
-            );
-            Diagnostic::new(p.span, msg)
-        })
+    (declared.iter().zip(frozen))
+        .map(|(p, frozen)| !frozen && !used.contains(&p.name.as_str()))
         .collect()
 }
 
@@ -1128,6 +1718,8 @@ fn lower_for(
             ty: Some(ty.clone()),
             own: how.own,
             t: how.t,
+            when: how.when,
+            lets: how.lets,
         };
         tried.push((ty, Ok(lower_step(cx, o, call, group, &how)?)));
         Ok(true)
@@ -1189,7 +1781,7 @@ pub(crate) fn named_tensors(model: &ModelDecl) -> Vec<(String, String)> {
 
 /// The indices of the params in `declared` whose names match `pat`, in
 /// declaration order. No match is an error.
-fn params_matching(declared: &[&Ident], pat: &Ident, model: &str) -> R<Vec<usize>> {
+pub(crate) fn params_matching(declared: &[&Ident], pat: &Ident, model: &str) -> R<Vec<usize>> {
     let found: Vec<usize> = (declared.iter().enumerate())
         .filter(|(_, p)| glob(&pat.name, &p.name))
         .map(|(i, _)| i)
@@ -1443,7 +2035,7 @@ fn clause_name(c: &ClauseKind) -> &'static str {
         ClauseKind::Loss(_) => "loss",
         ClauseKind::Optimizer { .. } => "optimizer",
         ClauseKind::Freeze(_) => "freeze",
-        ClauseKind::ClipGradNorm(_) => "clip_grad_norm",
+        ClauseKind::ClipGradNorm(..) => "clip_grad_norm",
         ClauseKind::Accumulate(_) => "accumulate",
         ClauseKind::Draft(_) => "draft",
         ClauseKind::Steps(_) => "steps",
@@ -1454,6 +2046,11 @@ fn clause_name(c: &ClauseKind) -> &'static str {
         ClauseKind::Reward(_) => "reward",
         ClauseKind::Agent(_) => "agent",
         ClauseKind::Sample(_) => "sample",
+        ClauseKind::State(_) => "state",
+        ClauseKind::Let(_) => "let",
+        ClauseKind::Log(_) => "log",
+        ClauseKind::Update { .. } => "update",
+        ClauseKind::Step(_) => "step",
     }
 }
 
