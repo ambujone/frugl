@@ -11749,7 +11749,11 @@ impl AppServer {
     /// removes no folder that a process is still in.
     fn end(self, dir: &Path) {
         drop(self);
-        remove_folder(dir);
+        let start = std::time::Instant::now();
+        while let Err(e) = std::fs::remove_dir_all(dir) {
+            assert!(start.elapsed().as_secs() < 10, "{e}");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
     }
 
     /// The status and the body of the answer to a request.
@@ -12111,15 +12115,6 @@ echo "$@" >> "$0.log"
     app.end(&dir);
 }
 
-/// Removes a folder whose program has just ended. Windows holds its files a moment longer.
-fn remove_folder(dir: &Path) {
-    let start = std::time::Instant::now();
-    while let Err(e) = std::fs::remove_dir_all(dir) {
-        assert!(start.elapsed().as_secs() < 10, "{e}");
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-}
-
 /// A double click opens the page and a second one opens the same page. Only this computer
 /// gets to it and no other website, and stopping it on the page leaves nothing.
 #[test]
@@ -12225,7 +12220,15 @@ fn a_double_click_opens_a_page_for_this_computer_only() {
     let answer = ask("POST /api/quit", &format!("{host}{token}"));
     assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
     assert!(first.wait().unwrap().success());
-    remove_folder(&dir);
+    // Windows deletes no program that still runs, and lets go of one a moment after its end.
+    let start = std::time::Instant::now();
+    while let Err(e) = std::fs::remove_file(&program) {
+        assert!(start.elapsed().as_secs() < 10, "frugl still runs: {e}");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    // The browser is a real one on Windows. It got this folder as its home and goes on.
+    let removed = std::fs::remove_dir_all(&dir);
+    assert!(cfg!(windows) || removed.is_ok(), "{removed:?}");
 
     // Without the click frugl prints its help as ever.
     let out = frugl(&[]);
