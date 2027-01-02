@@ -1,0 +1,1 @@
+- A training method from a paper fits in the `train` block: `state teacher = model;` keeps a copy of the weights, a queue or a running mean, `update` gives it its next value and `step critic { ... }` and `step generator every 5 { ... }` are two optimizers in one run. `frugl plan` counts them all before the run.

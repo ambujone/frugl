@@ -1,0 +1,1 @@
+- `optimizer AdamW(lr = 1e-3) for critic_*;` trains only these params and `clip_grad_norm 1.0 for critic_*;` clips them by their own norm.

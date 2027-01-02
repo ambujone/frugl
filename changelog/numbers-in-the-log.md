@@ -1,0 +1,1 @@
+- `log accuracy, grad_norm;` prints your own numbers at each step and `--log FILE` writes them. `let` lines in the `train` block name them.
