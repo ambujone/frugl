@@ -1,0 +1,1 @@
+- Teach MiniCPM5-1B: frugl reads its chat template.

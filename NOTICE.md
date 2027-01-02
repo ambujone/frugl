@@ -286,6 +286,7 @@ Qwen's models name Copyright 2024 Alibaba Cloud and Copyright 2026 Alibaba Cloud
 - meta-models/Muse-Glimmer-1.5-30B at `4bc2b4050e6e`
 - Nanbeige/Nanbeige4.3-3B at `1839e48bbb22`
 - allenai/OLMo-2-0425-1B-Instruct at `48d788eca847`
+- openbmb/MiniCPM5-1B, from `models/templates/openbmb-MiniCPM5-1B.jinja` of llama.cpp
 - Qwen/Qwen2.5-0.5B-Instruct at `7ae557604adf`
 - Qwen/Qwen3-0.6B at `c1899de289a0`
 - Qwen/Qwen3-VL-2B-Instruct at `89644892e4d8`

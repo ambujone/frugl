@@ -43,7 +43,8 @@ in chat_golden_nemotron3.json. ibm-granite/granite-3.3-2b-instruct and
 ibm-granite/granite-4.2-3b are in chat_golden_granite.json,
 HuggingFaceTB/SmolLM3-3B is in chat_golden_smollm3.json and
 allenai/OLMo-2-0425-1B-Instruct in chat_golden_olmo2.json. openbmb/MiniCPM5-2B
-is in chat_golden_minicpm5.json. thinkingmachines/Inkling-2-Mini is in
+is in chat_golden_minicpm5.json, with the texts of openbmb/MiniCPM5-1B, whose
+tokens are left out. thinkingmachines/Inkling-2-Mini is in
 chat_golden_inkling2.json, with TOOL_CASES and INKLING2_CASES, about the names of
 tools and the order of system messages. Its thinking is turned off with
 reasoning_effort="none" and the start of a reply says that text comes next, which

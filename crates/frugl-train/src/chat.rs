@@ -196,9 +196,10 @@ pub enum Template {
     /// message.
     Nanbeige { system: String },
     /// MiniCPM5's ChatML with its thinking turned off. The text starts with
-    /// `<s>` and every reply keeps its think block, which is empty if the
-    /// content has none.
-    MiniCpm5,
+    /// `<s>` and with `blocks` every reply keeps its think block, which is empty
+    /// if the content has none. That of the 1B model keeps only the thoughts
+    /// after the last user message.
+    MiniCpm5 { blocks: bool },
     /// ZAYA1.5's ChatML with its thinking turned off. The text starts with
     /// `<bos>` and a system message, empty or not. Every reply keeps its think
     /// block, which is empty if the content has none.
@@ -328,7 +329,7 @@ impl Template {
             Template::Inkling2 => &inkling2::SPECIAL,
             Template::Olmo2 => &["<|endoftext|>"],
             Template::Zaya => &["<bos>", "<|im_start|>", "<|im_end|>"],
-            Template::MiniCpm5 => &["<s>", "<|im_start|>", "<|im_end|>"],
+            Template::MiniCpm5 { .. } => &["<s>", "<|im_start|>", "<|im_end|>"],
             Template::Granite3 => &["<|start_of_role|>", "<|end_of_role|>", "<|end_of_text|>"],
             Template::Lfm3 => &["<|startoftext|>", "<|im_start|>", "<|im_end|>"],
             Template::Llama3 { .. } => &[
@@ -358,8 +359,8 @@ impl Template {
         if olmo2::is(text, &literals) {
             return Ok(Template::Olmo2);
         }
-        if minicpm5::is(text, &literals) {
-            return Ok(Template::MiniCpm5);
+        if let Some(blocks) = minicpm5::blocks(text, &literals) {
+            return Ok(Template::MiniCpm5 { blocks });
         }
         if zaya::is(text, &literals) {
             return Ok(Template::Zaya);
@@ -624,7 +625,7 @@ impl Template {
             Template::Qwen3
             | Template::Qwen3_5 { .. }
             | Template::Qwen3_8
-            | Template::MiniCpm5
+            | Template::MiniCpm5 { .. }
             | Template::Nanbeige { .. } => "<|im_start|>assistant\n<think>\n\n</think>\n\n",
             Template::Lfm3 | Template::Nemotron3 { .. } => "<|im_start|>assistant\n<think></think>",
             Template::Qwen4 { .. } => qwen4::REPLY,
@@ -649,7 +650,9 @@ impl Template {
     /// Other templates leave none out.
     pub fn think_block(&self) -> &'static str {
         match self {
-            Template::Qwen3 | Template::Qwen3_5 { .. } => "<think>\n\n</think>\n\n",
+            Template::Qwen3 | Template::Qwen3_5 { .. } | Template::MiniCpm5 { blocks: false } => {
+                "<think>\n\n</think>\n\n"
+            }
             Template::Gemma4 { thought: true, .. } => "<|channel>thought\n<channel|>",
             _ => "",
         }
@@ -706,7 +709,7 @@ impl Template {
             Template::ChatMl { .. }
             | Template::Qwen3Vl
             | Template::Nanbeige { .. }
-            | Template::MiniCpm5
+            | Template::MiniCpm5 { .. }
             | Template::Zaya
             | Template::Lfm3
             | Template::Qwen3
@@ -760,7 +763,7 @@ impl Template {
                 format!("<|endoftext|>{}", first.unwrap_or_default())
             }
             Template::Nanbeige { system: default } => chatml(system.or(Some(default))),
-            Template::MiniCpm5 => format!("<s>{}", chatml(system)),
+            Template::MiniCpm5 { .. } => format!("<s>{}", chatml(system)),
             Template::Zaya => format!("<bos>{}", chatml(system.or(Some("")))),
             Template::Lfm3 => {
                 "<|startoftext|>".to_string() + &chatml(system.filter(|s| !s.is_empty()))
@@ -857,7 +860,7 @@ impl Template {
                 return vec![(olmo2::message(role, &m.content), false)];
             }
             Template::Olmo2 => (own(), &m.content[..]),
-            Template::MiniCpm5 if reply => match think(&m.content).1 {
+            Template::MiniCpm5 { blocks: true } if reply => match think(&m.content).1 {
                 // The template takes a block that has no end as it is.
                 c if c.contains("<think>") => (chatml(), c),
                 c => (own(), c.trim_start_matches('\n')),
@@ -868,7 +871,9 @@ impl Template {
                 spoken = content;
                 (head, &spoken[..])
             }
-            Template::Qwen3 if reply => (chatml(), think(&m.content).1),
+            Template::Qwen3 | Template::MiniCpm5 { blocks: false } if reply => {
+                (chatml(), think(&m.content).1)
+            }
             Template::Qwen3_5 { .. } if reply => (chatml(), think(strip(&m.content)).1),
             Template::Nanbeige { .. } if reply => (own(), strip(think(&m.content).1)),
             Template::Lfm3 if reply => {
@@ -884,7 +889,7 @@ impl Template {
             | Template::Qwen3
             | Template::Qwen3Vl
             | Template::SmolLm3
-            | Template::MiniCpm5
+            | Template::MiniCpm5 { .. }
             | Template::Zaya
             | Template::Nanbeige { .. }
             | Template::Lfm3
@@ -1002,16 +1007,17 @@ impl Template {
         // their think block. A user message that is only a tool's response
         // does not count.
         let query = match self {
-            Template::Qwen3 | Template::Qwen3_5 { .. } | Template::Qwen3_8 => {
-                messages.iter().rposition(|m| {
-                    let c = match self {
-                        Template::Qwen3 => &m.content,
-                        _ => strip(&m.content),
-                    };
-                    m.role == Role::User
-                        && !(c.starts_with("<tool_response>") && c.ends_with("</tool_response>"))
-                })
-            }
+            Template::Qwen3
+            | Template::Qwen3_5 { .. }
+            | Template::Qwen3_8
+            | Template::MiniCpm5 { blocks: false } => messages.iter().rposition(|m| {
+                let c = match self {
+                    Template::Qwen3 | Template::MiniCpm5 { .. } => &m.content,
+                    _ => strip(&m.content),
+                };
+                m.role == Role::User
+                    && !(c.starts_with("<tool_response>") && c.ends_with("</tool_response>"))
+            }),
             _ => None,
         };
         if matches!(self, Template::Qwen3_5 { .. } | Template::Qwen3_8) {
@@ -1113,13 +1119,15 @@ impl Template {
                 }
                 _ => think(&m.content),
             };
-            let last = i + 1 == messages.len();
+            let last = i + 1 == messages.len() && *self != Template::MiniCpm5 { blocks: false };
             let after = m.role == Role::Assistant && query.is_some_and(|q| i > q);
             let always = matches!(self, Template::Qwen3_5 { .. });
             // Only a reply has a think block. Another message with the text of
             // one stays a message of its role.
-            let kept = matches!(self, Template::Nanbeige { .. } | Template::MiniCpm5)
-                && m.role == Role::Assistant
+            let kept = matches!(
+                self,
+                Template::Nanbeige { .. } | Template::MiniCpm5 { blocks: true }
+            ) && m.role == Role::Assistant
                 && !reasoning.is_empty();
             let kept = kept || after && (always || last || !reasoning.is_empty());
             if *self == Template::Qwen3_8 || !kept {
@@ -1238,8 +1246,8 @@ impl Template {
 
     /// The tokens of a conversation to learn from, marked as by
     /// [`Template::tokens`]. The last reply that is learned follows what
-    /// [`Template::reply`] writes, as in chat. The template of the larger
-    /// Gemma 4 models writes their empty thought only there, so a model that
+    /// [`Template::reply`] writes, as in chat. The templates of the larger
+    /// Gemma 4 models and of MiniCPM5-1B write their empty thought only there, so a model that
     /// learned from its text alone would answer in chat as before.
     pub fn row_tokens(
         &self,
@@ -1251,9 +1259,16 @@ impl Template {
             return qwen4::tokens(tk, &parts?);
         }
         let mut pieces = self.pieces(tk, messages, tools, false)?;
-        if matches!(self, Template::Gemma4 { thought: true, .. })
-            && let Some(last) = pieces.iter().rposition(|p| p.1)
-            && let Some(head) = pieces[..last].iter().rposition(|p| p.0 == GEMMA4_MODEL)
+        let without = match self {
+            Template::Gemma4 { thought: true, .. } => Some(GEMMA4_MODEL),
+            Template::MiniCpm5 { blocks: false } => Some("<|im_start|>assistant\n"),
+            _ => None,
+        };
+        if let Some(last) = pieces.iter().rposition(|p| p.1)
+            && !pieces[last].0.starts_with("<think>")
+            && let Some(head) = pieces[..last]
+                .iter()
+                .rposition(|p| Some(&p.0[..]) == without)
         {
             pieces[head].0 = self.reply().to_string();
         }
@@ -2840,7 +2855,8 @@ pub(crate) mod tests {
                 system: "你是南北阁，一款由BOSS直聘自主研发并训练的专业大语言模型。".into(),
             },
             "LFM3-1.7B" => Template::Lfm3,
-            "MiniCPM5-2B" => Template::MiniCpm5,
+            "MiniCPM5-1B" => Template::MiniCpm5 { blocks: false },
+            "MiniCPM5-2B" => Template::MiniCpm5 { blocks: true },
             "granite-3.3-2b-instruct" => Template::Granite3,
             "granite-4.2-3b" => Template::Nemotron3 {
                 trims: true,
@@ -2958,7 +2974,7 @@ pub(crate) mod tests {
     #[test]
     fn writes_the_text_of_transformers() {
         let models = golden();
-        assert_eq!(models.len(), 30);
+        assert_eq!(models.len(), 31);
         for (model, cases) in models {
             let t = template_of(&model);
             for (messages, tools, reply, written) in cases {
@@ -3098,6 +3114,10 @@ pub(crate) mod tests {
             let t = Template::find(&path, &tk).unwrap();
             assert_eq!(t, template_of(&model));
             for (messages, tools, reply, written) in cases {
+                // The tokens of MiniCPM5-1B are not in the golden file.
+                if written.as_ref().is_ok_and(|w| w.1.is_empty()) {
+                    continue;
+                }
                 let ours = t.tokens(&tk, &messages, &tools, reply);
                 let want = written.map(|w| (w.1, w.2));
                 assert_eq!(ours, want, "{model}: {messages:?}");
@@ -3230,8 +3250,8 @@ pub(crate) mod tests {
 
     /// Chat starts a reply of the larger Gemma 4 models with an empty
     /// thought. In a row it is before the last reply that is learned and the
-    /// loss does not count it. The rows of other models are the template's
-    /// text.
+    /// loss does not count it. So it is for MiniCPM5-1B. The rows of other models
+    /// are the template's text.
     #[test]
     fn a_row_starts_its_last_reply_as_chat_does() {
         let tk = tokenizer(false, &[]);
@@ -3272,7 +3292,8 @@ pub(crate) mod tests {
         for (model, cases) in golden() {
             let t = template_of(&model);
             for (messages, tools, _, written) in cases {
-                if t != gemma && written.is_ok() {
+                let apart = t == gemma || t == Template::MiniCpm5 { blocks: false };
+                if !apart && written.is_ok() {
                     let row = t.row_tokens(&tk, &messages, &tools);
                     assert_eq!(row, t.tokens(&tk, &messages, &tools, false), "{model}");
                 }
