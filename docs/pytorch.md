@@ -1,6 +1,6 @@
 # Train a PyTorch model in less memory: give frugl the limit
 
-**A GPT that took PyTorch 3.6 GiB trains in 1.6 GiB with the same losses, and two lines of its script change.** You say
+**A GPT that took PyTorch 3.7 GiB trains in 1.6 GiB with the same losses, and two lines of its script change.** You say
 how much memory the training may take. frugl tells you before the first step what it will take and stays under it. This
 [needs the newest code](install.md#the-newest-code), which the second line builds in about two minutes:
 
@@ -12,14 +12,14 @@ python train.py --budget 900MiB
 ```
 
 ```
-frugl: the step takes 896.51 MiB instead of 3.16 GiB and computes 19.7% more
-step 1: loss 5.7016, 6.4 s
-step 2: loss 4.1665, 3.5 s
+frugl: the step takes 896.51 MiB instead of 3.18 GiB and computes 19.7% more
+step 1: loss 5.7016, 6.5 s
+step 2: loss 4.1665, 3.9 s
 ...
 The whole program took at most 1.60 GiB of memory.
 ```
 
-`python train.py` runs the same script in PyTorch alone. It prints the same losses and takes 3.64 GiB. The budget is for
+`python train.py` runs the same script in PyTorch alone. It prints the same losses and takes 3.71 GiB. The budget is for
 the training step. Python and PyTorch themselves take the rest of the 1.60 GiB.
 
 You need Linux, a C compiler and [Rust](https://rustup.rs) for the install. The training runs on your processor.

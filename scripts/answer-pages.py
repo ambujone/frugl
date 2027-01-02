@@ -29,7 +29,7 @@ PAGES = {
     "train-on-your-spreadsheet": "Fine-tune an LLM on an Excel or CSV file on your own computer. Pick the job, copy two commands or click through it and see the score on rows it never saw.",
     "fine-tune-on-your-chats": "Fine-tune an LLM on your old chats and get an AI that answers like your team on your own computer. See the file format and four commands to copy.",
     "openai-fine-tuning-file": "OpenAI ended self-serve fine-tuning. Use the same JSONL file to train a small model that you own and call it as you call OpenAI. Free and open source.",
-    "pytorch": "Train a PyTorch model in the memory that you give it. Two new lines and a small GPT takes 1.6 GiB in place of 3.6 with the same losses. Free and open source.",
+    "pytorch": "Train a PyTorch model in the memory that you give it. Two new lines and a small GPT takes 1.6 GiB in place of 3.7 with the same losses. Free and open source.",
     "will-it-fit": "One command says if a model fits your GPU for LoRA, full training or chat, before you download it. With a budget for cards of 8, 12, 16 and 24 GB.",
     "sort-into-labels": "Teach a small AI to sort mail, tickets or reviews into your own labels. It learned from 60 reviews and got 467 of 500 new ones right. Runs on your computer.",
     "newest-models": "Run and fine-tune the newest open LLMs on your own computer. The memory, the download and the command for each, with 35 billion parameters on a 16 GB GPU.",
