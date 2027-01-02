@@ -217,6 +217,31 @@ pub fn emit(p: &KernelProgram, layout: &Layout) -> Wgsl {
     }
 }
 
+/// What each kernel of [`emit`] does, in words for a table of their times.
+pub fn describe(p: &KernelProgram, layout: &Layout) -> Vec<String> {
+    let addr = addresses(p, layout);
+    let p = joined(p, &addr);
+    let line = |k: &std::sync::Arc<Kernel>| match &k.body {
+        KernelBody::Gemm(g) => {
+            let t = |t| if t { "^T" } else { "" };
+            let size = [g.batch, g.m, g.k, g.n].map(|n| n.to_string()).join("x");
+            let (a, b) = (g.a.dtype, g.b.dtype);
+            format!("GEMM {size}, {a}{} {b}{}", t(g.ta), t(g.tb))
+        }
+        KernelBody::Loop(l) => {
+            let passes: Vec<_> = l.passes.iter().map(|pass| &pass.inner).collect();
+            format!(
+                "{:?} {:?} {passes:?} {}",
+                launch(&p, &addr, l),
+                l.outer,
+                k.label
+            )
+        }
+        _ => k.label.clone(),
+    };
+    p.kernels.iter().map(line).collect()
+}
+
 /// How a kernel sees the memory.
 #[derive(Copy, Clone, PartialEq, Eq)]
 enum Mem {

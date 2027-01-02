@@ -147,6 +147,9 @@ mod vk {
             signals: u32, signal_semaphores: *const Handle,
         }
         FenceCreateInfo { kind: u32, next: *const c_void, flags: u32 }
+        QueryPoolCreateInfo {
+            kind: u32, next: *const c_void, flags: u32, query: u32, count: u32, statistics: u32,
+        }
     }
 }
 
@@ -255,6 +258,13 @@ calls!(OfDevice {
         unsafe extern "system" fn(Object, u32, *const Handle, u32, u64) -> Code,
     reset = c"vkResetFences": unsafe extern "system" fn(Object, u32, *const Handle) -> Code,
     idle = c"vkDeviceWaitIdle": unsafe extern "system" fn(Object) -> Code,
+    create_stamps = c"vkCreateQueryPool": Create<vk::QueryPoolCreateInfo>,
+    destroy_stamps = c"vkDestroyQueryPool": Destroy,
+    reset_stamps = c"vkCmdResetQueryPool":
+        unsafe extern "system" fn(Object, Handle, u32, u32),
+    stamp = c"vkCmdWriteTimestamp": unsafe extern "system" fn(Object, u32, Handle, u32),
+    stamps = c"vkGetQueryPoolResults": unsafe extern "system" fn(
+        Object, Handle, u32, u32, usize, *mut u64, u64, u32) -> Code,
 });
 
 /// `VkPhysicalDeviceProperties` with the limits that frugl needs.
@@ -322,6 +332,8 @@ pub struct Card {
     groups: u32,
     /// To what the start of a table in the shared buffer rounds up.
     align: usize,
+    /// The nanoseconds of a tick of its clock.
+    tick: f32,
     layout: Handle,
     /// The table of a kernel, at an offset that its dispatch gives.
     set: Handle,
@@ -638,6 +650,7 @@ impl Card {
                 processor: p.kind() == 4,
                 groups: (p.limit(220).min(p.limit(224))).min(65535),
                 align: (p.limit(320) as usize).max(16),
+                tick: f32::from_bits(p.limit(424)),
                 layout,
                 set: 0,
                 shared: 0,
@@ -1312,8 +1325,20 @@ impl Program {
 
     /// Records its kernels to run on `memory`.
     pub fn on(&self, memory: &Memory) -> Result<Recorded, String> {
+        self.record(memory, &parts(&self.kernels, self.card.groups as usize), 0)
+    }
+
+    /// Records `parts` to run on `memory`. The clock of the card writes its time
+    /// to the pool `stamps`, if it is not 0, where each submission starts and
+    /// after each part.
+    fn record(
+        &self,
+        memory: &Memory,
+        parts: &[Vec<Part>],
+        stamps: Handle,
+    ) -> Result<Recorded, String> {
         let card = self.card;
-        let parts = parts(&self.kernels, card.groups as usize);
+        let mut next = 0;
         // It drops after the queue, which it locks to free its commands.
         let mut r = Recorded {
             card,
@@ -1321,8 +1346,20 @@ impl Program {
         };
         let q = card.lock();
         r.commands = card.record(&q, parts.len())?;
-        for (i, (&c, part)) in r.commands.iter().zip(&parts).enumerate() {
+        for (i, (&c, part)) in r.commands.iter().zip(parts).enumerate() {
             card.recorded(c, false, || {
+                let mut stamp = || {
+                    if stamps != 0 {
+                        // SAFETY: `c` is being recorded and the pool has a
+                        // place for each of these.
+                        unsafe {
+                            (card.f.reset_stamps)(c, stamps, next, 1);
+                            (card.f.stamp)(c, COMPUTE_STAGE, stamps, next);
+                        }
+                        next += 1;
+                    }
+                };
+                stamp();
                 let address = (&raw const memory.address).cast();
                 // SAFETY: `c` is being recorded, and this copies the address.
                 unsafe { (card.f.push)(c, card.layout, COMPUTE, 0, 8, address) };
@@ -1339,6 +1376,7 @@ impl Program {
                         (card.f.dispatch)(c, 0, first, 0, x, rows, 1);
                     }
                     card.barrier(c, COMPUTE_STAGE, COMPUTE_STAGE | TRANSFER_STAGE);
+                    stamp();
                 }
                 if i + 1 == parts.len() {
                     let result = RESULT as u64;
@@ -1427,6 +1465,119 @@ impl Drop for Program {
         self.card
             .free_table((self.table, self.each * self.kernels.len()));
     }
+}
+
+/// The steps of a program on the graphics card with the clock of the card.
+pub struct Timed {
+    /// The name of the card and its driver's view of it.
+    pub card: String,
+    /// The milliseconds of each step without the clock in it, as the host sees
+    /// them.
+    pub steps: Vec<f64>,
+    /// What each kernel does and its milliseconds in a step, the mean.
+    pub kernels: Vec<(String, f64)>,
+}
+
+/// Runs `p` on the graphics card with numbers that are as good as any: `warm`
+/// steps, then `steps` whose time counts and then `steps` with a look at the
+/// clock of the card after each kernel. Its inputs are tokens below `tokens`.
+pub fn time_vulkan(
+    p: &KernelProgram,
+    layout: &Layout,
+    tokens: usize,
+    warm: usize,
+    steps: usize,
+) -> Result<Timed, String> {
+    let program = Program::new(p, layout, crate::native::jobs(), card()?.block)?;
+    let card = program.card;
+    let memory = Memory::new(program.arena_bytes)?;
+    let mut rng = 1u64;
+    let mut next = || {
+        rng = rng
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        rng >> 33
+    };
+    // Bits that are small numbers in f32, in f16 and bf16 and as the codes and
+    // scales of q8 and q4.
+    for (&at, &b) in program.persistent.iter().zip(&p.persistent) {
+        let bits = if p.buffer(b).dtype == DType::F16 {
+            0x2400
+        } else {
+            0x3c00
+        };
+        let all: Vec<u8> = (0..p.buffer(b).bytes().div_ceil(2))
+            .flat_map(|_| (bits | next() as u16 & 0x81ff).to_le_bytes())
+            .collect();
+        memory.upload(at, &all[..p.buffer(b).bytes() as usize])?;
+    }
+    let inputs: Vec<Vec<u32>> = (p.inputs.iter().map(|&b| p.buffer(b)))
+        .map(|b| match b.dtype {
+            DType::F32 => vec![1f32.to_bits(); b.elems],
+            _ => (0..b.elems)
+                .map(|_| (next() % tokens as u64) as u32)
+                .collect(),
+        })
+        .collect();
+    let inputs: Vec<*const c_void> = inputs.iter().map(|i| i.as_ptr().cast()).collect();
+    let scalars = vec![1e-4f32; p.scalars.len()];
+    // SAFETY: each input has the values of its type, of four bytes each.
+    let run = |r: &Recorded| unsafe { program.run(&memory, r, &inputs, &scalars) };
+    let plain = program.on(&memory)?;
+    let mut times = Vec::new();
+    for _ in 0..warm + steps {
+        let start = std::time::Instant::now();
+        run(&plain)?;
+        times.push(start.elapsed().as_secs_f64() * 1e3);
+    }
+    let parts = parts(&program.kernels, card.groups as usize);
+    let n = parts.iter().map(|p| p.len() + 1).sum::<usize>();
+    let info = vk::QueryPoolCreateInfo {
+        kind: 11,
+        next: null(),
+        flags: 0,
+        query: 2,
+        count: n as u32,
+        statistics: 0,
+    };
+    let (f, device) = (&card.f, card.device);
+    let mut pool = 0;
+    // SAFETY: the device is alive and the pointers are to live locals.
+    check("clock", unsafe {
+        (f.create_stamps)(device, &info, null(), &mut pool)
+    })?;
+    let what = frugl_codegen_wgsl::describe(p, layout);
+    let mut kernels: Vec<_> = what.into_iter().map(|w| (w, 0.0)).collect();
+    let mut watched = || {
+        let r = program.record(&memory, &parts, pool)?;
+        for _ in 0..steps {
+            run(&r)?;
+            let mut all = vec![0u64; n];
+            // SAFETY: `all` has room for them, of 64 bits each, and the step
+            // has ended.
+            check("clock", unsafe {
+                (f.stamps)(device, pool, 0, n as u32, n * 8, all.as_mut_ptr(), 8, 3)
+            })?;
+            let mut at = 0;
+            for part in &parts {
+                for p in part {
+                    let ticks = all[at + 1].saturating_sub(all[at]);
+                    kernels[p.kernel].1 += ticks as f64 * card.tick as f64 * 1e-6 / steps as f64;
+                    at += 1;
+                }
+                at += 1;
+            }
+        }
+        Ok(())
+    };
+    let done = watched();
+    // SAFETY: nothing runs.
+    unsafe { (f.destroy_stamps)(device, pool, null()) };
+    done.map(|()| Timed {
+        card: card.name.clone(),
+        steps: times.split_off(warm),
+        kernels,
+    })
 }
 
 /// The commands of a program on one arena.
