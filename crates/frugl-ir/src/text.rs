@@ -60,6 +60,11 @@ fn write_init(s: &mut String, init: &Init) {
             write_f64(s, *std);
             s.push(')');
         }
+        Init::Uniform { most } => {
+            s.push_str("uniform(");
+            write_f64(s, *most);
+            s.push(')');
+        }
         Init::Values(v) => {
             s.push('[');
             for (i, x) in v.iter().enumerate() {
@@ -517,6 +522,12 @@ impl Parser {
                 self.expect(')')?;
                 Ok(Init::Normal { std })
             }
+            "uniform" => {
+                self.expect('(')?;
+                let most = self.f64()?;
+                self.expect(')')?;
+                Ok(Init::Uniform { most })
+            }
             s => {
                 self.pos -= 1;
                 self.error(format!("unknown initializer `{s}`"))
@@ -598,7 +609,10 @@ pub fn parse(src: &str) -> Result<Graph, ParseError> {
                     p.expect('=')?;
                     let source = match (p.peek().clone(), p.peek_at(1)) {
                         (Tok::Ident(parent), Tok::Punct('['))
-                            if !matches!(parent.as_str(), "zeros" | "ones" | "normal") =>
+                            if !matches!(
+                                parent.as_str(),
+                                "zeros" | "ones" | "normal" | "uniform"
+                            ) =>
                         {
                             p.pos += 1;
                             let Some(i) = g.params.iter().position(|q| q.name == parent) else {

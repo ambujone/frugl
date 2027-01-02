@@ -272,7 +272,10 @@ impl Gen {
             // No draw of its own, so that each seed keeps its program.
             0 => Init::Fill([1.0, -3.0, 0.5][n % 3]),
             1 if !self.exact => Init::Zeros,
-            2..=5 if !self.exact => Init::Normal {
+            2 if !self.exact => Init::Uniform {
+                most: self.rng.of(&[0.02, 0.5, 1.0]),
+            },
+            3..=5 if !self.exact => Init::Normal {
                 std: self.rng.of(&[0.02, 0.5, 1.0]),
             },
             _ => Init::Values(self.values(n)),

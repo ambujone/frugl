@@ -63,6 +63,11 @@ fn built_graph_round_trips() {
         TensorType::new(DType::F32, [3, 2]),
         Init::Normal { std: 1e-5 },
     );
+    g.add_param(
+        "u",
+        TensorType::new(DType::F32, [3]),
+        Init::Uniform { most: 0.25 },
+    );
     g.add_input("x", TensorType::new(DType::F32, [4, 2]));
     let w = g.op(Op::Param(0), &[]);
     let x = g.op(Op::Input(0), &[]);

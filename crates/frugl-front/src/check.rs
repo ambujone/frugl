@@ -19,7 +19,7 @@ use std::collections::{HashMap, HashSet};
 use std::ptr;
 
 /// Builtin functions. User items may not reuse these names.
-const BUILTINS: [(&str, &str); 28] = [
+const BUILTINS: [(&str, &str); 29] = [
     ("sum", "sum(x, -1)"),
     ("mean", "mean(x, -1)"),
     ("max", "max(x, 0.0)"),
@@ -45,6 +45,7 @@ const BUILTINS: [(&str, &str); 28] = [
     ("avg_pool2d", "avg_pool2d(x, 2)"),
     ("arange", "arange(n)"),
     ("normal", "normal(0.02)"),
+    ("uniform", "uniform(0.1)"),
     ("zeros", "zeros(B, T)"),
     ("ones", "ones(B, T)"),
     ("topk", "topk(x, k).values"),
@@ -567,12 +568,27 @@ pub(crate) fn init(lw: &mut Lowerer, e: &Expr) -> Result<Init, Diagnostic> {
             }
             Ok(Init::Normal { std })
         }
+        ExprKind::Call(f, args)
+            if f.name == "uniform" && args.len() == 1 && args[0].name.is_none() =>
+        {
+            let most = lw.num(&args[0].value)?.to_f64();
+            if !(most.is_finite() && most >= 0.0) {
+                let msg =
+                    format!("`uniform(a)` draws from -a to a, so a is not negative, got {most}");
+                return Err(Diagnostic::new(args[0].value.span, msg));
+            }
+            Ok(Init::Uniform { most })
+        }
         ExprKind::Call(f, _) if matches!(f.name.as_str(), "zeros" | "ones") => {
             Err(Diagnostic::new(
                 e.span,
                 format!("write `{}` alone, the shape is already known", f.name),
             ))
         }
+        ExprKind::Call(f, _) if f.name == "uniform" => Err(Diagnostic::new(
+            e.span,
+            "`uniform` takes the largest value alone, as in `uniform(0.1)` for values from -0.1 to 0.1",
+        )),
         ExprKind::Call(f, _) if f.name == "normal" => Err(Diagnostic::new(
             e.span,
             "`normal` takes the standard deviation alone, as in `normal(0.02)`, the mean is 0",
@@ -597,7 +613,7 @@ pub(crate) fn init(lw: &mut Lowerer, e: &Expr) -> Result<Init, Diagnostic> {
                 Err(_) => {}
             }
             let msg = format!(
-                "expected an initializer: `zeros`, `ones`, a number or `normal(std)`{hint}"
+                "expected an initializer: `zeros`, `ones`, a number, `normal(std)` or `uniform(a)`{hint}"
             );
             let d = Diagnostic::new(e.span, msg);
             Err(match idiom::written(&hint) {
@@ -655,8 +671,11 @@ fn start_hint(e: &Expr) -> String {
             Some(std) if std > 0.0 => format!(", write `normal({std:?})`"),
             _ => ", the random one is `normal(std)`, as in `normal(0.02)`".into(),
         },
-        "trunc_normal" | "truncated_normal" | "uniform" | "uniform_" | "rand" => {
+        "trunc_normal" | "truncated_normal" => {
             ", the random one is `normal(std)`, as in `normal(0.02)`".into()
+        }
+        "uniform" | "uniform_" | "rand" => {
+            ", write `uniform(0.1)` for values from -0.1 to 0.1".into()
         }
         _ => String::new(),
     }

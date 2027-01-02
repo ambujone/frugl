@@ -950,8 +950,8 @@ fn constants() {
         "params must be f32, got i32[3]",
     );
     fails(
-        "model M { param w: f32[2] = uniform(1.0); }",
-        "uniform",
+        "model M { param w: f32[2] = orthogonal(1.0); }",
+        "orthogonal",
         "expected an initializer",
     );
 }
@@ -2320,7 +2320,7 @@ fn initializers() {
         ),
         (
             "randn(2)",
-            "expected an initializer: `zeros`, `ones`, a number or `normal(std)`",
+            "expected an initializer: `zeros`, `ones`, a number, `normal(std)` or `uniform(a)`",
         ),
     ] {
         fails(&model(init), init, msg);
@@ -3150,7 +3150,7 @@ fn hints_for_first_values() {
         ("zeros_like(p)", "write `zeros`"),
         ("randn(0.1)", "write `normal(0.1)`"),
         ("constant(0.5)", "write `0.5`"),
-        ("uniform(1.0)", "as in `normal(0.02)`"),
+        ("rand(4)", "write `uniform(0.1)`"),
         ("normal_(std = 0.1)", "write `normal(0.1)`"),
         // A shape, a mean and the deviation of 1 that PyTorch starts with.
         ("randn(32, 32)", "as in `normal(0.02)`"),

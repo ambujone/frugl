@@ -413,6 +413,9 @@ impl Rng {
             Init::Zeros => vec![F::ZERO; n],
             Init::Fill(v) => vec![F::from_f64(*v); n],
             Init::Normal { std } => (0..n).map(|_| F::from_f64(self.normal() * std)).collect(),
+            Init::Uniform { most } => (0..n)
+                .map(|_| F::from_f64((self.next_f64() * 2.0 - 1.0) * most))
+                .collect(),
             Init::Values(v) => v.iter().map(|&x| F::from_f64(x)).collect(),
         };
         Tensor::new(ty.shape.clone(), round_values(ty.dtype, data))

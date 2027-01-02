@@ -529,6 +529,10 @@ pub enum Init {
     Normal {
         std: f64,
     },
+    /// Independent samples from `-most` to `most`, each as likely.
+    Uniform {
+        most: f64,
+    },
     /// Explicit row-major values, one per element. Used for small fixed
     /// tables and hand-written test graphs.
     Values(Vec<f64>),
