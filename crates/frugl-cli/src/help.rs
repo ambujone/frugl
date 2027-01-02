@@ -127,6 +127,13 @@ usage:
                                (NAME defaults to the file stem), with planned
                                memory and in-place updates unless --no-reuse,
                                within SIZE, or the program's budget, if given
+  frugl build STEP.fgir --library [--late NAME]... [--budget SIZE] [--caller]
+                               compile a step for a program that has the
+                               tensors, as `import frugl` does for PyTorch,
+                               and print where the library is as JSON. What
+                               reads or writes a NAME runs in a second call.
+                               With --caller it uses the program's own BLAS
+                               and threads
   frugl build FILE.frugl --target web|webgpu -o DIR [--budget SIZE]
                                compile a program for a web page whose model
                                learns in the browser: the training step and
