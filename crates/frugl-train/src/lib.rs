@@ -141,6 +141,7 @@ pub use schema::{Choice, Shape};
 pub use selfcheck::{Checked, Checking, Wrong, check_program, check_step};
 pub use shelf::{Held, Shelf};
 pub use tokenizer::{Encoder, Tokenizer};
+pub use vulkan::{Timed, time_vulkan};
 
 pub use sys::{free_bytes, steady_heap, trim_heap};
 pub use weights::kept_bytes;
