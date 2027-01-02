@@ -200,7 +200,7 @@ mod tests {
             (Template::Qwen3_5 { json: false }, "\n\n", "True"),
             (Template::Qwen3_5 { json: true }, "\n\n", "true"),
             (Template::Qwen3_8, "\n\n", "true"),
-            (Template::Qwen4, "", "true"),
+            (Template::Qwen4 { identity: None }, "", "true"),
         ] {
             let reply = template.message(&want).swap_remove(1).0;
             let written = reply.strip_prefix("Sure.").unwrap();

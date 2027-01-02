@@ -49,12 +49,14 @@ tools and the order of system messages. Its thinking is turned off with
 reasoning_effort="none" and the start of a reply says that text comes next, which
 the template leaves to the model.
 Zyphra/ZAYA1.5-8B-Diffusion is in chat_golden_zaya.json, with QWEN3_CASES and
-ZAYA_CASES, about the text around a think block.
+ZAYA_CASES, about the text around a think block. Agnes-AI/Agnes-3.1-Flash is in
+chat_golden_agnes.json, with the cases and the kinds of files of Qwen 4.
 """
 
 import importlib.util
 import json
 import os
+import pathlib
 import sys
 from datetime import datetime
 from types import SimpleNamespace
@@ -648,11 +650,13 @@ class Qwen4Tokens:
 
 
 def qwen4_encoder(d):
-    spec = importlib.util.spec_from_file_location("encoding_qwen4", f"{d}/encoding_qwen4.py")
+    (path,) = pathlib.Path(d).glob("encoding_*.py")
+    spec = importlib.util.spec_from_file_location(path.stem, path)
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
-    return module.Qwen4ChatEncoder(Qwen4Tokens(d))
+    (name,) = (n for n in vars(module) if n.endswith("ChatEncoder"))
+    return getattr(module, name)(Qwen4Tokens(d))
 
 
 def mistral_spans(text, messages):
