@@ -1,1 +1,1 @@
-- `frugl new` says what you may not expect in a table: the other sheets of an Excel file, hidden rows and columns, texts that are struck out, a label such as `NULL`, letters that another program read wrongly and signs of a web page such as `&amp;`.
+- `frugl new` says what you may not expect in a table: the other sheets of an Excel file, hidden rows and columns, texts that are struck out, a label such as `NULL`, letters that another program read wrongly or lost and signs of a web page such as `&amp;`.

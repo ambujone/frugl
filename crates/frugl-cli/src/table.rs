@@ -589,8 +589,12 @@ fn read_twice(text: &str) -> Option<String> {
     let bytes: Vec<u8> = text.chars().map(byte).collect::<Option<_>>()?;
     let before = String::from_utf8(bytes).ok()?;
     // In capitals É and a quote after it look like a letter that nobody writes, so one
-    // has to be of a script that people do.
-    let usual = |c: char| matches!(c, '\u{80}'..='\u{ff}' | '\u{370}'..='\u{6ff}' | '\u{900}'..);
+    // has to be of a script that people do. `ą` is missing, as `Ä…` may be meant.
+    const LETTERS: &str = "łśżźćęńŁŹğşıİĞŞřžůťďňčČőűŐŰ";
+    let usual = |c: char| {
+        matches!(c, '\u{80}'..='\u{ff}' | '\u{370}'..='\u{6ff}' | '\u{900}'..)
+            || LETTERS.contains(c)
+    };
     before.contains(usual).then_some(before)
 }
 
@@ -598,7 +602,7 @@ fn read_twice(text: &str) -> Option<String> {
 /// nobody will type them: letters that were read wrongly and the signs of a web page.
 pub fn odd_texts<'a>(texts: impl Iterator<Item = (usize, &'a str)>) -> Vec<String> {
     const SIGNS: [&str; 6] = ["&amp;", "&lt;", "&gt;", "&quot;", "&#39;", "&nbsp;"];
-    let (mut twice, mut signs) = (Vec::new(), Vec::new());
+    let (mut twice, mut signs, mut lost) = (Vec::new(), Vec::new(), Vec::new());
     let (mut shown, mut sign) = (None, "");
     for (line, text) in texts {
         if let Some(before) = text
@@ -612,9 +616,13 @@ pub fn odd_texts<'a>(texts: impl Iterator<Item = (usize, &'a str)>) -> Vec<Strin
             signs.push(line);
             sign = found;
         }
+        if text.contains('\u{fffd}') {
+            lost.push(line);
+        }
     }
     twice.dedup();
     signs.dedup();
+    lost.dedup();
     let mut say = Vec::new();
     if let Some((now, before)) = shown {
         say.push(format!(
@@ -630,6 +638,14 @@ pub fn odd_texts<'a>(texts: impl Iterator<Item = (usize, &'a str)>) -> Vec<Strin
              texts that you will ask have none, export the file again as plain text",
             crate::job::rows_on(&signs),
             if signs.len() == 1 { "has" } else { "have" }
+        ));
+    }
+    if !lost.is_empty() {
+        say.push(format!(
+            "{} {} the sign \u{fffd}, which a program writes for a letter that it lost. Export the \
+             file again as UTF-8 from where the texts are whole",
+            crate::job::rows_on(&lost),
+            if lost.len() == 1 { "has" } else { "have" }
         ));
     }
     say
@@ -813,15 +829,27 @@ mod tests {
             "Ä",
         ];
         let say = odd_texts((2..).zip(texts));
-        // A quote after a capital letter is no fault.
-        assert!(odd_texts([(2, "LE CAFÉ” 5"), (3, "„JÄ”")].into_iter()).is_empty());
         assert!(say[0].starts_with("1 row (line 3) has letters"), "{say:?}");
+        // A quote after a capital letter is no fault.
+        assert!(odd_texts([(2, "LE CAFÉ” 5"), (3, "„JÄ”"), (4, "JÄ…")].into_iter()).is_empty());
+        for (now, before) in [("zÅ‚y", "zły"), ("iÅŸ", "iş")] {
+            let say = odd_texts([(2, now)].into_iter());
+            assert!(
+                say[0].contains(&format!("{now:?} for {before:?}")),
+                "{say:?}"
+            );
+        }
         assert!(say[0].contains("such as \"CafÃ©\" for \"Café\""), "{say:?}");
         assert!(
             say[1].contains("(line 5)") && say[1].contains("&amp;"),
             "{say:?}"
         );
         assert!(odd_texts((2..).zip(["naïve", "50 €", "Größe", "日本"])).is_empty());
+        let say = odd_texts([(2, "caf\u{fffd}"), (3, "café")].into_iter());
+        assert!(
+            say[0].starts_with("1 row (line 2) has the sign \u{fffd}"),
+            "{say:?}"
+        );
     }
 
     #[test]
