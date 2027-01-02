@@ -1346,14 +1346,15 @@ fn default(cx: &Ctx, f: &FnDecl, p: &FnParam, e: &Expr) -> Result<(), Diagnostic
         return Err(Diagnostic::new(span, msg));
     }
     resolved(cx, e)?;
-    match (
-        Lowerer::new(cx, "default", Phase::Forward).num(e)?,
-        &p.ty.kind,
-    ) {
+    let mut lw = Lowerer::new(cx, "default", Phase::Forward);
+    match (lw.num(e)?, &p.ty.kind) {
         (v @ Num::Float(_), TypeKind::Int) => Err(Diagnostic::new(
             e.span,
             format!("`{name}` is an `int`, so its default cannot be {v}"),
         )),
+        (v, TypeKind::Tensor { dtype, .. }) => lw
+            .constant(v, TensorType::scalar(*dtype), e.span)
+            .map(|_| ()),
         _ => Ok(()),
     }
 }
