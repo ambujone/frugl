@@ -10,7 +10,7 @@ use crate::folder::Columns;
 use crate::table::{self, Bad, Over, Stop};
 use crate::xlsx::Sheet;
 use frugl_train::json::{Json, quote};
-use frugl_train::{Message, Role, SEPARATORS, last_learned, other_format};
+use frugl_train::{Message, Role, SEPARATORS, last_learned, nfc, other_format};
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 
@@ -48,7 +48,7 @@ impl Row {
     pub fn new(line: usize, question: String, answer: String) -> Row {
         Row {
             line,
-            key: one_line(&question),
+            key: one_line(&nfc(&question)),
             question,
             answer,
             ..Row::default()

@@ -49,6 +49,7 @@ mod lora;
 mod modelfile;
 mod native;
 mod nfc;
+pub use nfc::nfc;
 mod nvrtc;
 mod original;
 mod own;

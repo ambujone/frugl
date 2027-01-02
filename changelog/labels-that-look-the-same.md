@@ -1,0 +1,1 @@
+- One label stays one label if you see no difference: the two ways to write é, quotes and hyphens of Word, wide Japanese letters, signs without a width, the Turkish İ and `1.0` for `1` from pandas.
