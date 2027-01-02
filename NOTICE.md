@@ -271,12 +271,13 @@ random, joined the three files and wrote the scores 1 and 0 as `happy` and `unha
 
 ## Chat templates
 
-`crates/frugl-train/tests/chat_templates` holds the chat templates of 18 models
+`crates/frugl-train/tests/chat_templates` holds the chat templates of 19 models
 on Hugging Face for a test. They are unchanged, copied from `chat_template.jinja`
 or from the field `chat_template` of `tokenizer_config.json`. They are under the
 Apache License 2.0, whose text is in `LICENSE` in that folder. The licenses of
 Qwen's models name Copyright 2024 Alibaba Cloud and Copyright 2026 Alibaba Cloud.
 
+- Agnes-AI/Agnes-3.1-Flash at `1dee682a8f3f`
 - google/gemma-4-12B-it at `43c9d014b231`
 - google/gemma-4-E2B-it at `4adf15748de9`
 - ibm-granite/granite-3.3-2b-instruct at `707f574c6205`

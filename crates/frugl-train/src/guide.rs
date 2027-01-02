@@ -765,7 +765,7 @@ mod tests {
             Template::Qwen3_5 { json: false },
             Template::Qwen3_5 { json: true },
             Template::Qwen3_8,
-            Template::Qwen4,
+            Template::Qwen4 { identity: None },
             Template::Nemotron3 {
                 trims: false,
                 keeps: false,

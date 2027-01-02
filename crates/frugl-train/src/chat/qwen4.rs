@@ -59,8 +59,15 @@ pub(super) fn own(text: &str) -> Piece {
     Piece(vec![Own(text.into())], false)
 }
 
-/// The system message of the template, which lists `tools`.
-pub(super) fn start(tools: &[String]) -> Piece {
+/// What the template `text` tells the model about itself in each chat.
+pub(super) fn identity(text: &str) -> Option<String> {
+    let (_, set) = text.split_once("{%- set identity_system = ")?;
+    super::literals(&format!("{{%{set}")).into_iter().next()
+}
+
+/// The system message of the template, which lists `tools`, and the one with
+/// `identity`.
+pub(super) fn start(identity: Option<&str>, tools: &[String]) -> Piece {
     let mut parts = vec![Own(LITERALS[0].into()), Text(format!("{MARK}off."))];
     if !tools.is_empty() {
         parts.extend([Own("\n\n".into()), Own(TOOLS_HEAD.into())]);
@@ -70,6 +77,10 @@ pub(super) fn start(tools: &[String]) -> Piece {
         parts.extend([Own(TOOLS_END.into()), Own(TOOLS_TAIL.into())]);
     }
     parts.push(Own(CLOSE.into()));
+    if let Some(text) = identity {
+        let own = |s: &str| Own(s.into());
+        parts.extend([own(LITERALS[0]), Text(text.into()), own(CLOSE)]);
+    }
     Piece(parts, false)
 }
 
@@ -118,11 +129,12 @@ pub(super) fn message(m: &Message) -> Result<Vec<Piece>, String> {
 /// The pieces of a conversation, with the start of a reply after it if
 /// `reply` is set.
 pub(super) fn render(
+    identity: Option<&str>,
     messages: &[Message],
     tools: &[String],
     reply: bool,
 ) -> Result<Vec<Piece>, String> {
-    let mut pieces = vec![start(tools)];
+    let mut pieces = vec![start(identity, tools)];
     for m in in_order(messages) {
         pieces.extend(message(m)?);
     }

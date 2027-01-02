@@ -178,8 +178,9 @@ pub enum Template {
     /// of a reply is trimmed. Every reply starts with
     /// `<|im_start|>assistant\n<think></think>`, its calls are those of Qwen
     /// 3.8 with nothing between them and the result of a tool is a message
-    /// of its own.
-    Qwen4,
+    /// of its own. `identity` is what the template of Agnes 3.1 tells each model
+    /// about itself, in a system message after that one.
+    Qwen4 { identity: Option<String> },
     /// The messages of Inkling 2 with thinking turned off. Each is
     /// `<|message_ROLE|><|content_text|>CONTENT<|end_message|>`. A system
     /// message lists the tools before all others and one sets the thinking
@@ -323,7 +324,7 @@ impl Template {
             | Template::Qwen3_8
             | Template::SmolLm3
             | Template::Nemotron3 { .. } => &["<|im_start|>", "<|im_end|>"],
-            Template::Qwen4 => &["<|im_start|>", "<|im_end|>", "<think>", "</think>"],
+            Template::Qwen4 { .. } => &["<|im_start|>", "<|im_end|>", "<think>", "</think>"],
             Template::Inkling2 => &inkling2::SPECIAL,
             Template::Olmo2 => &["<|endoftext|>"],
             Template::Zaya => &["<bos>", "<|im_start|>", "<|im_end|>"],
@@ -434,8 +435,11 @@ impl Template {
         }
         // Qwen 3.8's names an effort too, in a longer text.
         if lit(qwen4::MARK) {
-            if has("reasoning_effort != 'off'") && qwen4::LITERALS.iter().all(|s| lit(s)) {
-                return Ok(Template::Qwen4);
+            let identity = qwen4::identity(text);
+            let unread = identity.is_none() && has("identity");
+            if has("reasoning_effort != 'off'") && qwen4::LITERALS.iter().all(|s| lit(s)) && !unread
+            {
+                return Ok(Template::Qwen4 { identity });
             }
             return Err(format!(
                 "the chat template writes a reasoning effort in a way that frugl cannot write. \
@@ -623,7 +627,7 @@ impl Template {
             | Template::MiniCpm5
             | Template::Nanbeige { .. } => "<|im_start|>assistant\n<think>\n\n</think>\n\n",
             Template::Lfm3 | Template::Nemotron3 { .. } => "<|im_start|>assistant\n<think></think>",
-            Template::Qwen4 => qwen4::REPLY,
+            Template::Qwen4 { .. } => qwen4::REPLY,
             Template::Zaya => zaya::REPLY,
             Template::Inkling2 => inkling2::REPLY,
             Template::Granite3 => "<|start_of_role|>assistant<|end_of_role|>",
@@ -688,7 +692,7 @@ impl Template {
             self,
             Template::Qwen3_5 { .. }
                 | Template::Qwen3_8
-                | Template::Qwen4
+                | Template::Qwen4 { .. }
                 | Template::Qwen3Vl
                 | Template::SmolLm3
                 | Template::Mistral
@@ -710,7 +714,7 @@ impl Template {
             | Template::Qwen3_8
             | Template::SmolLm3
             | Template::Nemotron3 { .. } => "<|im_end|>\n",
-            Template::Qwen4 => qwen4::CLOSE,
+            Template::Qwen4 { .. } => qwen4::CLOSE,
             Template::Inkling2 => inkling2::CLOSE,
             Template::Granite3 => "<|end_of_text|>\n",
             Template::Olmo2 => "<|endoftext|>\n",
@@ -774,7 +778,9 @@ impl Template {
             }
             Template::Qwen3_5 { .. } => chatml(system.map(strip)),
             Template::Qwen3_8 => chatml(system.map(strip).filter(|s| !s.is_empty())),
-            Template::Qwen4 => qwen4::start(tools).text().0 + &chatml(system),
+            Template::Qwen4 { identity } => {
+                qwen4::start(identity.as_deref(), tools).text().0 + &chatml(system)
+            }
             Template::Inkling2 => {
                 let pieces = inkling2::start(system, tools);
                 pieces.iter().map(|p| p.text().0).collect()
@@ -883,7 +889,7 @@ impl Template {
             | Template::Nanbeige { .. }
             | Template::Lfm3
             | Template::Nemotron3 { .. } => (chatml(), &m.content[..]),
-            Template::Qwen4 | Template::Inkling2 => unreachable!("its messages have parts"),
+            Template::Qwen4 { .. } | Template::Inkling2 => unreachable!("its messages have parts"),
             Template::Llama3 { .. } => (
                 format!("<|start_header_id|>{}<|end_header_id|>\n\n", role.name()),
                 strip(&m.content),
@@ -1165,7 +1171,9 @@ impl Template {
         reply: bool,
     ) -> Option<Result<Vec<qwen4::Piece>, String>> {
         match self {
-            Template::Qwen4 => Some(qwen4::render(messages, tools, reply)),
+            Template::Qwen4 { identity } => {
+                Some(qwen4::render(identity.as_deref(), messages, tools, reply))
+            }
             Template::Inkling2 => Some(inkling2::render(messages, tools, reply)),
             _ => None,
         }
@@ -1174,7 +1182,7 @@ impl Template {
     /// The parts of the message `m` alone, as [`Template::parts`].
     fn apart(&self, m: &Message) -> Option<Result<Vec<qwen4::Piece>, String>> {
         match self {
-            Template::Qwen4 => Some(qwen4::message(m)),
+            Template::Qwen4 { .. } => Some(qwen4::message(m)),
             Template::Inkling2 => Some(inkling2::message(m, &[])),
             _ => None,
         }
@@ -1185,7 +1193,7 @@ impl Template {
     pub(crate) fn tags(&self) -> Option<bool> {
         match self {
             Template::Qwen3_5 { json } => Some(*json),
-            Template::Qwen3_8 | Template::Qwen4 => Some(true),
+            Template::Qwen3_8 | Template::Qwen4 { .. } => Some(true),
             Template::Nemotron3 { .. } => Some(false),
             _ => None,
         }
@@ -1198,7 +1206,7 @@ impl Template {
     /// Inkling 2, whose messages are read apart from the template.
     pub fn plain(&self, tk: &Tokenizer, role: Role, text: &str) -> String {
         match role {
-            _ if matches!(self, Template::Qwen4 | Template::Inkling2) => text.to_string(),
+            _ if matches!(self, Template::Qwen4 { .. } | Template::Inkling2) => text.to_string(),
             Role::Assistant => text.to_string(),
             Role::Tool => {
                 let result = ["<tool_response>", "</tool_response>"];
@@ -1298,7 +1306,7 @@ impl Template {
         match self {
             Template::Qwen3 | Template::Nemotron3 { .. } => Some("\n"),
             Template::Qwen3_5 { .. } | Template::Qwen3_8 => Some("\n\n"),
-            Template::Qwen4 => Some(""),
+            Template::Qwen4 { .. } => Some(""),
             _ => None,
         }
     }
@@ -2765,7 +2773,7 @@ pub(crate) mod tests {
 
     /// Conversations and what transformers made of them, written by
     /// `tests/chat_reference.py`.
-    const GOLDEN: [&str; 10] = [
+    const GOLDEN: [&str; 11] = [
         include_str!("../tests/chat_golden.json"),
         include_str!("../tests/chat_golden_2.json"),
         include_str!("../tests/chat_golden_nemotron3.json"),
@@ -2776,7 +2784,10 @@ pub(crate) mod tests {
         include_str!("../tests/chat_golden_gemma4.json"),
         include_str!("../tests/chat_golden_inkling2.json"),
         include_str!("../tests/chat_golden_zaya.json"),
+        include_str!("../tests/chat_golden_agnes.json"),
     ];
+
+    const QWEN4: Template = Template::Qwen4 { identity: None };
 
     /// The format of each model of the golden file.
     fn template_of(model: &str) -> Template {
@@ -2803,7 +2814,17 @@ pub(crate) mod tests {
             "Qwen3.5-0.8B" => Template::Qwen3_5 { json: false },
             "Qwen3.6-27B" => Template::Qwen3_5 { json: true },
             "Qwen3.8-27B" => Template::Qwen3_8,
-            "Qwen4-35B-A3B" => Template::Qwen4,
+            "Qwen4-35B-A3B" => QWEN4,
+            "Agnes-3.1-Flash" => {
+                let text = include_str!("../tests/chat_templates/Agnes-3.1-Flash.jinja");
+                let identity = qwen4::identity(text);
+                assert!(
+                    identity
+                        .as_ref()
+                        .is_some_and(|s| s.starts_with("You are Agnes 3.1"))
+                );
+                Template::Qwen4 { identity }
+            }
             "Inkling-2-Mini" => Template::Inkling2,
             "ZAYA1.5-8B-Diffusion" => Template::Zaya,
             "gemma-3-270m-it" => Template::Gemma3,
@@ -2937,7 +2958,7 @@ pub(crate) mod tests {
     #[test]
     fn writes_the_text_of_transformers() {
         let models = golden();
-        assert_eq!(models.len(), 29);
+        assert_eq!(models.len(), 30);
         for (model, cases) in models {
             let t = template_of(&model);
             for (messages, tools, reply, written) in cases {
@@ -2973,7 +2994,7 @@ pub(crate) mod tests {
                 }
                 let safe = t.tokens(&tk, &messages, &tools, reply).unwrap().0;
                 // These read every message apart from the template, replies too.
-                let apart = matches!(t, Template::Qwen4 | Template::Inkling2);
+                let apart = matches!(t, Template::Qwen4 { .. } | Template::Inkling2);
                 if !apart {
                     assert_eq!(safe, encoded(&messages, &tools, reply), "{model}");
                 }
@@ -3056,7 +3077,7 @@ pub(crate) mod tests {
 
     /// The tokens and masks of the golden file, with each model's own
     /// tokenizer.json and chat template. It needs a directory with a
-    /// directory for each model, named as in the golden file, that holds
+    /// directory for each model to check, named as in the golden file, that holds
     /// its tokenizer.json and its tokenizer_config.json or
     /// chat_template.jinja:
     ///
@@ -3065,8 +3086,14 @@ pub(crate) mod tests {
     #[ignore = "needs the tokenizers of the models, see the comment"]
     fn makes_the_tokens_of_transformers() {
         let dir = std::env::var_os("FRUGL_CHAT_DIR").expect("set FRUGL_CHAT_DIR");
+        let dir = Path::new(&dir);
+        let mut tried = 0;
         for (model, cases) in golden() {
-            let path = Path::new(&dir).join(&model).join("tokenizer.json");
+            let path = dir.join(&model).join("tokenizer.json");
+            if !path.exists() {
+                continue;
+            }
+            tried += 1;
             let tk = Tokenizer::read(&path).unwrap();
             let t = Template::find(&path, &tk).unwrap();
             assert_eq!(t, template_of(&model));
@@ -3076,6 +3103,9 @@ pub(crate) mod tests {
                 assert_eq!(ours, want, "{model}: {messages:?}");
             }
         }
+        // A folder with another name would go unnoticed.
+        assert_eq!(tried, std::fs::read_dir(dir).unwrap().count());
+        assert!(tried > 0);
     }
 
     /// The chat templates of models under the Apache license, as they
@@ -4088,12 +4118,12 @@ pub(crate) mod tests {
     /// of the template and the name of a special token is text.
     #[test]
     fn a_message_is_read_apart_from_the_template() {
-        dialog_reads(&Template::Qwen4, true);
+        dialog_reads(&QWEN4, true);
         dialog_reads(&Template::Inkling2, true);
         let tk = tokenizer(false, &[("Ċ", "Ċ")]);
         let encode = |s: &str| tk.encoder().encode(s).unwrap();
         let user = [Message::new(Role::User, "\n<think>")];
-        let (tokens, _) = Template::Qwen4.tokens(&tk, &user, &[], false).unwrap();
+        let (tokens, _) = QWEN4.tokens(&tk, &user, &[], false).unwrap();
         let start = encode("<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n");
         let head = encode("<|im_start|>user\n");
         let text = tk.encoder().encode_text("\n<think>").unwrap();

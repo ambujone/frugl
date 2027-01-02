@@ -4996,7 +4996,7 @@ mod tests {
             (Template::Qwen3, "\n", json),
             (qwen3_5, "\n\n", tags),
             (Template::Qwen3_8, "\n\n", tags),
-            (Template::Qwen4, "", tags),
+            (Template::Qwen4 { identity: None }, "", tags),
             (
                 Template::Nemotron3 {
                     trims: false,
