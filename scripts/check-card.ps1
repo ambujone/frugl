@@ -1,13 +1,14 @@
 <#
-Checks in five minutes that frugl trains right on the graphics card of a
-Windows PC. In PowerShell, in the unzipped folder of frugl:
+Checks in at most ten minutes that frugl trains right on the graphics card of a
+Windows PC, and times a step on the card and on the processor. In PowerShell, in the unzipped folder of frugl:
 
   powershell -ExecutionPolicy Bypass -File check-card.ps1
 
 It needs nothing but the driver of the card, downloads nothing and sends
 nothing. It trains three small models on the card and in frugl's interpreter and
 compares every loss. One of them has 2.2 GiB of memory, more than some drivers
-give in one piece. With -Chat it also downloads Qwen3-0.6B (1.5 GB) and
+give in one piece. Then it trains one of 12.6M params on the card and on the
+processor. It ends with a few lines to paste into an issue. With -Chat it also downloads Qwen3-0.6B (1.5 GB) and
 compares an answer of 30 tokens with the one of the processor.
 In a clone of the repo it takes target\release\frugl.exe. -Frugl names another.
 Every command stops at its limit.
@@ -70,14 +71,14 @@ function Run($seconds, $name, $words, $asked = '') {
   return $false
 }
 
-# Every loss has to be within 1e-4 of the interpreter's, relative to it. The
-# interpreter runs $program or, if it has not the memory for it, $same.
-function Losses($name, $program, $steps, $same = $program) {
-  $all = foreach ($backend in 'vulkan', 'interp') {
+# Every loss has to be within 1e-4 of the one of $with, which is the interpreter,
+# relative to it. It runs $program or, if it has not the memory for it, $same.
+function Losses($name, $program, $steps, $same = $program, $with = 'interp') {
+  $all = foreach ($backend in 'vulkan', $with) {
     $log = Join-Path $out "$name-$backend.log"
     $words = 'train', $program, '--backend', $backend, '--steps', $steps, '--log', $log
     $program = $same
-    if (-not (Run 90 "$name-$backend" $words)) { return }
+    if (-not (Run 70 "$name-$backend" $words)) { return }
     , @(Get-Content $log | ForEach-Object { ($_ | ConvertFrom-Json).loss })
   }
   $worst = 0.0
@@ -88,8 +89,24 @@ function Losses($name, $program, $steps, $same = $program) {
     if ($null -ne $card -and $null -ne $right) { $off = [Math]::Abs(($card - $right) / $right) }
     if (-not ($off -le $worst)) { $worst = $off }
   }
-  $text = '{0}: {1} losses, the furthest is {2:0.0e+0} from the interpreter''s (at most 1e-4)' -f $name, $steps, $worst
+  $text = '{0}: {1} losses, the furthest is {2:0.0e+0} from the one of --backend {3} (at most 1e-4)' -f $name, $steps, $worst, $with
   if ($worst -lt 1e-4) { Say PASS $text } else { Say FAIL $text; $script:bad = $true }
+}
+
+# What multiplies the matrices in the run $name.
+function Gemm($name) {
+  Get-Content (Join-Path $out "$name.txt"), (Join-Path $out "$name.err") -ErrorAction SilentlyContinue |
+    Where-Object { $_ -match 'step .*GEMM: (.*)' } | ForEach-Object { $Matches[1] }
+}
+
+# The time of a step in the second half of a run.
+function Step($name) {
+  $log = Join-Path $out "$name.log"
+  if (-not (Test-Path $log)) { return 'not measured' }
+  $at = @(Get-Content $log | ForEach-Object { ($_ | ConvertFrom-Json).seconds })
+  if ($at.Count -lt 2) { return 'not measured' }
+  $half = [Math]::Floor($at.Count / 2)
+  '{0:0.0} ms a step' -f (($at[-1] - $at[$half - 1]) * 1000 / ($at.Count - $half))
 }
 
 Say '' "$(& $Frugl --version), $([Environment]::OSVersion.VersionString)"
@@ -97,12 +114,15 @@ if (Get-Command Get-CimInstance -ErrorAction SilentlyContinue) {
   Get-CimInstance Win32_VideoController | ForEach-Object { Say '' "found: $($_.Name), driver $($_.DriverVersion)" }
 }
 Losses tiny examples/tiny/tiny.frugl 50
-$said = Get-Content (Join-Path $out 'tiny-vulkan.txt'), (Join-Path $out 'tiny-vulkan.err')
-$card = $said | Where-Object { $_ -match '^Vulkan step compiled.*GEMM: (.*)' } | ForEach-Object { $Matches[1] }
-if (-not $card) { $card = 'none' }
+$card = Gemm 'tiny-vulkan'
+if (-not $card) { $card = 'none, driver none' }
 Say '' "the card: $card"
 $where = ''
-if ("$card" -match 'llvmpipe|SwiftShader|Basic Render') { $where = ', on a driver for the processor and NOT on a card' }
+$steps = 20
+if ("$card" -match 'llvmpipe|SwiftShader|Basic Render') {
+  $where = ', on a driver for the processor and NOT on a card'
+  $steps = 6
+}
 Losses names examples/names/names.frugl 5
 # The tiny model with a frozen table of ones in front, whose size changes no loss.
 Copy-Item (Join-Path $home_ 'examples/tiny/*.txt') $out
@@ -114,6 +134,14 @@ foreach ($rows in 36000000, 32) {
   Set-Content -Encoding Ascii (Join-Path $out "large-$rows.frugl") "const ROWS = $rows;`n$text"
 }
 Losses large (Join-Path $out 'large-36000000.frugl') 10 (Join-Path $out 'large-32.frugl')
+# The tiny model with more and wider layers and longer pieces of text.
+$text = $tiny.Replace('maxT = 16;', 'maxT = 128;').Replace(' T = 16;', ' T = 128;')
+$text = $text.Replace('const C = 32;', 'const C = 512;').Replace(' L = 2;', ' L = 4;')
+$text = $text.Replace('NH = 4;', 'NH = 8;').Replace('lr = 3e-3', 'lr = 1e-4')
+$text = $text -replace '(?m)^  (eval|budget|allow) .*$', ''
+$time = Join-Path $out 'time.frugl'
+Set-Content -Encoding Ascii $time $text
+Losses time $time $steps $time c
 if ($Chat) {
   $ask = 'chat', 'Qwen/Qwen3-0.6B', '--weights', 'q4', '--temperature', '0', '--tokens', '30', '--backend'
   $question = 'Write a Python function that adds two numbers.'
@@ -125,7 +153,27 @@ if ($Chat) {
   }
 }
 Write-Host
-if ($script:bad) { Say FAIL "see $out" }
-else { Say PASS "all of it in $([int]$clock.Elapsed.TotalSeconds) s$where" }
-Write-Host "This script sent nothing. Please attach $report to an issue: https://github.com/ambujone/frugl/issues"
+$right = 'right'
+if ($script:bad) {
+  # The folder has the name of the user in it, so it is not in the report.
+  Write-Host "FAIL see $out"
+  $failed = Get-Content $report | Where-Object { $_ -cmatch '^FAIL ([a-z]+)' } | ForEach-Object { $Matches[1] }
+  $right = "FAILED: $(($failed | Sort-Object -Unique) -join ' ')"
+} else { Say PASS "all of it in $([int]$clock.Elapsed.TotalSeconds) s$where" }
+$processor = "$env:PROCESSOR_ARCHITECTURE"
+if (Get-Command Get-CimInstance -ErrorAction SilentlyContinue) {
+  $processor = @(Get-CimInstance Win32_Processor)[0].Name.Trim()
+}
+$name, $driver = "$card" -split ', driver ', 2
+Write-Host @"
+
+This script sent nothing. Please paste these lines into https://github.com/ambujone/frugl/issues/new
+
+card: $name
+driver: $driver
+losses: $right
+step on the card: $(Step time-vulkan)
+step on the processor: $(Step time-c), $([Environment]::ProcessorCount) threads of $processor, $(Gemm time-c)
+with: $(& $Frugl --version), $([Environment]::OSVersion.VersionString)
+"@
 exit [int]$script:bad

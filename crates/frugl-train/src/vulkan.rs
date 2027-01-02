@@ -288,6 +288,28 @@ struct Properties2 {
     properties: Properties,
 }
 
+/// `VkPhysicalDeviceDriverProperties`.
+#[repr(C)]
+struct Driver {
+    kind: u32,
+    next: *const c_void,
+    id: u32,
+    name: [u8; 256],
+    info: [u8; 256],
+    conformance: [u8; 4],
+}
+
+impl Driver {
+    /// Its name and its version, as `radv, Mesa 25.2.8`.
+    fn describe(&self) -> String {
+        let text = |bytes: &[u8]| {
+            let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+            String::from_utf8_lossy(&bytes[..end]).into_owned()
+        };
+        format!("{}, {}", text(&self.name), text(&self.info))
+    }
+}
+
 impl Properties {
     fn api(&self) -> u32 {
         self.0[0]
@@ -324,6 +346,8 @@ const ADDRESSED: u32 = 0x20000;
 /// The graphics card.
 pub struct Card {
     pub name: String,
+    /// The name and the version of its driver.
+    pub driver: String,
     device: Object,
     f: OfDevice,
     /// The most bytes of an arena.
@@ -568,12 +592,20 @@ impl Card {
                 next: null(),
                 buffer: u64::MAX,
             };
-            let mut limits = vk::Maintenance3Properties {
-                kind: 1000168000,
+            let mut driver = Driver {
+                kind: 1000196000,
                 next: match p.api() >= 1 << 22 | 3 << 12 {
                     true => (&raw mut largest).cast(),
                     false => null(),
                 },
+                id: 0,
+                name: [0; 256],
+                info: [0; 256],
+                conformance: [0; 4],
+            };
+            let mut limits = vk::Maintenance3Properties {
+                kind: 1000168000,
+                next: (&raw mut driver).cast(),
                 set_descriptors: 0,
                 allocation: 0,
             };
@@ -649,6 +681,7 @@ impl Card {
             let own = (heaps.iter().filter(|h| integrated || h.flags & 1 != 0)).map(|h| h.size);
             let mut card = Card {
                 name: p.name(),
+                driver: driver.describe(),
                 device,
                 f,
                 // A kernel counts words with 31 bits.

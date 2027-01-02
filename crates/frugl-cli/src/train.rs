@@ -1847,7 +1847,10 @@ fn train_with(
                 Device::Metal if c.gemm == GemmLib::Portable => "Metal reference".into(),
                 Device::Metal if o.gemm == Some(frugl_train::GemmKernel::Mps) => "Metal MPS".into(),
                 Device::Metal => "Metal tiled".into(),
-                Device::Vulkan => frugl_train::check_vulkan()?.name.clone(),
+                Device::Vulkan => {
+                    let card = frugl_train::check_vulkan()?;
+                    format!("{}, driver {}", card.name, card.driver)
+                }
                 _ => c.gemm.describe(),
             };
             // Evaluation and sampling run in the step's arena and may need

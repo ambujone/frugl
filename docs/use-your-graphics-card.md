@@ -108,8 +108,9 @@ frugl names the card before it starts. If you have two, it takes the one that is
 It has run on an NVIDIA T4 and on Mesa's Vulkan driver for the processor. On both the losses of 50 steps of
 `examples/tiny` were within 1.1e-6 of the interpreter's, relative to them. AMD and Intel cards are untested. Be the
 first to check yours. Run this after
-`git clone --depth 1 https://github.com/ambujone/frugl && cd frugl` and send what it prints as an
-[issue](https://github.com/ambujone/frugl/issues). It takes five minutes after the build:
+`git clone --depth 1 https://github.com/ambujone/frugl && cd frugl`. It compares the losses, times a step on your card
+and on your processor and ends with a few lines to paste into an [issue](https://github.com/ambujone/frugl/issues). It
+takes at most ten minutes after the build and downloads 1.1 MB of text:
 
 ```
 scripts/check-card.sh
