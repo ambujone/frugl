@@ -76,10 +76,11 @@ frugl train my-loss
 
 **12 training methods from papers of October to December 2026 were written in frugl at a small size. Each gave the
 first losses of its PyTorch code within 0.00001.** Most papers add three things to a loss: a value that stays from step to step, a second optimizer
-and numbers to watch. Try it on a tiny GPT that keeps the average of its weights, in the
-[folder `examples`](install.md#get-the-examples):
+and numbers to watch. This [needs the newest code](install.md#the-newest-code). Try it on a tiny GPT that keeps the
+average of its weights:
 
 ```sh
+git clone --depth 1 https://github.com/ambujone/frugl && cd frugl
 frugl train examples/teacher/teacher.frugl --save teacher.ck
 ```
 
