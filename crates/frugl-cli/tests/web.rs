@@ -471,6 +471,11 @@ fn what_the_target_cannot_do_is_an_error() {
     for (from, to, error) in [
         ("steps 100;", "steps 100; accumulate 2;", "`accumulate`"),
         ("batch.tgt))", "batch.tgt) * batch.adv)", "`batch.adv`"),
+        (
+            "steps 100;",
+            "steps 100; state usual: f32 = zeros; let x = mean(model.wte[batch.idx]); update usual = 0.9 * usual + 0.1 * x;",
+            "`state`",
+        ),
     ] {
         std::fs::write(&p, plain.replace(from, to)).unwrap();
         let out = build(&p, &dir.0);

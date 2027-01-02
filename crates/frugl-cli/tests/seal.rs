@@ -925,3 +925,15 @@ fn the_kill_test_grader_finds_each_shortcut() {
     assert!(out.status.success(), "{err}");
     assert!(err.contains("Ran 15 tests"), "{err}");
 }
+
+/// The rules count the compute of one graph, so no more of it hides in another.
+#[test]
+fn a_step_of_several_graphs_is_refused() {
+    let d = Dir::new("graphs");
+    d.no_data();
+    let state = "steps     200;\n  state ema = model;\n  update ema = 0.9 * ema + 0.1 * model;";
+    let src = BASELINE.replace("steps     200;", state);
+    let p = d.write("p.frugl", &src.replace(", store int8 for optimizer", ""));
+    let e = d.refused(&p, &["--steps", "4"], "more than one graph in a step");
+    assert!(e.contains("p.frugl:"), "{e}");
+}
