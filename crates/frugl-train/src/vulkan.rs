@@ -13,7 +13,7 @@
 
 use crate::sys;
 use frugl_codegen_wgsl::spirv::BLOCKS;
-use frugl_codegen_wgsl::{Dispatch, prelude, spirv};
+use frugl_codegen_wgsl::{Dispatch, Wgsl, describe, prelude, spirv};
 use frugl_ir::DType;
 use frugl_sched::{KernelProgram, Layout};
 use std::ffi::{c_char, c_void};
@@ -32,6 +32,16 @@ const TABLES: usize = 8 << 20;
 /// card that works on one for more than a few seconds, and the screen stands
 /// still meanwhile. A card with 1 TFLOPS takes 4 ms for this.
 const AT_ONCE: u64 = 1 << 31;
+
+/// The most turns of loops that invocations take one after another in one
+/// submission, unless one kernel has more. A turn waits for memory, which takes
+/// a card about 100 ns, so this is 0.2 s.
+const TURNS_AT_ONCE: u64 = 1 << 21;
+
+/// The most turns of one invocation, which no submission can split. Windows
+/// resets a card that works on one for two seconds, which these take even at
+/// 15 ns a turn.
+const MOST_TURNS: u64 = 1 << 27;
 
 /// The most bytes of one buffer of an arena. A driver may count the bytes from
 /// the start of a buffer with 32 bits, with or without a sign.
@@ -680,6 +690,53 @@ impl Card {
         }
     }
 
+    /// Fails if the card has no room for an arena of `bytes`.
+    fn fits(&self, bytes: u64) -> Result<(), String> {
+        let fmt = frugl_plan::fmt_bytes;
+        if bytes > self.range {
+            return Err(format!(
+                "the program takes {} and --backend vulkan runs at most {}: take a smaller \
+                 `budget` or --context",
+                fmt(bytes),
+                fmt(self.range)
+            ));
+        }
+        // Windows may give more than the card has, and moves it back and forth.
+        if !self.integrated && bytes > self.memory {
+            return Err(format!(
+                "the program takes {} and {} has {}: take a smaller `budget` or --context",
+                fmt(bytes),
+                self.name,
+                fmt(self.memory)
+            ));
+        }
+        Ok(())
+    }
+
+    /// The kernels of `p`, or why the card cannot run them.
+    fn emit(&self, p: &KernelProgram, layout: &Layout) -> Result<Wgsl, String> {
+        // A kernel counts the elements of a tensor with 31 bits. The words of
+        // the others are few enough in an arena of `card.range` bytes.
+        let long = |b: &&frugl_sched::Buffer| b.elems > i32::MAX as usize && b.dtype.bytes(4) < 16;
+        if let Some(b) = p.buffers.iter().find(long) {
+            return Err(format!(
+                "`{}` has {} values and --backend vulkan reads at most {} of one tensor: write it \
+                 as two params",
+                b.name,
+                b.elems,
+                i32::MAX
+            ));
+        }
+        let gpu = frugl_codegen_wgsl::emit(p, layout);
+        // The driver compiles for a minute, so what cannot run ends here.
+        self.fits(gpu.bytes)?;
+        let long = gpu.kernels.iter().position(|d| d.turns > MOST_TURNS);
+        if let Some(k) = long.filter(|_| !self.processor) {
+            return Err(too_long(&describe(p, layout)[k], gpu.kernels[k].turns));
+        }
+        Ok(gpu)
+    }
+
     fn lock(&self) -> MutexGuard<'_, Queue> {
         self.queue.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -876,24 +933,7 @@ impl Memory {
     fn in_blocks(bytes: usize, block: u64) -> Result<Memory, String> {
         let card = card()?;
         let bytes = (bytes as u64).next_multiple_of(16);
-        let fmt = frugl_plan::fmt_bytes;
-        if bytes > card.range {
-            return Err(format!(
-                "the program takes {} and --backend vulkan runs at most {}: take a smaller \
-                 `budget` or --context",
-                fmt(bytes),
-                fmt(card.range)
-            ));
-        }
-        // Windows may give more than the card has, and moves it back and forth.
-        if !card.integrated && bytes > card.memory {
-            return Err(format!(
-                "the program takes {} and {} has {}: take a smaller `budget` or --context",
-                fmt(bytes),
-                card.name,
-                fmt(card.memory)
-            ));
-        }
+        card.fits(bytes)?;
         let mut m = Memory {
             card,
             bytes,
@@ -906,7 +946,7 @@ impl Memory {
         let kinds: &[u32] = if card.integrated { &[1, 0] } else { &[1] };
         for start in (0..bytes).step_by(block as usize) {
             let size = block.min(bytes - start);
-            let what = format!("{} of memory", fmt(bytes));
+            let what = format!("{} of memory", frugl_plan::fmt_bytes(bytes));
             let (buffer, memory) = card.buffer(size, ADDRESSED | 0x3, kinds, &what)?;
             let info = vk::BufferDeviceAddressInfo {
                 kind: 1000244001,
@@ -1137,7 +1177,11 @@ impl Card {
             at = end;
         }
         if at + n > TABLES {
-            return Err("internal error: the kernels of the models are too many".into());
+            return Err(
+                "the models of this run have more kernels than --backend vulkan starts: leave it \
+                 out to run on the processor"
+                    .into(),
+            );
         }
         taken.push((at, at + n));
         taken.sort_unstable();
@@ -1179,12 +1223,13 @@ impl Programs {
         models: &[(&'static str, &KernelProgram, &Layout)],
         threads: usize,
     ) -> Result<Programs, String> {
-        let program = |&(name, p, layout): &(_, _, _)| {
-            Ok((name, Program::new(p, layout, threads, card()?.block)?))
-        };
-        models
-            .iter()
-            .map(program)
+        let card = card()?;
+        // The driver compiles the first one only if the card can run them all.
+        let all = (models.iter())
+            .map(|&(name, p, layout)| Ok((name, p, card.emit(p, layout)?)))
+            .collect::<Result<Vec<_>, String>>()?;
+        (all.into_iter())
+            .map(|(name, p, gpu)| Ok((name, Program::compile(p, gpu, threads, card.block)?)))
             .collect::<Result<_, _>>()
             .map(Programs)
     }
@@ -1208,7 +1253,7 @@ struct Part {
 /// card with at most `groups` workgroups along an axis.
 fn parts(kernels: &[Dispatch], groups: usize) -> Vec<Vec<Part>> {
     let mut all = vec![Vec::new()];
-    let mut work = 0;
+    let (mut work, mut turns) = (0, 0);
     for (kernel, d) in kernels.iter().enumerate() {
         let n = d.workgroups.max(1);
         // A row has the groups of one submission, or more if the card
@@ -1221,11 +1266,12 @@ fn parts(kernels: &[Dispatch], groups: usize) -> Vec<Vec<Part>> {
         for first in (0..y).step_by(at_once) {
             let rows = at_once.min(y - first);
             let more = each * (x * rows) as u64;
-            if work > 0 && work + more > AT_ONCE {
+            if work > 0 && (work + more > AT_ONCE || turns + d.turns > TURNS_AT_ONCE) {
                 all.push(Vec::new());
-                work = 0;
+                (work, turns) = (0, 0);
             }
             work += more;
+            turns += d.turns;
             let part = Part {
                 kernel,
                 x,
@@ -1238,6 +1284,15 @@ fn parts(kernels: &[Dispatch], groups: usize) -> Vec<Vec<Part>> {
     all
 }
 
+/// The error of a kernel that the driver would stop.
+fn too_long(what: &str, turns: u64) -> String {
+    format!(
+        "`{what}` is a loop of {turns} turns in a row and --backend vulkan runs at most \
+         {MOST_TURNS}, since a driver resets a card that works on one for two seconds: take a \
+         smaller --context or batch, or leave out --backend vulkan to run on the processor"
+    )
+}
+
 impl Program {
     /// The program `p` for an arena in blocks of `block` bytes.
     fn new(
@@ -1247,19 +1302,17 @@ impl Program {
         block: u64,
     ) -> Result<Program, String> {
         let card = card()?;
-        // A kernel counts the elements of a tensor with 31 bits. The words of
-        // the others are few enough in an arena of `card.range` bytes.
-        let long = |b: &&frugl_sched::Buffer| b.elems > i32::MAX as usize && b.dtype.bytes(4) < 16;
-        if let Some(b) = p.buffers.iter().find(long) {
-            return Err(format!(
-                "`{}` has {} values and --backend vulkan reads at most {} of one tensor: write it \
-                 as two params",
-                b.name,
-                b.elems,
-                i32::MAX
-            ));
-        }
-        let gpu = frugl_codegen_wgsl::emit(p, layout);
+        Program::compile(p, card.emit(p, layout)?, threads, block)
+    }
+
+    /// The same with the kernels `gpu` of `p`.
+    fn compile(
+        p: &KernelProgram,
+        gpu: Wgsl,
+        threads: usize,
+        block: u64,
+    ) -> Result<Program, String> {
+        let card = card()?;
         let slots = gpu.kernels.iter().map(|k| k.at.len().div_ceil(4)).max();
         let slots = slots.unwrap_or(1).max(1);
         if slots > MOST_SLOTS {
@@ -1546,7 +1599,7 @@ pub fn time_vulkan(
     check("clock", unsafe {
         (f.create_stamps)(device, &info, null(), &mut pool)
     })?;
-    let what = frugl_codegen_wgsl::describe(p, layout);
+    let what = describe(p, layout);
     let mut kernels: Vec<_> = what.into_iter().map(|w| (w, 0.0)).collect();
     let mut watched = || {
         let r = program.record(&memory, &parts, pool)?;

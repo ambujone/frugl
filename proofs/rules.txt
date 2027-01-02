@@ -795,7 +795,7 @@ no-rewrite
   code: crates/frugl-codegen-cuda/src/lib.rs stores wide_bytes
   code: crates/frugl-codegen-metal/src/lib.rs columns describe emit emit_with groups inner launch
   code: crates/frugl-codegen-metal/src/lib.rs launches placement scatters
-  code: crates/frugl-codegen-wgsl/src/lib.rs describe emit inner launch prelude scatters workgroups
+  code: crates/frugl-codegen-wgsl/src/lib.rs describe emit inner launch prelude scatters turns workgroups
   code: crates/frugl-codegen-cuda/src/lib.rs free_slot hash
   code: crates/frugl-plan/src/bound.rs close of
   code: crates/frugl-plan/src/fit.rs drop fit_with learn loaded_bytes look no_larger transient up_to

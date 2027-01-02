@@ -325,6 +325,43 @@ fn copies_go_over_the_edges_of_blocks() {
     assert_eq!(got, want);
 }
 
+/// A plan that the card cannot run ends before the driver compiles it, which
+/// takes a minute, with what to change.
+#[test]
+fn a_plan_that_is_too_large_ends_at_once() {
+    if !can_run() {
+        return;
+    }
+    let case = one_step("large", products(DType::F32, &[4], &[4], &[4]));
+    let (_, mut p) = scheduled(&case);
+    let first = p.persistent[0];
+    p.buffers[first.index()].elems = 3 << 32;
+    let layout = frugl_plan::plan(&p).layout;
+    let Err(e) = Program::new(&p, &layout, 1, 1 << 30) else {
+        panic!("it compiled");
+    };
+    assert!(e.contains("runs at most") && e.contains("`budget`"), "{e}");
+}
+
+/// Kernels whose loops take long share no submission, however little work they
+/// are for the whole card.
+#[test]
+fn long_loops_do_not_add_up() {
+    let kernel = |turns| Dispatch {
+        pipeline: 0,
+        workgroups: 1,
+        work: 64,
+        turns,
+        at: Vec::new(),
+    };
+    let sizes = [1, TURNS_AT_ONCE / 2, TURNS_AT_ONCE / 2, 3, MOST_TURNS, 1, 1];
+    let parts = parts(&sizes.map(kernel), 65535);
+    let of: Vec<Vec<usize>> = (parts.iter())
+        .map(|all| all.iter().map(|p| p.kernel).collect())
+        .collect();
+    assert_eq!(of, [vec![0, 1], vec![2, 3], vec![4], vec![5, 6]]);
+}
+
 /// Each group of each kernel runs once and no submission has too much work.
 #[test]
 fn parts_cover_every_group_once() {
@@ -332,6 +369,7 @@ fn parts_cover_every_group_once() {
         pipeline: 0,
         workgroups,
         work,
+        turns: 1,
         at: Vec::new(),
     };
     let kernels = [
