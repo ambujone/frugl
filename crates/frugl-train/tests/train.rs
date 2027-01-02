@@ -380,7 +380,10 @@ fn bad_checkpoints_are_rejected() {
     wrong.params.push(ck.params[0].clone());
     wrong.params.last_mut().unwrap().name = "other".into();
     let e = t.restore::<f32>(wrong).err().unwrap();
-    assert!(e.contains("params the program does not"), "{e}");
+    assert!(
+        e.contains("the checkpoint has `other`, which is no param of the program"),
+        "{e}"
+    );
 
     let mut wrong = ck;
     wrong.vocab.as_mut().unwrap().chars.pop();

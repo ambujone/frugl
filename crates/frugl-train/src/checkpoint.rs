@@ -87,6 +87,7 @@ use crate::hf::{Rounded, Small, other_part};
 use crate::learned::{BASE_KEY, Base, BaseHash, Frozen, STEP_KEY, places};
 use crate::lora::{ReadParam, Update, merged};
 use crate::native::{Fnv, in_parallel};
+use crate::parts::is_own;
 use crate::quantized;
 use crate::safetensors::{
     self, Out, SafeTensors, TensorInfo, Values, bf16_to_f32, is_index, is_safetensors,
@@ -342,6 +343,8 @@ pub struct Params {
     seen: HashMap<String, Vec<f32>>,
     /// The hashes that need those values.
     hashes: Vec<LateHash>,
+    /// The states of the `train` block that a checkpoint holds beside them.
+    states: Option<Box<Params>>,
 }
 
 /// A hash that [`Params::bring`] sets: that of each of these params, given
@@ -388,6 +391,7 @@ impl From<Vec<Saved>> for Params {
             files: None,
             seen: HashMap::new(),
             hashes: Vec::new(),
+            states: None,
         }
     }
 }
@@ -424,6 +428,7 @@ impl Params {
             files: None,
             seen: HashMap::new(),
             hashes: Vec::new(),
+            states: None,
         })
     }
 
@@ -493,6 +498,37 @@ impl Params {
         Ok(out)
     }
 
+    /// As [`Params::read`], with the states that a checkpoint holds after them.
+    pub fn read_all(mut self) -> Result<Vec<Saved>, String> {
+        let states = self.states.take();
+        let mut all = self.read()?;
+        if let Some(states) = states {
+            all.extend(states.read()?);
+        }
+        Ok(all)
+    }
+
+    /// Whether they come with the state `name` of the `train` block.
+    pub(crate) fn has_state(&self, name: &str) -> bool {
+        let beside = self.states.as_ref().and_then(|s| s.shape(name));
+        beside.or_else(|| self.shape(name)).is_some()
+    }
+
+    /// Takes the state `name` of the `train` block, from the states of a
+    /// checkpoint or from a file of weights that holds it among them.
+    pub(crate) fn take_state(
+        &mut self,
+        name: &str,
+        shape: &[usize],
+    ) -> Result<Option<Param<'_>>, String> {
+        let beside = (self.states.as_deref()).is_some_and(|s| s.shape(name).is_some());
+        let from = match beside {
+            true => self.states.as_mut().expect("it holds the state"),
+            false => self,
+        };
+        from.take("state", name, shape)
+    }
+
     /// Adds to `key` what the params are made from and gives the bytes of it.
     /// `None` if some are not in files, or are rounded on their way from them.
     pub(crate) fn made_from(&self, key: &mut Fnv) -> Option<u64> {
@@ -532,6 +568,7 @@ impl Params {
         self.multimodal |= more.multimodal;
         self.files = self.files.take().or(more.files);
         self.hashes.extend(more.hashes);
+        self.states = self.states.take().or(more.states);
     }
 
     /// The bytes to download, and those of the largest file.
@@ -963,7 +1000,7 @@ impl Params {
 
     /// Takes the param `name`, which must be there and have `shape`.
     pub(crate) fn need(&mut self, name: &str, shape: &[usize]) -> Result<Param<'_>, String> {
-        (self.take("param", name, shape)?)
+        (self.take_state(name, shape)?)
             .ok_or_else(|| format!("the model file has no param `{name}`"))
     }
 }
@@ -1742,7 +1779,22 @@ impl Trainer {
             (Persistent::State(i), states) => {
                 let name = &g.states[i as usize].name;
                 let Some(saved) = states.as_mut().filter(|_| !is_sum(&g.states[i as usize])) else {
-                    return initial(name, ty, init);
+                    // A file of weights may hold a `state` of the program too, as
+                    // the running means of a batch norm.
+                    let held = is_own(name) || self.is_copy(i);
+                    start.params_used += usize::from(held && start.params.shape(name).is_some());
+                    let own = match held {
+                        true => start.params.take_state(name, &ty.shape)?,
+                        false => None,
+                    };
+                    let Some(x) = own else {
+                        // As a param that the file does not hold.
+                        let seed = param_seed(start.seed.unwrap_or(0), name);
+                        return Ok(init_tensor(ty, init, seed));
+                    };
+                    let x = x.into_data()?.into_f32();
+                    let x = x.into_iter().map(|x| F::from_f64(x as f64)).collect();
+                    return Ok(Tensor::new(ty.shape.clone(), round_values(ty.dtype, x)));
                 };
                 if let Some((k, true)) = stored {
                     let s = start.scales[k].take().expect("codes come before scales");
@@ -1816,7 +1868,20 @@ impl Trainer {
     /// after [`Trainer::start_value`] gave every tensor.
     pub(crate) fn finish_start(&self, start: &Start) -> Result<(), String> {
         if start.params.len() != start.params_used {
-            return Err("the checkpoint has params the program does not".into());
+            let params = self.step.params.iter().map(|p| &p.name);
+            let own: Vec<_> = (params.chain(self.step.states.iter().map(|s| &s.name))).collect();
+            let mut more = start.params.names();
+            more.retain(|n| !own.iter().any(|o| o == n));
+            return Err(match more.first() {
+                Some(name) => format!(
+                    "the checkpoint has `{name}`, which is no param of the program{}",
+                    match more.len() {
+                        1 => String::new(),
+                        n => format!(", and {} more such tensors", n - 1),
+                    }
+                ),
+                None => "the checkpoint has params the program does not".into(),
+            });
         }
         let sums = self.step.states.iter().filter(|s| is_sum(s));
         if let Some(states) = &start.states
@@ -1891,7 +1956,14 @@ impl Trainer {
                 "not a frugl checkpoint, an llm.c GPT-2 model file or a safetensors file".into(),
             ));
         }
-        Ok(self.open_params(path)?.params)
+        let ck = self.open_params(path)?;
+        let (mut params, mut states) = (ck.params, ck.states);
+        states.retain(|name| {
+            let at = self.step.states.iter().position(|s| s.name == name);
+            at.is_some_and(|i| is_own(name) || self.is_copy(i as u32))
+        });
+        params.states = Some(Box::new(states));
+        Ok(params)
     }
 
     /// The checkpoint at `path`, for a run that goes on where the one that
@@ -2305,6 +2377,16 @@ impl Trainer {
                 out.push(param);
             }
         }
+        for s in self.own_states() {
+            if let Some(t) = st.get(&s.name).filter(|t| t.shape == s.ty.shape) {
+                used += 1;
+                out.push(FileParam {
+                    name: s.name.clone(),
+                    shape: t.shape.clone(),
+                    tensors: vec![t.clone()],
+                });
+            }
+        }
         if used != st.tensors.len() {
             let names: std::collections::HashSet<&str> = (tensors.iter().flat_map(|t| &t.0))
                 .map(String::as_str)
@@ -2426,7 +2508,44 @@ impl Trainer {
         Ok(out)
     }
 
-    /// Writes the root params of `params`, which must be the program's, to
+    /// The params of the checkpoint at `path` with the states that the program
+    /// declares by their type. With `copy` each param that the state `copy` is a
+    /// copy of has the value of the copy.
+    pub fn load_states(&self, path: &Path, copy: Option<&str>) -> Result<Vec<Saved>, String> {
+        let mut params = self.load_from(path)?;
+        let declared = self.own_states().next().is_some();
+        // A file of weights has those that it holds among its params.
+        let states = match (copy, self.open_checkpoint(path)) {
+            _ if copy.is_none() && !declared => return Ok(params),
+            (_, Ok(ck)) => ck.states.read()?,
+            (None, Err(_)) => return Ok(params),
+            (Some(_), Err(e)) => return Err(e),
+        };
+        let mut found = false;
+        for s in states {
+            match (s.name.split_once('.'), copy) {
+                (Some((of, param)), Some(copy)) if of == copy => {
+                    let p = params.iter_mut().find(|p| p.name == param);
+                    *p.ok_or_else(|| format!("no param `{param}`"))? = Saved {
+                        name: param.to_string(),
+                        ..s
+                    };
+                    found = true;
+                }
+                (None, _) if is_own(&s.name) => params.push(s),
+                _ => {}
+            }
+        }
+        match copy {
+            Some(copy) if !found => Err(format!(
+                "the program has no copy of its params `{copy}`, such as `state {copy} = model;`"
+            )),
+            _ => Ok(params),
+        }
+    }
+
+    /// Writes the root params of `params`, which must be the program's, and
+    /// the states that it declares to
     /// a safetensors file: under the names they give with `from` or else
     /// their own, or with `hf_gpt2` as a Hugging Face GPT-2 model file
     /// without the padded rows of `wte`.
@@ -2439,7 +2558,19 @@ impl Trainer {
         self.whole_in_params()?;
         let mine = self.own_params(params)?;
         if !hf_gpt2 {
-            return self.write_named(path, &mine, &[], DType::F32);
+            let read = |p: usize, range| Ok(mine[p].data.part(range));
+            let mut tensors = self.named_tensors(&read, &[], None, true);
+            for s in self.own_states() {
+                let Some(s) = params.iter().find(|p| p.name == s.name) else {
+                    continue;
+                };
+                tensors.push(Out {
+                    name: s.name.clone(),
+                    shape: s.shape.clone(),
+                    data: Box::new(move || Ok(s.data.to_f32())),
+                });
+            }
+            return self.write_tensors(path, DType::F32, &tensors);
         }
         let f32s: Vec<Cow<[f32]>> = mine.iter().map(|p| p.data.to_f32()).collect();
         if self.vocab.is_some() {
@@ -2818,7 +2949,8 @@ impl Trainer {
                 .ok_or_else(|| format!("the checkpoint has no param `{}`", p.name))?;
             check_shape("param", &p.name, shape, &p.ty.shape)?;
         }
-        if params.len() != self.fwd.params.len() {
+        let states = (self.own_states()).filter(|s| params.iter().any(|p| p.0 == s.name));
+        if params.len() != self.fwd.params.len() + states.count() {
             return Err("the checkpoint has params the program does not".into());
         }
         Ok(())
@@ -3089,17 +3221,6 @@ pub(crate) fn not_ternary(name: &str) -> String {
         "`{name}` has more than three values in a row of 128, so ternary does not hold them. \
          Write `store q4 for frozen;` in the train block or use `--weights q4`"
     )
-}
-
-/// The initial value of optimizer state `name` in a run that starts from
-/// given params. Such a run draws no random values.
-fn initial<F: Float>(name: &str, ty: &TensorType, init: &Init) -> Result<Tensor<F>, String> {
-    if let Init::Normal { .. } | Init::Uniform { .. } = init {
-        return Err(format!(
-            "state `{name}` starts with random values, so a run cannot start from given params"
-        ));
-    }
-    Ok(init_tensor(ty, init, 0))
 }
 
 #[cfg(test)]

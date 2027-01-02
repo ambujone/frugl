@@ -524,7 +524,7 @@ pub fn step_of(src: &str, seed: u64) -> Result<(Program, Graph), Failure> {
         frozen: train.frozen.clone(),
         clip_grad_norm: train.clip_grad_norm,
         accumulate: train.accumulate,
-        rest: false,
+        ..StepOptions::default()
     };
     let mut g = match build_template_step_with(
         &m.graph,

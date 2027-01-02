@@ -70,9 +70,16 @@ impl Step {
         let (Some(train), Some(opt)) = (&m.train, &m.step) else {
             return Err("write a `train` block: the kit tests training steps".into());
         };
+        if !m.one_graph() {
+            return Err(
+                "the kit tests programs with one graph, without `state` and with one `step`".into(),
+            );
+        }
         let o = StepOptions {
             frozen: train.frozen.clone(),
+            kept: train.kept.clone(),
             clip_grad_norm: train.clip_grad_norm,
+            clips: train.clips.clone(),
             ..StepOptions::default()
         };
         let groups: Vec<_> = (opt.groups.iter())

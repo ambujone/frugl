@@ -757,7 +757,10 @@ fn sampler_samples_match_the_training_arena() {
     let mut params = t.checkpoint(Env::<f32>::new(&t.step, 1), 0).unwrap().params;
     params[0].name = "nope".into();
     let e = t.sample_from(&sampler, params, &sampling(5, 0.0, 0));
-    assert!(e.unwrap_err().contains("params the program does not"));
+    assert!(
+        e.unwrap_err()
+            .contains("the checkpoint has `nope`, which is no param of the program")
+    );
 }
 
 fn sampling(tokens: usize, temperature: f64, seed: u64) -> Sampling {

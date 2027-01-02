@@ -17,6 +17,7 @@
 
 use crate::encoder::Values;
 use crate::native::{Fnv, compilers, run_alone};
+use crate::parts::options_of;
 use crate::passed;
 use crate::{ADV, COptions, Device, MASK, Weights, build_step, step_options, templates};
 use frugl_autodiff::{
@@ -324,18 +325,17 @@ fn program(
     let (Some(train), Some(opt)) = (&m.train, &m.step) else {
         return Err(unchecked("it does not train"));
     };
-    let options = step_options(train);
-    let plan = |g: &Graph| fit_like(g, like);
-    step(
-        &m.graph,
-        opt,
-        &options,
-        weights,
-        native,
-        plan,
-        clock,
-        &|_| {},
-    )
+    let check = |fwd: &Graph, opt: &Step, options: &StepOptions| {
+        let plan = |g: &Graph| fit_like(g, like);
+        step(fwd, opt, options, weights, native, plan, clock, &|_| {})
+    };
+    let checked = check(&m.graph, opt, &step_options(train))?;
+    for p in &m.more {
+        if let Some(opt) = &p.step {
+            check(&p.graph, opt, &options_of(train, p))?;
+        }
+    }
+    Ok(checked)
 }
 
 /// Checks the training step of the forward graph `fwd` with the optimizer
@@ -378,6 +378,12 @@ fn step(
 ) -> Check<Checked> {
     let options = StepOptions {
         accumulate: options.accumulate.min(BATCHES),
+        // The check clips all gradients by one norm.
+        clip_grad_norm: (options.clip_grad_norm).or(options.clips.first().map(|c| c.0)),
+        clips: Vec::new(),
+        grad_norm: None,
+        frozen: [&options.frozen[..], &options.kept].concat(),
+        kept: Vec::new(),
         ..options.clone()
     };
     let mut step = build_step(fwd, "loss", opt, &options, weights).map_err(unchecked)?;
@@ -696,6 +702,15 @@ impl Small<'_> {
     ) -> Check<(Vec<Tensor<f64>>, f64)> {
         let mut at = Env::<f64>::new(probe, 0);
         at.params.clone_from(&env.params);
+        // The states of the program come first in each graph that is made of it.
+        for (to, from) in at
+            .states
+            .iter_mut()
+            .zip(&env.states)
+            .take(self.fwd.states.len())
+        {
+            to.clone_from(from);
+        }
         let mut losses = Vec::new();
         for f in feeds {
             let out = self.run(probe, &mut at, f)?;

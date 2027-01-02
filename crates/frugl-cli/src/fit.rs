@@ -934,6 +934,7 @@ mod tests {
                 persistent_bytes: 100,
                 step_bytes: 5,
                 eval_bytes: 3,
+                part_bytes: (0, 0),
                 text_bytes: 4,
                 rows_bytes: 10 * r.rows() as u64,
                 outside: 0,

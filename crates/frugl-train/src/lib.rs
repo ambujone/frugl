@@ -53,6 +53,7 @@ pub use nfc::nfc;
 mod nvrtc;
 mod original;
 mod own;
+mod parts;
 mod passed;
 mod peek;
 mod pictures;
@@ -149,11 +150,13 @@ pub use weights::kept_bytes;
 use frugl_autodiff::{
     AdError, LOSS_SUM, MICRO, StepOptions, Template as StepTemplate, build_template_step_with,
 };
-use frugl_front::{Eval, Module, Step, Train};
+use frugl_front::{Eval, Module, Step, Train, When};
 use frugl_interp::{Env, Float, Tensor, eval_graph};
 use frugl_ir::{DType, Graph, Leaf, NodeId, Op, Output, SCALE, ScalarInfo, TensorType, dropout};
 use frugl_plan::{Planner, Waiting, quantizable, store_params};
 use frugl_sched::{SchedError, Target, schedule_for};
+use parts::Named;
+pub use parts::{Part, graph, graphs};
 use pictures::Shown;
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -190,6 +193,10 @@ pub struct Trainer {
     /// (see [`Trainer::add_short_steps`]). For GRPO the first one can have a
     /// length of 0: it counts the targets of a group that teaches nothing.
     short: Vec<(usize, Graph)>,
+    /// See [`Trainer::parts`]. A program with any has no steps for short rows.
+    parts: Vec<Part>,
+    /// The steps of a run that the first `step` block is in.
+    when: When,
     /// The most tokens of a row in each group of rows of about the same
     /// length, the shortest first. A batch takes rows of one group. Empty
     /// if it takes any rows.
@@ -387,6 +394,9 @@ fn forward_model(
     cache: DType,
 ) -> Result<(Graph, usize, Result<Kv, String>), String> {
     let mut fwd = module.graph.eval_mode();
+    if !fwd.states.is_empty() || fwd.outputs.len() > 1 {
+        fwd = parts::outputs_of(&fwd, |o| o == "loss");
+    }
     if (module.train.as_ref()).is_some_and(|t| !t.columns.is_empty()) {
         return Ok((fwd, 0, Err(NO_TEXT.into())));
     }
@@ -469,6 +479,16 @@ fn forward_model(
 
 /// [`Kv::new`] on a deep stack, as it nests as deep as the model has layers.
 fn deep_kv(fwd: &Graph, logits: NodeId, chunk: usize, cache: DType) -> Result<Kv, String> {
+    // The states of the `train` block are no caches.
+    if !fwd.states.is_empty() {
+        let mut g = parts::outputs_of(fwd, |o| o == LOGITS);
+        if g.nodes.iter().any(|n| matches!(n.op, Op::State(_))) {
+            return Err("the logits read a `state` of the train block".into());
+        }
+        g.states.clear();
+        let logits = g.output(LOGITS).ok_or(NO_TEXT)?;
+        return deep_kv(&g, logits, chunk, cache);
+    }
     let make = || Kv::new(fwd, logits, chunk, cache);
     // A page has no threads.
     std::thread::scope(|s| {
@@ -1120,7 +1140,10 @@ fn waiting(fit: &frugl_plan::Fit) -> (Waiting, u64) {
 pub fn step_options(train: &Train) -> StepOptions {
     StepOptions {
         frozen: train.frozen.clone(),
+        kept: train.kept.clone(),
         clip_grad_norm: train.clip_grad_norm,
+        clips: train.clips.clone(),
+        grad_norm: train.grad_norm.clone(),
         accumulate: train.accumulate,
         rest: train.params_bf16,
     }
@@ -1215,6 +1238,9 @@ pub struct Log {
     pub sample: Option<String>,
     /// The rewards of a GRPO step.
     pub grpo: Option<GrpoLog>,
+    /// The numbers that the `log` clauses name and the losses of the `step`
+    /// blocks after the first one, for those that ran.
+    pub named: Vec<(String, f64)>,
 }
 
 /// How to train.
@@ -1430,10 +1456,7 @@ impl Trainer {
             .as_ref()
             .ok_or("the train block selects no optimizer")?;
         let options = step_options(train);
-        let (template, groups) = templates(opt);
-        let step = build_template_step_with(&module.graph, "loss", template, &groups, &options)
-            .map_err(|e| format!("cannot build the training step: {e}"))?
-            .graph;
+        let (step, mut parts) = parts::unstored(module)?;
         let loss = step.outputs.iter().position(|o| o.name == "loss").unwrap();
         let t = opt.graph.scalars[0].name.clone();
         for s in &step.scalars {
@@ -1451,6 +1474,7 @@ impl Trainer {
         // The models that evaluate and sample read the step's params, so
         // every graph stores each frozen param in the same dtype.
         let mut graphs = vec![&step, &fwd];
+        graphs.extend(parts.iter().map(|p| &p.graph));
         if let Ok(kv) = &kv {
             graphs.extend([&kv.prefill, &kv.step]);
             graphs.extend(&kv.greedy);
@@ -1461,6 +1485,9 @@ impl Trainer {
         let dtypes = dtypes(&graphs, &options, weights);
         let step = store(step, &dtypes);
         let fwd = store(fwd, &dtypes);
+        for p in &mut parts {
+            p.graph = store(std::mem::take(&mut p.graph), &dtypes);
+        }
         let kv = kv.map(|kv| Kv {
             prefill: store(kv.prefill, &dtypes),
             step: store(kv.step, &dtypes),
@@ -1643,6 +1670,7 @@ impl Trainer {
             shape: [b, bt],
             columns,
             short: Vec::new(),
+            when: train.when.clone(),
             groups: Vec::new(),
             held: None,
             accumulate: train.accumulate as usize,
@@ -1662,7 +1690,15 @@ impl Trainer {
             files: None,
             eos: train.eos,
             grams: OnceLock::new(),
-            allow: frugl_plan::Allow::of(&train.allow).0,
+            allow: match (frugl_plan::Allow::of(&train.allow).0, parts.is_empty()) {
+                (allow, true) => allow,
+                // Every graph has to store a state in the same way.
+                (allow, false) => frugl_plan::Allow {
+                    optimizer: None,
+                    ..allow
+                },
+            },
+            parts,
             f16_matmuls: false,
             f32_values: false,
             experts: 0,
@@ -1715,6 +1751,9 @@ impl Trainer {
     ) -> Result<frugl_plan::Fit, frugl_plan::FitError> {
         let halved = self.halve_cache(target);
         halved.map_err(frugl_plan::FitError::Schedule)?;
+        if !self.parts.is_empty() {
+            self.fit_parts(budget, target)?;
+        }
         let fit = self.plan_for(&self.step, budget, target)?;
         self.use_plan(&fit, target);
         Ok(fit)
@@ -1775,13 +1814,27 @@ impl Trainer {
         mut log: impl FnMut(&Log),
     ) -> Result<Run<F>, String> {
         let done = o.done();
+        let from = o
+            .from
+            .iter()
+            .flatten()
+            .map(|s| s.name.clone())
+            .collect::<Vec<_>>();
         let mut env = self.take_env(&mut o)?;
         self.set_values(&mut env, o.seed)?;
         let mut engine = Interp {
             t: self,
             env: &mut env,
             seed: o.seed,
+            named: Named::default(),
+            last: f64::NAN,
         };
+        if done == 0 {
+            // A copy that the file holds goes on from there.
+            let held = self.copies_in(&engine.env.states, &from);
+            engine.start()?;
+            held.into_iter().for_each(|(i, t)| engine.env.states[i] = t);
+        }
         let (losses, times, failed) = self.train(&mut engine, &o, done, &mut log)?;
         Ok(Run {
             losses,
@@ -1862,6 +1915,7 @@ impl Trainer {
                 val: Some(val),
                 sample: None,
                 grpo: None,
+                named: Vec::new(),
             });
         }
         for k in done + 1..=done + o.steps {
@@ -1918,8 +1972,10 @@ impl Trainer {
                 break;
             }
             let loss = loss?;
+            let named = engine.named();
             times.push(time);
-            losses.push(loss);
+            let worst = self.worst(loss, &named);
+            losses.push(worst);
             let (val, sample) = self.evaluate(engine, k, o.sample)?;
             log(&Log {
                 step: k,
@@ -1928,8 +1984,9 @@ impl Trainer {
                 val,
                 sample,
                 grpo: None,
+                named,
             });
-            if o.stopped() || keeper.ends(engine, k, loss) {
+            if o.stopped() || keeper.ends(engine, k, worst) {
                 break;
             }
         }
@@ -2481,7 +2538,7 @@ impl Trainer {
             |s: &ScalarInfo| (s.name == self.t || s.name == dropout::SEED).then_some(F::ZERO);
         Env {
             params: env.params[..n].to_vec(),
-            states: Vec::new(),
+            states: env.states[..self.fwd.states.len()].to_vec(),
             inputs: vec![None; self.fwd.inputs.len()],
             scalars: self.fwd.scalars.iter().map(at_start).collect(),
         }
@@ -3110,6 +3167,8 @@ trait Engine {
     /// [`MICRO`]: 1 for the first batch, `accumulate` for the last one and a
     /// number between them for the others.
     fn step(&mut self, k: u64, j: usize, micro: f64, batch: &Inputs) -> Result<f64, String>;
+    /// The numbers that the log prints for the step that ran.
+    fn named(&mut self) -> Vec<(String, f64)>;
     /// The mean forward loss over `batches` with the current params after
     /// step `k`. A loss that reads the step number or random numbers reads
     /// those of step `k`.
@@ -3150,6 +3209,7 @@ pub struct Session<F> {
     seed: u64,
     /// The number of steps done.
     done: u64,
+    last: f64,
 }
 
 impl<F: Float> Session<F> {
@@ -3163,12 +3223,21 @@ impl<F: Float> Session<F> {
         let mut env = Env::<F>::try_new(&trainer.step, seed).map_err(|e| e.0)?;
         trainer.set_values(&mut env, seed)?;
         let batches = trainer.batches(seed, 0);
+        let mut engine = Interp {
+            t: &trainer,
+            env: &mut env,
+            seed,
+            named: Named::default(),
+            last: f64::NAN,
+        };
+        engine.start()?;
         Ok(Session {
             trainer,
             env,
             batches,
             seed,
             done: 0,
+            last: f64::NAN,
         })
     }
 
@@ -3186,6 +3255,8 @@ impl<F: Float> Session<F> {
             t,
             env: &mut self.env,
             seed: self.seed,
+            named: Named::default(),
+            last: self.last,
         };
         let mut tokens = 0;
         let loss = t.step_on(t.accumulate, |j, micro| {
@@ -3193,8 +3264,9 @@ impl<F: Float> Session<F> {
             tokens += t.read_by(&batch);
             engine.step(k, j, micro, &batch)
         })?;
+        let named = engine.named.take();
         let (val, _) = t.evaluate(&mut engine, k, None)?;
-        self.done = k;
+        (self.done, self.last) = (k, loss);
         Ok(Log {
             step: k,
             loss,
@@ -3202,6 +3274,7 @@ impl<F: Float> Session<F> {
             val,
             sample: None,
             grpo: None,
+            named,
         })
     }
 
@@ -3216,9 +3289,39 @@ struct Interp<'a, F> {
     env: &'a mut Env<F>,
     /// The seed of the run.
     seed: u64,
+    named: Named,
+    /// The last loss of the first `step` block.
+    last: f64,
+}
+
+impl<F: Float> Interp<'_, F> {
+    /// Makes the copies of the params that a new run starts with.
+    fn start(&mut self) -> Result<(), String> {
+        self.parts(0, None)
+    }
+
+    /// Runs the further graphs of step `k` on `batch`, in order.
+    fn parts(&mut self, k: u64, batch: Option<&Inputs>) -> Result<(), String> {
+        let (t, seed) = (self.t, self.seed);
+        for p in t.parts.iter().filter(|p| p.runs(k)) {
+            let outs = t.on_part(p, self.env, (k, seed), batch, |g, env| {
+                eval_graph(g, env).map_err(|e| e.0)
+            });
+            let g = &p.graph;
+            let outs = outs?;
+            for (i, name) in parts::logged(g, Some(&p.name)) {
+                self.named.add(name, outs[i].data[0].to_f64());
+            }
+        }
+        Ok(())
+    }
 }
 
 impl<F: Float> Engine for Interp<'_, F> {
+    fn named(&mut self) -> Vec<(String, f64)> {
+        self.named.take()
+    }
+
     fn is_broken(&mut self) -> bool {
         self.t.is_broken(self.env)
     }
@@ -3228,10 +3331,19 @@ impl<F: Float> Engine for Interp<'_, F> {
     }
 
     fn step(&mut self, k: u64, j: usize, micro: f64, batch: &Inputs) -> Result<f64, String> {
-        let env = &mut *self.env;
-        let g = self.t.bind(env, self.seed, k, (j, micro), batch)?;
-        let outs = eval_graph(g, env).map_err(|e| e.0)?;
-        Ok(outs[self.t.loss].data[0].to_f64())
+        if self.t.when.runs(k) {
+            let env = &mut *self.env;
+            let g = self.t.bind(env, self.seed, k, (j, micro), batch)?;
+            let outs = eval_graph(g, env).map_err(|e| e.0)?;
+            self.last = outs[self.t.loss].data[0].to_f64();
+            for (i, name) in parts::logged(g, None) {
+                self.named.add(name, outs[i].data[0].to_f64());
+            }
+        }
+        if micro == self.t.accumulate as f64 {
+            self.parts(k, Some(batch))?;
+        }
+        Ok(self.last)
     }
 
     fn eval(&mut self, k: u64, batches: &[Inputs]) -> Result<f64, String> {

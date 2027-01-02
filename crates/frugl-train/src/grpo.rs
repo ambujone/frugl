@@ -106,6 +106,7 @@ impl Trainer {
                 val: Some(self.eval_reward(engine, &mut reward, g, o, e)?),
                 sample: None,
                 grpo: None,
+                named: Vec::new(),
             });
         }
         let mut failed = None;
@@ -160,6 +161,7 @@ impl Trainer {
                 val,
                 sample: None,
                 grpo: Some(grpo),
+                named: engine.named(),
             });
             if failed.is_some() || o.stopped() || keeper.ends(engine, k, loss) {
                 break;
@@ -885,6 +887,8 @@ mod tests {
                 t: &t,
                 env: &mut env,
                 seed: 0,
+                named: Default::default(),
+                last: 0.0,
             };
             let run = |j: usize, micro| engine.step(1, j, micro, &batches[j - 1]);
             let loss = t.step_on(n, run).unwrap();
@@ -978,6 +982,8 @@ mod tests {
                 t: &t,
                 env: &mut env,
                 seed: 0,
+                named: Default::default(),
+                last: 0.0,
             };
             let run = |j: usize, micro| engine.step(1, j, micro, &batches[j - 1]);
             let loss = t.step_on(n, run).unwrap();
