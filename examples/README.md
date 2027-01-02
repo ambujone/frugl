@@ -196,6 +196,8 @@ one.
   118 after. `examples/agent/run.sh`
 - [how-many](how-many): see how many examples you need. 300 are enough to sort messages or read
   receipts.
+- [newer-model](newer-model): see if a new version is better, not better or if the test cannot tell yet. One newer
+  model got 56 fewer of 500 answers right.
 - [checkers](checkers): score code, JSON and SQL with a program or train toward a higher score.
 - [memsafe](memsafe): about 3,000 C functions with a memory bug and a program that scores each fix.
 - [medical-papers](jobs/medical-papers.md) and [safety-forms](safety-forms): two jobs where a
