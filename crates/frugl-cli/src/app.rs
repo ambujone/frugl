@@ -11,6 +11,7 @@ mod chat;
 mod check;
 mod compare;
 pub mod examples;
+mod fill;
 mod run;
 mod save;
 mod search;
@@ -136,7 +137,7 @@ const SCRIPT: &str = include_str!("app/page/app.js");
 const OWN: [(&str, &str, &str); 2] = [
     (
         "requests",
-        "the home assistant requests",
+        "requests.csv",
         include_str!("../../../examples/requests/requests.jsonl"),
     ),
     (
@@ -148,6 +149,9 @@ const OWN: [(&str, &str, &str); 2] = [
         ),
     ),
 ];
+
+/// The one of [`OWN`] that the page shows as a table.
+const TABLE: &str = "requests";
 
 /// How the page tells its server from another one on the same port.
 const TITLE: &str = "<title>frugl app</title>";
@@ -173,6 +177,9 @@ struct App {
     state: Mutex<State>,
 }
 
+/// The name and the bytes of a file.
+type UserFile = (String, Vec<u8>);
+
 /// What changes while the server runs.
 #[derive(Default)]
 struct State {
@@ -188,6 +195,8 @@ struct State {
     looked: Option<usize>,
     /// The examples to train on.
     examples: Option<Examples>,
+    /// The name and the bytes of the file that they are from.
+    file: Option<UserFile>,
     /// The table that they are from, and what is wrong with its columns if it
     /// gives none.
     table: Option<(Picked, Vec<String>)>,
@@ -483,6 +492,7 @@ fn start(args: &[String], clicked: bool) -> Result<(), String> {
         state: Mutex::new(State::new()),
     }));
     end_with_this_process();
+    run::last(app);
     if clicked {
         std::thread::spawn(|| app.end_when_left());
     }
@@ -513,9 +523,27 @@ fn again(port: u16, show: bool) -> Result<(), String> {
 }
 
 /// The example of [`OWN`] that the page calls `id`.
-fn own_example(id: &str) -> Option<Given> {
+fn own_example(id: &str) -> Option<(Given, Option<UserFile>)> {
     let (_, name, text) = OWN.iter().find(|o| o.0 == id)?;
-    Some(examples::read(name, text.as_bytes()).expect("an example that comes with frugl"))
+    let read = |name: &str, text: &str| {
+        examples::read(name, text.as_bytes()).expect("an example that comes with frugl")
+    };
+    if id != TABLE {
+        return Some((read(name, text), None));
+    }
+    // The requests are a table with a column to fill in, as the user's own file.
+    let rows: Vec<Vec<String>> = (frugl_train::parse_chats(text.as_bytes()).ok()?.iter())
+        .map(|c| c.messages[1..].iter().map(|m| m.content.clone()).collect())
+        .collect();
+    let csv: String = (std::iter::once(&["Request", "Kind"].map(String::from).to_vec()))
+        .chain(&rows)
+        .map(|r| crate::predict::row(r, &[], ',', "\n"))
+        .collect();
+    let mut given = read(name, &csv);
+    if let Given::Table(table) = &mut given {
+        table.pick(None, Some(1)).ok()?;
+    }
+    Some((given, Some((name.to_string(), csv.into_bytes()))))
 }
 
 /// 128 random bits that another website cannot guess.
@@ -572,6 +600,14 @@ fn say_address(url: &str) {
         let _ = run("zenity", &["--info", "--title=frugl", "--text", &text])
             || run("notify-send", &["frugl", &text]);
     }
+}
+
+/// The name and the bytes of a file that the page sends: the name, a newline and the
+/// file. The name is only shown.
+fn named_file(body: &[u8]) -> (String, &[u8]) {
+    let at = body.iter().position(|&b| b == b'\n');
+    let (name, file) = body.split_at(at.map_or(0, |i| i + 1));
+    (String::from_utf8_lossy(name).trim().to_string(), file)
 }
 
 /// Whether the server on `port` is another `frugl app`.
@@ -638,6 +674,10 @@ impl App {
             Ok(Answer::Json(body)) => respond(&mut conn, 200, &body),
             Ok(Answer::Page(kind, body)) => respond_as(&mut conn, 200, &page_headers(kind), &body),
             Ok(Answer::Chat(reply)) => reply.send(&mut conn),
+            Ok(Answer::File(bytes)) => {
+                let headers = "Content-Type: application/octet-stream\r\n";
+                respond_as(&mut conn, 200, headers, bytes)
+            }
             Ok(Answer::Quit) => {
                 let _ = respond(&mut conn, 200, "{}");
                 read_rest(&conn);
@@ -680,23 +720,23 @@ impl App {
             ("GET", "/app.js") => return Ok(Answer::Page("text/javascript", SCRIPT.into())),
             ("GET", "/api/state") => {}
             ("POST", "/api/examples") => {
-                // The file's name, a newline and the file. The name is only
-                // shown.
-                let at = r.body.iter().position(|&b| b == b'\n');
-                let (name, file) = r.body.split_at(at.map_or(0, |i| i + 1));
-                let name = String::from_utf8_lossy(name);
-                let read = examples::read(name.trim(), file)
+                let (name, file) = named_file(&r.body);
+                let read = examples::read(&name, file)
                     .map_err(|problems| HttpError::new(400, problems.join("\n")))?;
-                self.lock().give(read);
+                let mut state = self.lock();
+                state.give(read);
+                state.file = Some((name, file.to_vec()));
             }
             ("POST", "/api/columns") => {
                 self.columns(&r.body).map_err(|e| HttpError::new(400, e))?
             }
             ("POST", "/api/own-example") => {
-                let own = text("example")
+                let (own, file) = text("example")
                     .and_then(|id| own_example(&id))
                     .ok_or_else(|| HttpError::new(400, "there is no such example here".into()))?;
-                self.lock().give(own);
+                let mut state = self.lock();
+                state.give(own);
+                state.file = file;
             }
             ("POST", "/api/train") => {
                 let id = text("model");
@@ -734,6 +774,7 @@ impl App {
             }
             ("POST", "/api/save") => save::start(self, &r.body)?,
             ("POST", "/api/show") => save::show(self)?,
+            ("POST", "/api/fill") => return fill::fill(self, &r.body).map(Answer::File),
             ("POST", "/api/quit") => return Ok(Answer::Quit),
             ("POST", "/api/chat") => return chat::ask(self, &r.body).map(Answer::Chat),
             _ => return Err(HttpError::new(404, "there is nothing here".into())),
@@ -958,11 +999,12 @@ impl App {
             false => "null".into(),
         };
         format!(
-            r#"{{"id":{},"name":{},"about":{},"size":{},"downloaded":{},"fits":{fits},"checking":{},"room":{},"found":{found},"page":{},"tokens":{},"base":{},"gguf":{}}}"#,
+            r#"{{"id":{},"name":{},"about":{},"size":{},"bytes":{},"downloaded":{},"fits":{fits},"checking":{},"room":{},"found":{found},"page":{},"tokens":{},"base":{},"gguf":{}}}"#,
             quote(&m.id),
             quote(&m.name),
             quote(&about),
             quote(&size),
+            m.bytes,
             hub::downloaded(&m.id).is_some(),
             m.asked && m.room.is_none(),
             quote(&text),
@@ -1073,12 +1115,16 @@ fn run_json(dir: &Path, run: &Run, m: &Offer) -> String {
         _ => String::new(),
     };
     format!(
-        r#"{{"model":{},"name":{},"size":{},"dir":{},"asks":{},"phase":"{phase}","keep":{},"error":{},"waits":{},"note":{},"have":{have:.4},"steps":{},"step":{},"left":{},"loss":[{}],"kept":[{}],"compare":{},"gguf":{},"save_as":{},"saved":{},"ollama":{}}}"#,
+        r#"{{"model":{},"name":{},"size":{},"dir":{},"examples":{},"asks":{},"fills":{},"given":{},"left_out":{},"phase":"{phase}","keep":{},"error":{},"waits":{},"note":{},"have":{have:.4},"steps":{},"step":{},"left":{},"loss":[{}],"kept":[{}],"compare":{},"gguf":{},"save_as":{},"saved":{},"ollama":{}}}"#,
         quote(&m.id),
         quote(&m.name),
         quote(&hub::megabytes(m.bytes)),
         quote(&run.dir.display().to_string()),
+        quote(&run.examples),
         list_json(&run.asks),
+        quote(&run.fills),
+        (run.given.as_ref()).map_or("null".into(), |g| quote(g)),
+        quote(&run.left_out),
         run.keep,
         quote(error),
         run.waits.is_some(),
@@ -1115,6 +1161,8 @@ enum Answer {
     Page(&'static str, String),
     /// What the trained model says.
     Chat(Reply),
+    /// A table that the trained model filled in.
+    File(Vec<u8>),
     /// The app ends after it.
     Quit,
 }
@@ -1276,6 +1324,7 @@ mod tests {
             "/api/show",
             "/api/pick",
             "/api/search",
+            "/api/fill",
             "/api/quit",
         ] {
             assert_eq!(

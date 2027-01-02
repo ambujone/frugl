@@ -12,7 +12,7 @@ use crate::hub;
 #[cfg(unix)]
 use crate::interrupt::sys::{SIGHUP, SIGINT, SIGTERM, raise, signal};
 use crate::tune::{self, BATCH_TOKENS, ROWS, bring_model, context_of, set_up};
-use frugl_train::json::Json;
+use frugl_train::json::{Json, quote};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -27,6 +27,9 @@ pub const LEARNED: &str = "learned.safetensors";
 
 /// The system message that all examples share, in the folder of a run.
 pub const SYSTEM: &str = "system.txt";
+
+/// What the page says of a run that is done, so that a later start has it again.
+const PAGE: &str = "page.json";
 
 /// Where a run is.
 #[derive(Clone, PartialEq, Debug)]
@@ -50,6 +53,14 @@ pub struct Run {
     pub examples: String,
     /// The columns of a table that make up a question.
     pub asks: Vec<String>,
+    /// The column that the model fills in, if it learned from a table.
+    pub fills: String,
+    /// The name of the user's table, which the folder has as [`super::fill::GIVEN`].
+    pub given: Option<String>,
+    /// Whether the model fills in a table now.
+    pub filling: bool,
+    /// What is wrong with the lines that the last table it filled in has no rows for.
+    pub left_out: String,
     pub phase: Phase,
     pub steps: u64,
     /// A line of the log for each step so far.
@@ -95,12 +106,10 @@ impl Run {
         matches!(self.phase, Download | Prepare | Train | Test)
     }
 
-    /// Whether the trained model is being saved.
+    /// Whether the trained model is being saved or fills in a table.
     pub fn saving(&self) -> bool {
-        [&self.saved, &self.ollama]
-            .into_iter()
-            .flatten()
-            .any(Copy::working)
+        let copies = [&self.saved, &self.ollama];
+        self.filling || copies.into_iter().flatten().any(Copy::working)
     }
 
     /// Ends the command that runs.
@@ -108,6 +117,11 @@ impl Run {
         if let Some(child) = &mut self.child {
             end(child);
         }
+    }
+
+    /// Lets commands run again after a stop.
+    pub fn go_on(&mut self) {
+        self.stop = false;
     }
 
     /// Starts the copy `to` of the trained model, for Ollama or in a folder.
@@ -186,6 +200,10 @@ pub fn start(app: &'static App, model: usize) -> Result<(), HttpError> {
             // So that a score and new rows on the command line read the same ones.
             if let Some(columns) = &examples.columns {
                 write(&dir, Columns::FILE, &[columns.json().trim_end().into()])?;
+                if let Some((_, bytes)) = &state.file {
+                    let path = dir.join(super::fill::GIVEN);
+                    std::fs::write(&path, bytes).map_err(|e| crate::file_error(&path, &e))?;
+                }
             }
             Ok(dir)
         })
@@ -195,6 +213,14 @@ pub fn start(app: &'static App, model: usize) -> Result<(), HttpError> {
         dir: dir.clone(),
         examples: examples.name.clone(),
         asks: examples.asks.clone(),
+        fills: (examples.columns.as_ref())
+            .and_then(|c| c.labels.first().cloned())
+            .unwrap_or_default(),
+        given: (state.file.as_ref())
+            .filter(|_| examples.columns.is_some())
+            .map(|f| f.0.clone()),
+        filling: false,
+        left_out: String::new(),
         phase: Phase::Prepare,
         steps,
         log: Vec::new(),
@@ -225,6 +251,9 @@ pub fn start(app: &'static App, model: usize) -> Result<(), HttpError> {
                     false => format!("The model is saved but its test did not work: {e}"),
                 }
             });
+        }
+        if result.is_ok() {
+            remember(app);
         }
         app.run(|run| {
             run.phase = match result {
@@ -270,6 +299,82 @@ pub fn stop(app: &App, keep: bool) -> Result<(), HttpError> {
         end(child);
     }
     Ok(())
+}
+
+/// Writes what the page needs to show the run that just ended again.
+fn remember(app: &App) {
+    let state = app.lock();
+    let Some(run) = &state.run else { return };
+    let asks: Vec<String> = run.asks.iter().map(|a| quote(a)).collect();
+    let text = format!(
+        "{{\"model\": {}, \"examples\": {}, \"asks\": [{}], \"fills\": {}, \"given\": {}, \"steps\": {}}}\n",
+        quote(&state.models[run.model].id),
+        quote(&run.examples),
+        asks.join(", "),
+        quote(&run.fills),
+        quote(run.given.as_deref().unwrap_or("")),
+        run.steps
+    );
+    // Without it only the next start does not show the run.
+    let _ = std::fs::write(run.dir.join(PAGE), text);
+}
+
+/// Puts the last run that ended well back on the page, so that the user finds the model
+/// that they trained yesterday.
+pub fn last(app: &App) {
+    let number =
+        |p: &Path| -> Option<u32> { p.file_name()?.to_str()?.strip_prefix("run-")?.parse().ok() };
+    let dirs = std::fs::read_dir(&app.dir).into_iter().flatten().flatten();
+    let dirs = dirs.map(|d| d.path()).filter(|d| d.join(PAGE).is_file());
+    let Some(dir) = dirs.max_by_key(|d| number(d)) else {
+        return;
+    };
+    let read = || -> Option<(String, Run)> {
+        let page = Json::parse(&std::fs::read(dir.join(PAGE)).ok()?).ok()?;
+        let text = |name: &str| page.get(name).and_then(Json::as_str).map(String::from);
+        let Some(Json::Arr(asks)) = page.get("asks") else {
+            return None;
+        };
+        dir.join(LEARNED).is_file().then_some(())?;
+        let run = Run {
+            model: 0,
+            dir: dir.clone(),
+            examples: text("examples")?,
+            asks: (asks.iter().filter_map(Json::as_str))
+                .map(String::from)
+                .collect(),
+            fills: text("fills")?,
+            given: text("given").filter(|g| !g.is_empty()),
+            filling: false,
+            left_out: String::new(),
+            phase: Phase::Done,
+            steps: page.get("steps").and_then(Json::as_u64)?,
+            log: Tail::new(dir.join("log.jsonl").to_str()?).read(),
+            note: String::new(),
+            waits: None,
+            compare: Compare::read(&dir).ok(),
+            system: dir.join(SYSTEM).is_file(),
+            keep: false,
+            stop: false,
+            saved: None,
+            ollama: None,
+            gguf: Some(frugl_train::runs_in_ollama(&dir).is_ok()),
+            child: None,
+        };
+        Some((text("model")?, run))
+    };
+    let Some((id, mut run)) = read() else { return };
+    let mut state = app.lock();
+    run.model = match state.models.iter().position(|m| m.id == id) {
+        Some(i) => i,
+        None => {
+            let mut found = super::Offer::found(&id);
+            found.asked = false;
+            state.models.push(found);
+            state.models.len() - 1
+        }
+    };
+    state.run = Some(run);
 }
 
 /// Creates the first of `run-1`, `run-2` and so on in `dir` that is not
@@ -639,6 +744,10 @@ mod tests {
             dir: "/a b/run-1".into(),
             examples: String::new(),
             asks: Vec::new(),
+            fills: String::new(),
+            given: None,
+            filling: false,
+            left_out: String::new(),
             phase: Phase::Train,
             steps,
             log,

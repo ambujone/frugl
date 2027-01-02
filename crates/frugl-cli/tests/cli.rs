@@ -11758,21 +11758,28 @@ impl AppServer {
 
     /// The status and the body of the answer to a request.
     fn send(&self, method: &str, path: &str, body: &str) -> (u16, String) {
+        let (status, body) = self.send_bytes(method, path, body.as_bytes());
+        (status, String::from_utf8(body).unwrap())
+    }
+
+    fn send_bytes(&self, method: &str, path: &str, body: &[u8]) -> (u16, Vec<u8>) {
         use std::io::{Read, Write};
         let mut conn = std::net::TcpStream::connect(("127.0.0.1", self.port)).unwrap();
         write!(
             conn,
             "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nX-Frugl-Token: {}\r\n\
-             Content-Length: {}\r\n\r\n{body}",
+             Content-Length: {}\r\n\r\n",
             self.port,
             self.token,
             body.len()
         )
         .unwrap();
-        let mut text = String::new();
-        conn.read_to_string(&mut text).unwrap();
-        let (head, body) = text.split_once("\r\n\r\n").unwrap();
-        (head[9..12].parse().unwrap(), body.to_string())
+        conn.write_all(body).unwrap();
+        let mut all = Vec::new();
+        conn.read_to_end(&mut all).unwrap();
+        let end = all.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        let status = std::str::from_utf8(&all[9..12]).unwrap().parse().unwrap();
+        (status, all[end + 4..].to_vec())
     }
 
     /// Saves the trained model as `name` and gives its folder and the line
@@ -12074,6 +12081,31 @@ echo "$@" >> "$0.log"
         text.contains("chat.completion.chunk") && text.ends_with("data: [DONE]\n\n"),
         "{text}"
     );
+    // The next start has the model again. It fills in the table that it learned from, or
+    // another one with the same column, as an Excel file that the page reads.
+    drop(app);
+    let app = AppServer::start(&dir, "6");
+    let state = app.wait(|_| true);
+    assert_eq!(phase(&state), "done", "{state:?}");
+    for (table, rows) in [("my.csv\n", 20), ("new.csv\nping 1\u{fc}\nping 2\n", 2)] {
+        let (status, file) = app.send_bytes("POST", "/api/fill", table.as_bytes());
+        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&file));
+        let file = [&b"filled.xlsx\n"[..], &file].concat();
+        let (status, text) = app.send_bytes("POST", "/api/examples", &file);
+        let text = String::from_utf8(text).unwrap();
+        // They are too few to train on.
+        if rows == 2 {
+            assert!(status == 400 && text.contains("There are 2 rows"), "{text}");
+            continue;
+        }
+        assert_eq!(status, 200, "{text}");
+        let state = Json::parse(text.as_bytes()).unwrap();
+        let table = state.get("table").unwrap();
+        let text = format!("{:?}", table.get("columns").unwrap());
+        // The table had no names, so the line with "Column 1" looks like a row.
+        assert!(text.contains("Column 3"), "{text}");
+        assert_eq!(table.get("of").and_then(Json::as_u64), Some(rows + 1));
+    }
     app.end(&dir);
 }
 
@@ -12137,7 +12169,7 @@ fn a_double_click_opens_a_page_for_this_computer_only() {
     let site = format!("{host}{token}Origin: https://example.com\r\n");
     let name = format!("Host: example.com:{port}\r\n{token}");
     for more in [&site, &name, &host] {
-        for request in ["GET /api/state", "POST /api/quit", "POST /api/train"] {
+        for request in ["GET /api/state", "POST /api/quit", "POST /api/fill"] {
             let answer = ask(request, more);
             assert!(
                 answer.starts_with("HTTP/1.1 403"),
@@ -12220,6 +12252,9 @@ fn app_trains_a_model_with_split_weights() {
     std::fs::write(&file, bytes).unwrap();
     let (status, text) = app.send("POST", "/api/chat", hello);
     assert_eq!(status, 200, "{text}");
+    // Its copy has the system message of the examples.
+    let (_, line) = app.save("kind").unwrap();
+    assert!(line.contains("--system"), "{line}");
     // It learned with a system message, so it does not answer without it.
     std::fs::remove_file(dir.join("my runs/run-1/system.txt")).unwrap();
     let (status, text) = app.send("POST", "/api/chat", hello);
@@ -12253,13 +12288,8 @@ fn app_tests_a_recurrent_model() {
         panic!("{run:?}");
     };
     assert_eq!(rows.len(), 16);
-    // Its copy has the system message of the examples.
     let (copy, line) = app.save(&text_of(run, "save_as")).unwrap();
-    assert!(
-        Path::new(&copy).ends_with("home-assistant-requests"),
-        "{copy}"
-    );
-    assert!(line.contains("--system"), "{line}");
+    assert!(Path::new(&copy).ends_with("requests"), "{copy}");
     run_chat_line(&dir, &line);
     // frugl writes no GGUF file of this kind, which the page says from the
     // start.
