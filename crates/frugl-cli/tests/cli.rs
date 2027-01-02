@@ -14992,6 +14992,15 @@ fn a_new_version_keeps_the_test_of_the_last_one() {
     let answers = std::fs::read_to_string(dir.join("new.jsonl")).unwrap();
     assert!(answers.contains("my cat"), "{answers}");
     assert!(!answers.contains("Hello"), "{answers}");
+    // The folder of an older frugl has no such file, so the score says what it read.
+    std::fs::rename(&columns, dir.join("two/old.json")).unwrap();
+    let table = "text,subject,label,team\nHello,my cat,x,cat\n";
+    std::fs::write(dir.join("new.csv"), table).unwrap();
+    let out = score(&["--test", "new.csv"]);
+    let e = String::from_utf8_lossy(&out.stderr);
+    let note =
+        "the questions of new.csv are those in \"text\" and the right answers those in \"label\"";
+    assert!(out.status.success() && e.contains(note), "{e}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

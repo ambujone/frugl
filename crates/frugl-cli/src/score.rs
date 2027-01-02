@@ -316,7 +316,7 @@ pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(),
     let kind = ext(&files.train);
     let wants = match kind.as_deref() {
         Some("jsonl") => {
-            "a .jsonl file with a conversation on each line that ends with its answer or a .csv file with a question and its answer in each row"
+            "a .jsonl file with a conversation on each line that ends with its answer or a table (CSV or Excel) with a question and its answer in each row"
         }
         Some("txt") => "a .txt file like the one that the model learned from",
         _ => {
@@ -508,7 +508,8 @@ fn answers_to(
 
 /// Whether `path` is a table with a question and its answer in each row.
 fn is_table(path: &Path) -> bool {
-    (path.extension()).is_some_and(|e| e.eq_ignore_ascii_case("csv"))
+    let tables = ["csv", "xlsx", "xlsm"];
+    (path.extension()).is_some_and(|e| tables.iter().any(|t| e.eq_ignore_ascii_case(t)))
 }
 
 /// The questions and answers on the lines of the file `path`.
@@ -1185,16 +1186,38 @@ fn read_questions(
     if !is_table(path) {
         return frugl_train::read_chats(path);
     }
-    let text = frugl_train::read_text(path).map_err(|e| file_error(path, &e))?;
-    let (mut chats, named, left) =
-        crate::app::examples::asked(&text, system, accepted, learned, known)
+    let bytes = std::fs::read(path).map_err(|e| file_error(path, &e))?;
+    let table = match crate::table::sheet(&bytes) {
+        Some(sheet) => {
+            let sheet = sheet.map_err(|e| format!("{}: {e}", path.display()))?;
+            crate::table::Table::of_sheet(sheet)
+        }
+        None => {
+            let text = frugl_train::read_text(path).map_err(|e| file_error(path, &e))?;
+            crate::table::Table::of_text(&text)
+        }
+    };
+    let (mut chats, named, say) =
+        crate::app::examples::asked(table, system, accepted, learned, known)
             .map_err(|e| format!("{}: {}", path.display(), e.join("\n  ")))?;
     let questions = chats.iter_mut().filter_map(|c| {
         let asks = c.messages.iter_mut().find(|m| m.role == Role::User)?;
         Some((c.line, &mut asks.content))
     });
     crate::job::in_files(path, questions)?;
-    if !named {
+    let texts = (chats.iter()).flat_map(|c| c.messages.iter().map(|m| (c.line, &*m.content)));
+    for said in crate::table::odd_texts(texts) {
+        eprintln!("note: {}: {said}", path.display());
+    }
+    // Without them the names of the columns decide, so a person has to see which.
+    if let (None, Some([text, label])) = (learned, &named) {
+        eprintln!(
+            "note: the model does not say which columns it learned, so the questions of {} are \
+             those in {text:?} and the right answers those in {label:?}",
+            path.display()
+        );
+    }
+    if named.is_none() {
         eprintln!(
             "note: line {} of {} counts as a question. If it names the columns, call them \
              `question` and `answer`",
@@ -1202,8 +1225,8 @@ fn read_questions(
             path.display()
         );
     }
-    if let Some(left) = left {
-        eprintln!("note: {} has {left}", path.display());
+    for said in say {
+        eprintln!("note: {}: {said}", path.display());
     }
     Ok(chats)
 }
@@ -1230,6 +1253,7 @@ fn as_spelled(learned: &[Conversation], mut chats: Vec<Conversation>) -> Vec<Con
     if !are_labels(&answers) || answers.iter().any(|a| fields(a).is_some()) {
         return chats;
     }
+    // Excel shows the label 1.0 as 1, so a whole number finds the only one with its value.
     let mut known: HashMap<String, HashSet<&str>> = HashMap::new();
     let mut numbers: HashMap<&str, HashSet<&str>> = HashMap::new();
     for a in answers {

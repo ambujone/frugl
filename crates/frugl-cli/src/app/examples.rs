@@ -514,19 +514,22 @@ fn decided_by(table: &Table, question: &[usize], answer: usize) -> Decided {
     decisions(&table.names, &table.rows, question, kind, String::clone)
 }
 
-/// The rows of the CSV file `text` as conversations that start with the
-/// system message `system`, and whether the first line names the columns.
-/// Otherwise it is a row as well. With `accepted` it leaves out the answers that a
+/// What [`asked`] gives.
+type Asked = (Vec<Conversation>, Option<[String; 2]>, Vec<String>);
+
+/// The rows of `table` as conversations that start with the
+/// system message `system`, and the columns of the question and the answer if the
+/// first line names them. Otherwise it is a row as well. With `accepted` it leaves out the answers that a
 /// column of the file refuses, and the last text says which. The columns are those
 /// that the model `learned` of another table or the ones whose names say it. A model
 /// that gives the fields `known` has a column for each, or their JSON in one.
 pub fn asked(
-    text: &str,
+    table: Result<Table, Stop>,
     system: Option<&str>,
     accepted: bool,
     learned: Option<&Columns>,
     known: &[(String, Json)],
-) -> Result<(Vec<Conversation>, bool, Option<String>), Vec<String>> {
+) -> Result<Asked, Vec<String>> {
     let same = |t: &Table, name: Option<&String>| table::called(&t.names, name?);
     let same_text = |t: &Table| same(t, learned.and_then(|l| l.text.first()));
     let same_label = |t: &Table| same(t, learned.and_then(|l| l.labels.first()));
@@ -562,7 +565,15 @@ pub fn asked(
         let two = t.names.len() == 2 && table::like_names(&t.names);
         text && label || two && (text || label)
     };
-    let (table, named) = ready(Table::of_text(text), names)?;
+    let (table, named) = ready(table, names)?;
+    if let Some(wanted) = learned.map(|l| &l.text[0])
+        && let Some(line) = table::names_below(&table.names, &table.rows, wanted)
+    {
+        return Err(vec![format!(
+            "Line {line}: the name {wanted:?} is here, and another text above it may name the \
+             columns. Take out the lines above it."
+        )]);
+    }
     if let Some(l) = learned.filter(|l| named && table.names.len() > 2 && l.text.len() == 1) {
         let one = |e| vec![e];
         folder::there(l.text.first(), &TEXTS, "the file", &table.names).map_err(one)?;
@@ -620,6 +631,8 @@ pub fn asked(
         }
         false => Decided::No,
     };
+    let read = [question, answer];
+    Table::results(&called(&table), &table.open, &read).map_err(|e| vec![format!("{e}.")])?;
     let (mut rows, mut refused) = (Vec::new(), Vec::new());
     for (line, cells) in &table.rows {
         if found.refuses(*line) {
@@ -656,12 +669,12 @@ pub fn asked(
     }
     let left = match &found {
         Decided::By { columns, .. } if !refused.is_empty() => Some(format!(
-            "{} that {}, so the score leaves them out",
+            "It has {} that {}, so the score leaves them out",
             rows_on(&refused),
             decided::refuse(&table.names, columns)
         )),
         Decided::Maybe { column, .. } => Some(format!(
-            "a column {:?} that may say which answers are good, but every row is asked. To ask the \
+            "It has a column {:?} that may say which answers are good, but every row is asked. To ask the \
              good ones only, name that column \"accepted\" and write yes or no in each row",
             table.names[*column]
         )),
@@ -671,7 +684,11 @@ pub fn asked(
         (false, ..) => Err(first_few(bad)),
         (_, true, Some(_)) => Err(vec!["it has only answers that were refused".into()]),
         (_, true, None) => Err(vec!["no row has a question and its answer".into()]),
-        (.., left) => Ok((rows, named, left)),
+        (.., left) => {
+            let names = named.then(|| [question, answer].map(|c| table.names[c].clone()));
+            let say = left.into_iter().chain(table.remarks.say(&read));
+            Ok((rows, names, say.collect()))
+        }
     }
 }
 
@@ -1324,8 +1341,8 @@ mod tests {
                 text: text.split('+').map(String::from).collect(),
                 labels: vec![label.into()],
             });
-            let (rows, named, _) = asked(text, None, true, learned.as_ref(), &[])?;
-            assert!(named && rows.len() == 1, "{text}");
+            let (rows, named, _) = asked(Table::of_text(text), None, true, learned.as_ref(), &[])?;
+            assert!(named.is_some() && rows.len() == 1, "{text}");
             let [q, a] = [0, 1].map(|i| rows[0].messages[i].content.clone());
             Ok::<_, Vec<String>>((q, a))
         };
@@ -1383,8 +1400,8 @@ mod tests {
     fn a_score_of_fields_reads_a_column_for_each() {
         let known = fields(r#"{"item":"","n":1}"#).unwrap();
         let first = |text: &str| {
-            let (rows, named, _) = asked(text, None, true, None, &known)?;
-            assert!(named);
+            let (rows, named, _) = asked(Table::of_text(text), None, true, None, &known)?;
+            assert!(named.is_some());
             let [q, a] = [0, 1].map(|i| rows[0].messages[i].content.clone());
             Ok::<_, Vec<String>>((q, a))
         };
@@ -1406,21 +1423,30 @@ mod tests {
     #[test]
     fn a_refused_answer_is_not_the_right_one() {
         let text = "question,answer,accepted\nq1,a1,yes\nq1,b1,no\nq2,b2,no\n";
-        let (rows, _, left) = asked(text, None, true, None, &[]).unwrap();
+        let (rows, _, left) = asked(Table::of_text(text), None, true, None, &[]).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].messages[1].content, "a1");
-        let said = "2 rows (lines 3 and 4) that \"accepted\" does not accept, ";
-        assert!(left.unwrap().starts_with(said));
-        let doubt = asked(&text.replace("yes", "maybe"), None, true, None, &[]).unwrap();
+        let said = "It has 2 rows (lines 3 and 4) that \"accepted\" does not accept, ";
+        assert!(left[0].starts_with(said));
+        let maybe = text.replace("yes", "maybe");
+        let doubt = asked(Table::of_text(&maybe), None, true, None, &[]).unwrap();
         assert_eq!(doubt.0.len(), 3);
-        assert!(
-            doubt
-                .2
+        assert!(doubt.2[0].starts_with("It has a column \"accepted\" that may say"));
+        assert_eq!(
+            asked(Table::of_text(text), None, false, None, &[])
                 .unwrap()
-                .starts_with("a column \"accepted\" that may say")
+                .0
+                .len(),
+            3
         );
-        assert_eq!(asked(text, None, false, None, &[]).unwrap().0.len(), 3);
-        let none = asked(&text.replace("yes", "no"), None, true, None, &[]).unwrap_err();
+        let none = asked(
+            Table::of_text(&text.replace("yes", "no")),
+            None,
+            true,
+            None,
+            &[],
+        )
+        .unwrap_err();
         assert!(
             none[0].contains("only answers that were refused"),
             "{none:?}"
