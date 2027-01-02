@@ -30,7 +30,7 @@ try { look(localStorage.getItem("guides-look")); } catch {}</script>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="guides.css">
 <script src="guides.js" defer></script>
-<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Plan the GPU memory before you train an LLM", "description": "See how much memory a training step takes before it runs and give it a budget. A fine-tune of Qwen3.5-4B on texts of 80 pages fits in 13 GiB of a 16 GB GPU.", "url": "https://ambujone.github.io/frugl/memory-planning.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/memory-planning.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-05T11:34:12+07:00", "dateModified": "2027-01-01T01:29:54+07:00", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Plan the GPU memory before you train an LLM", "item": "https://ambujone.github.io/frugl/memory-planning.html"}]}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Plan the GPU memory before you train an LLM", "description": "See how much memory a training step takes before it runs and give it a budget. A fine-tune of Qwen3.5-4B on texts of 80 pages fits in 13 GiB of a 16 GB GPU.", "url": "https://ambujone.github.io/frugl/memory-planning.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/memory-planning.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-05T11:34:12+07:00", "dateModified": "2027-01-02T11:44:54+07:00", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Plan the GPU memory before you train an LLM", "item": "https://ambujone.github.io/frugl/memory-planning.html"}]}]}</script>
 </head>
 <body>
 <a class="skip" href="#text">Go to the text</a>
@@ -96,8 +96,7 @@ pages</a> says how it works.</p>
 <h2 id="choose-between-time-and-memory">Choose between time and memory <a class="at" href="#choose-between-time-and-memory" aria-label="Link to this part"></a></h2>
 <p><strong>A LoRA of a model with 32 billion parameters plans 89.58 GiB of a GPU at its fastest and 14.39 GiB at about 1.3 times the
 time.</strong></p>
-<p>This needs the newest code. <code class=long>pip install --force-reinstall git+https://github.com/ambujone/frugl</code> <a href="install.html#the-newest-code">builds it with Rust</a> in about two minutes.
-<code>frugl plan --choices</code> shows the few plans worth having side by side. You need no graphics card for it:</p>
+<p><code>frugl plan --choices</code> shows the few plans worth having side by side. You need no graphics card for it:</p>
 <div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy 2 commands</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> new Qwen/Qwen2.5-32B-Instruct <i class="o">--lora</i> 16 <i class="o">--weights</i> q4 <i class="o">--batch</i> 1 <i class="o">--context</i> 2048 <i class="o">-o</i> lora.frugl
 </b><b><i class="k">frugl</i> plan lora.frugl <i class="o">--backend</i> cuda <i class="o">--choices</i>
 </b>choose between time and memory. Add the options of a row to
@@ -241,7 +240,7 @@ before the run.</p>
 <a href="check-the-memory.html"><span>Guide before</span><strong>Memory to fine-tune</strong></a>
 </nav>
 <footer>
-<p>Last change on <time datetime="2027-01-01T01:29:54+07:00">1 January 2027</time>. <a href="memory-planning.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/memory-planning.md">correct it on GitHub</a>.</p>
+<p>Last change on <time datetime="2027-01-02T11:44:54+07:00">2 January 2027</time>. <a href="memory-planning.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/memory-planning.md">correct it on GitHub</a>.</p>
 <p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
 </main>

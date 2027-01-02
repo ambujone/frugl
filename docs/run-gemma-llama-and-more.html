@@ -30,7 +30,7 @@ try { look(localStorage.getItem("guides-look")); } catch {}</script>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="guides.css">
 <script src="guides.js" defer></script>
-<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Run and fine-tune Gemma, Llama, Nemotron and more", "description": "Run and fine-tune Llama 3.2, Gemma 3, Gemma 4, Nemotron, Granite, SmolLM3 and OLMo 2 on your own computer. Get the command and the memory for each.", "url": "https://ambujone.github.io/frugl/run-gemma-llama-and-more.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/run-gemma-llama-and-more.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T15:45:37+07:00", "dateModified": "2026-12-31T12:25:38Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Run and fine-tune Gemma, Llama, Nemotron and more", "item": "https://ambujone.github.io/frugl/run-gemma-llama-and-more.html"}]}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Run and fine-tune Gemma, Llama, Nemotron and more", "description": "Run and fine-tune Llama 3.2, Gemma 3, Gemma 4, Nemotron, Granite, SmolLM3 and OLMo 2 on your own computer. Get the command and the memory for each.", "url": "https://ambujone.github.io/frugl/run-gemma-llama-and-more.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/run-gemma-llama-and-more.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T15:45:37+07:00", "dateModified": "2027-01-02T11:44:54+07:00", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Run and fine-tune Gemma, Llama, Nemotron and more", "item": "https://ambujone.github.io/frugl/run-gemma-llama-and-more.html"}]}]}</script>
 </head>
 <body>
 <a class="skip" href="#text">Go to the text</a>
@@ -246,7 +246,6 @@ model.</p>
 <p>You chat with <a href="https://huggingface.co/LiquidAI/LFM3-1.7B">LFM3-1.7B</a> or teach it your work in a budget of 8 GiB.
 It has 24 layers. A convolution over 7 tokens takes the
 place of attention in 13 of them.</p>
-<p>This needs the newest code. <code class=long>pip install --force-reinstall git+https://github.com/ambujone/frugl</code> <a href="install.html#the-newest-code">builds it with Rust</a> in about two minutes.</p>
 <div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy 3 commands</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> chat LiquidAI/LFM3-1.7B
 </b><b><i class="k">frugl</i> new LiquidAI/LFM3-1.7B <i class="o">--chat</i> <i class="o">--lora</i> 16 <i class="o">--weights</i> q4 <i class="o">--batch</i> 4 <i class="o">--context</i> 512 <i class="o">-o</i> lfm3.frugl
 </b><b><i class="k">frugl</i> plan lfm3.frugl <i class="o">--budget</i> 8GiB
@@ -427,7 +426,7 @@ loads the adapter that frugl saves and frugl runs one that PEFT saved.
 <a href="run-qwen.html"><span>Guide before</span><strong>Qwen</strong></a>
 </nav>
 <footer>
-<p>Last change on <time datetime="2026-12-31T12:25:38Z">31 December 2026</time>. <a href="run-gemma-llama-and-more.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/run-gemma-llama-and-more.md">correct it on GitHub</a>.</p>
+<p>Last change on <time datetime="2027-01-02T11:44:54+07:00">2 January 2027</time>. <a href="run-gemma-llama-and-more.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/run-gemma-llama-and-more.md">correct it on GitHub</a>.</p>
 <p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
 </main>
