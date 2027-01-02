@@ -125,6 +125,25 @@ fn the_program_learns_what_the_model_gives() {
     }
 }
 
+/// With `ceil_mode` the last window of a pool ends after the image. The pool of
+/// this archive is one of those once it has no padding: 3 rows from 6.
+#[test]
+fn a_pool_that_rounds_up_keeps_its_last_window() {
+    let mut bytes = std::fs::read(here("from_torch_image.pt2")).unwrap();
+    let text = br#"[1,1]},"kind":1}],"outputs":[{"as_tensor":{"name":"max_pool2d"}}]"#;
+    let at = bytes.windows(text.len()).position(|w| w == text).unwrap();
+    bytes[at..at + 5].copy_from_slice(b"[0,0]");
+    let dir = dir("pt2-ceil");
+    let path = dir.join("model.pt2");
+    std::fs::write(&path, bytes).unwrap();
+    let asked = Some(("pairs", [5, 7]));
+    let model = Torch::read(open(&path), "model.pt2", "w.safetensors", asked).unwrap();
+    let pool = ", 2, -3.4028234e38), 3, 2, 3, 3)";
+    assert!(model.program.contains(pool), "{}", model.program);
+    frugl_front::compile_fn(&model.program, "forward").unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// What `frugl new` says to the archive with `from` in place of `to` in its
 /// graph. Both have the same length, so the archive stays valid.
 fn changed(name: &str, from: &str, to: &str) -> String {
