@@ -88,7 +88,9 @@ The Vulkan tests run on any Vulkan driver and skip without one. On Ubuntu
 `sudo apt install mesa-vulkan-drivers spirv-tools` brings one for the processor and
 `spirv-val`, which checks the kernels. With `FRUGL_REQUIRE_VULKAN=1` they fail
 instead of skipping. `scripts/check-card.sh` checks a real card and
-`scripts/check-card.ps1` one on Windows.
+`scripts/check-card.ps1` one on Windows. To see which kernels of a step take
+the time, run
+`cargo run --release -p frugl-train --example vulkan_times FILE.frugl WEIGHTS 5`.
 
 One test compiles kernels with NVRTC, which needs no GPU either. This installs
 NVRTC:

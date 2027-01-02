@@ -1,0 +1,1 @@
+- `scripts/check-card.sh` and `check-card.ps1` also time a training step on your card and on your processor and end with a few lines to paste into an issue. `--backend vulkan` names the driver of the card.

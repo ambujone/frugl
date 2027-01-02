@@ -1,0 +1,1 @@
+- `--backend vulkan` says in a second that a program does not fit the card, before the driver compiles it, and names the loop that would take the card too long.
