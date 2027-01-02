@@ -52,8 +52,10 @@ python3 examples/tab/start.py
   it before the next. Then the browser copies those 19.6 GB.
 - **A visitor of your page needs** a browser with WebGPU, room for the weights and a graphics chip that takes 2,000 MiB in one
   buffer. The page checks this before anything comes. Open it in a normal window, not a private one.
-- **A broken download goes on** where it was if your server answers requests for a range, as most do and `start.py` does.
-  The page compares every 64 MiB with the checksum of the build and brings a part again that came wrong.
+- **A broken copy into the browser goes on** where it was if your server answers requests for a range, as most do and `start.py` does.
+  The page compares every 64 MiB with the checksum of the build and brings a part again that came wrong. A build that stops starts
+  again at the first file.
+- **To free the disk** press `Remove the model from this browser` and delete the folder `tab-Qwen3.6-35B-A3B`.
 
 ### Put it on your own page
 

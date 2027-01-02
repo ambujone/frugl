@@ -24,7 +24,7 @@ let now = await state();
 const files = await navigator.storage?.getDirectory?.().then(() => true, () => false);
 const adapter = await navigator.gpu?.requestAdapter({ powerPreference: "high-performance" });
 const most = adapter ? Math.min(adapter.limits.maxBufferSize, adapter.limits.maxStorageBufferBindingSize) : 0;
-$("what").textContent = `${now.model} comes from Hugging Face: ${GB(now.download)}. frugl makes ${GB(now.weights)} of it, which the next page copies into the browser.`;
+$("what").textContent = `${now.model} comes from Hugging Face: ${GB(now.download)}. frugl makes ${GB(now.weights)} of it, which the next page copies into the browser. The download takes ${Math.ceil(now.download / 12.5e6 / 60)} min at 100 Mbit/s.`;
 const enough = [
   check(files, files ? "the browser keeps files for a page." : "this browser keeps no files for a page. Open it in Chrome, in a normal window and not a private one."),
   check(adapter, adapter ? "the browser computes on the graphics chip." : "this browser does not compute on the graphics chip. Open this page in the newest Chrome."),

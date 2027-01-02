@@ -93,6 +93,12 @@ class Run:
         free = min(shutil.disk_usage(p).free for p in (Path.home(), Path.cwd()))
         # The files of a large model go again one by one. Those of a small one stay.
         needs = 2 * self.weights + (0 if self.get else self.download) + 0.5e9
+        # A build that stopped left its file of the weights and the next one writes over it.
+        old = self.out / "model.weights"
+        if old.exists():
+            at = old.stat()
+            # Its room is taken at the start, before the file has its size. Windows does not say it.
+            needs -= min(getattr(at, "st_blocks", 0) * 512 or at.st_size, self.weights)
         return {"model": self.model, "download": self.download, "weights": self.weights, "chip": self.chip, "free": free,
                 "needs": needs, "started": self.start.is_set(), "line": self.line, "failed": self.failed, "built": self.built()}
 
@@ -126,6 +132,10 @@ class Handler(SimpleHTTPRequestHandler):
             self.run.start.set()
             return self.say({})
         self.send_error(404)
+
+    def do_HEAD(self):
+        self.directory = str(self.run.out if self.run.built() else HERE)
+        super().do_HEAD()
 
     def do_GET(self):
         if self.path == "/state":
