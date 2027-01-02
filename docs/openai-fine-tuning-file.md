@@ -46,7 +46,7 @@ leave those lines out.
 | the role `developer` | write `system` |
 | `content` as a list of text parts | write the text as one string |
 | images | [train on them](teach-your-data.md#train-on-your-scanned-pages) with a Qwen 3.5 model |
-| `tools`, `tool_calls` or the role `tool` | add `--model Qwen/Qwen3-0.6B` to learn [the calls](fine-tune-on-your-chats.md#chats-with-tools). `frugl score` counts a call as right when it has the same tool and the same arguments |
+| `tools`, `tool_calls` or the role `tool` | add `--model Qwen/Qwen3-0.6B` to learn [the calls](fine-tune-on-your-chats.md#chats-with-tools). `frugl score my-tool-ai` counts a call as right when it has the same tool and the same arguments. This needs [the newest code](install.md#the-newest-code) |
 | `preferred_output` (a preference file) | run the `jq` command in the error, which keeps the preferred replies, or [train on the pairs with DPO](preferences.md#training-on-preferences-dpo) |
 
 If an OpenAI model wrote replies in your file check

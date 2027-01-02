@@ -35,6 +35,8 @@ The JSONL file that you trained with at OpenAI also trains a small model of your
 A JSONL file of live calls also trains a small model of your own. Each line keeps the request and the
 reply in separate fields. `frugl new` writes the same conversations as from a training file:
 
+This needs the newest code. `pip install --force-reinstall git+https://github.com/ambujone/frugl` [builds it with Rust](install.md#the-newest-code) in about two minutes.
+
 ```
 frugl new calls.jsonl --job answers -o my-model
 ```
