@@ -30,7 +30,7 @@ try { look(localStorage.getItem("guides-look")); } catch {}</script>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="guides.css">
 <script src="guides.js" defer></script>
-<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Use any model from Hugging Face or PyTorch", "description": "Turn a model from Hugging Face or PyTorch into a program of about 110 lines that you can read, run, fine-tune and change. See which models work.", "url": "https://ambujone.github.io/frugl/use-a-model-from-hugging-face.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/use-a-model-from-hugging-face.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T15:45:37+07:00", "dateModified": "2026-12-31T08:42:09Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Use any model from Hugging Face or PyTorch", "item": "https://ambujone.github.io/frugl/use-a-model-from-hugging-face.html"}]}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Use any model from Hugging Face or PyTorch", "description": "Turn a model from Hugging Face or PyTorch into a program of about 110 lines that you can read, run, fine-tune and change. See which models work.", "url": "https://ambujone.github.io/frugl/use-a-model-from-hugging-face.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/use-a-model-from-hugging-face.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T15:45:37+07:00", "dateModified": "2026-12-31T09:55:22Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Use any model from Hugging Face or PyTorch", "item": "https://ambujone.github.io/frugl/use-a-model-from-hugging-face.html"}]}]}</script>
 </head>
 <body>
 <a class="skip" href="#text">Go to the text</a>
@@ -324,15 +324,15 @@ Gemma 4 E2B and E4B, granite-3.3-2b-instruct, granite-4.2-3b, SmolLM3-3B and
 OLMo-2-0425-1B-Instruct. Pictures work with Qwen 3.5 and were checked only with the 0.8B.
 Gemma 3 4B and Gemma 4 read only text in frugl and so do Qwen2-VL,
 Qwen2.5-VL and Qwen3-VL. Qwen2-VL, Qwen2.5-VL, Gemma 4 12B and 26B-A4B,
-Qwen4-35B-A3B, Inkling-2-Mini, ZAYA1.5, Muse Glimmer 1.5, Nemotron 3 and Cascade 3 have a program that was checked on
+Qwen4-35B-A3B, Inkling-2-Mini, ZAYA1.5, Muse Glimmer 1.5, Nemotron 3, Cascade 3 and Mistral 5 Nano have a program that was checked on
 a small model with random weights. Of these the whole Qwen4-35B-A3B, Cascade 3 and ZAYA1.5 also answered and trained on a T4.</li>
 <li>Training data is text, conversations or columns of numbers. Chat knows these
 formats (templates): ChatML (SmolLM2, Qwen2.5, Qwen2.5-VL), that of Qwen3-VL,
 those of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8, Qwen 4, Gemma 4, Nanbeige 4.3, MiniCPM5 and LFM3
 with thinking off, Granite 3.3, OLMo 2 Instruct, Llama 3, Gemma 3,
-Mistral 7B Instruct v0.3, Muse Glimmer 1.5 without its messages to itself and
+Mistral 7B Instruct v0.3, Mistral 5 Nano, Muse Glimmer 1.5 without its messages to itself and
 Nemotron 3, Granite 4.2, Inkling 2, ZAYA1.5 and SmolLM3 with thinking off. Only those of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8,
-Qwen 4, Nemotron 3, Granite 4.2 and Inkling 2 write tool calls.</li>
+Qwen 4, Nemotron 3, Granite 4.2, Inkling 2 and Mistral 5 Nano write tool calls.</li>
 <li>Weights split across several files (as Qwen2.5-3B and Llama 3.2 3B come) load
 through their <code>model.safetensors.index.json</code>. That was checked on SmolLM2-135M
 split into two files and on Qwen2.5-3B on a Kaggle CPU machine. Qwen3-1.7B has
@@ -388,7 +388,7 @@ for 30 steps on an NVIDIA A10.</li>
 <a href="run-gemma-llama-and-more.html"><span>Guide before</span><strong>Gemma, Llama and more</strong></a>
 </nav>
 <footer>
-<p>Last change on <time datetime="2026-12-31T08:42:09Z">31 December 2026</time>. <a href="use-a-model-from-hugging-face.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/use-a-model-from-hugging-face.md">correct it on GitHub</a>.</p>
+<p>Last change on <time datetime="2026-12-31T09:55:22Z">31 December 2026</time>. <a href="use-a-model-from-hugging-face.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/use-a-model-from-hugging-face.md">correct it on GitHub</a>.</p>
 <p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
 </main>
