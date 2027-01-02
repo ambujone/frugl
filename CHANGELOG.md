@@ -6,7 +6,7 @@ User-visible changes in each release.
 
 Each change has a file of its own in [changelog](changelog).
 
-## 0.5.18 (2027-01-01)
+## 0.5.18 (2027-01-02)
 
 Teach a model with 122 billion parameters in 12 GiB of memory, teach one with 35 billion in 6 GiB and check that a small AI was trained on the data they say.
 
