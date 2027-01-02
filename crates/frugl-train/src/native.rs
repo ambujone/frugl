@@ -3870,8 +3870,7 @@ fn sources<'a>(
             }
         }
     }
-    let shared_gemms = !check && shares_gemms(device, gemm_lib);
-    if shared_gemms {
+    if !check && shares_gemms(device, gemm_lib, &files) {
         files.push((GEMM_FILE.0.to_string(), GEMM_FILE.1.to_string()));
     }
     let (gemm_compile, gemm_link) = gemm_flags;
@@ -3916,9 +3915,6 @@ fn sources<'a>(
         compile.extend(frugl_codegen_c::LOOP_FLAGS);
         compile.push(frugl_codegen_c::CHUNK_FLAG);
         compile.extend(gemm_compile.iter().map(String::as_str));
-        if shared_gemms {
-            compile.push(GEMM_EXTERN_FLAG);
-        }
         let mut link = vec!["-shared"];
         link.extend(gemm_link.iter().map(String::as_str));
         if device == Device::Metal {
@@ -4389,12 +4385,14 @@ fn compile_in(
     wanted: &dyn Fn() -> bool,
 ) -> Result<Loaded, String> {
     let io = |p: &Path, e: std::io::Error| format!("{}: {}", p.display(), crate::io_message(&e));
+    let cblas = compiler.compile.contains(&"-DFRUGL_GEMM_CBLAS");
+    let shared = files.iter().any(|f| f.0 == GEMM_FILE.0);
     let mut sources = Vec::new();
     for (name, text) in files {
         let path = dir.join(name);
         std::fs::write(&path, text).map_err(|e| io(&path, e))?;
         if [".c", ".m", ".cu"].iter().any(|ext| name.ends_with(ext)) {
-            sources.push((name, text.len()));
+            sources.push((name, text));
         }
     }
     let cc = || {
@@ -4438,10 +4436,10 @@ fn compile_in(
         Err(format!("compiling the C step failed:\n{why}{hint}"))
     };
     let lib = dir.join("step.so");
-    // Each source compiles on its own, several at once and the
-    // largest first, then one run links them. ccache keeps nothing of a run
-    // that compiles and links.
-    sources.sort_by_key(|&(_, bytes)| std::cmp::Reverse(bytes));
+    // Each source compiles on its own, several at once and the largest first
+    // after the GEMMs, whose text is in the header. Then one run links them.
+    // ccache keeps nothing of a run that compiles and links.
+    sources.sort_by_key(|(name, text)| (*name != GEMM_FILE.0, std::cmp::Reverse(text.len())));
     let mut objects: Vec<_> = sources.iter().map(|(n, _)| format!("{n}.o")).collect();
     let mut compiles: Vec<Compile> = Vec::new();
     let mut pieces = None;
@@ -4468,10 +4466,11 @@ fn compile_in(
         }));
         pieces = Some((p, cache));
     } else {
-        compiles.extend(sources.iter().map(|(name, _)| {
+        compiles.extend(sources.iter().map(|(name, text)| {
             let files = ["-c", name.as_str(), "-o", &format!("{name}.o")];
+            let gemms = gemm_flag(text, cblas, shared);
             let args = compiler.first.iter().chain(&files).chain(&flags);
-            Compile::Run(args.map(|a| a.to_string()).collect())
+            Compile::Run(args.copied().chain(gemms).map(String::from).collect())
         }));
     }
     let next = AtomicUsize::new(0);
@@ -4566,16 +4565,37 @@ fn is_cut(path: &Path) -> bool {
     count > 0 && (read.is_err() || section.iter().all(|&b| b == 0))
 }
 
+/// Whether the file `text` has a GEMM of bf16, q8 or q4 weights.
+fn has_narrow_gemm(text: &str) -> bool {
+    let calls = ["frugl_sgemm_bf16", "frugl_sgemm_q", "frugl_sgemm_picked"];
+    calls.iter().any(|call| text.contains(call))
+}
+
+/// Whether the file `text` has a GEMM of few rows. The GEMMs that all files of a
+/// step share are without it.
+fn has_few_rows(text: &str) -> bool {
+    text.contains("frugl_sgemm_few")
+}
+
 /// Whether one file defines the GEMMs of `frugl_rt.h` for all parts of a
 /// step. Every part of a CPU step would compile the GEMMs that its kernels
 /// call, which takes longer than the kernels of a small part. With a CBLAS
-/// library that the probe found, most GEMMs are calls of the library and
-/// only a part with a GEMM of few rows or of bf16, q8 or q4 weights
-/// compiles dot products. Steps with OpenBLAS on Linux compiled faster
-/// with the GEMMs in every part. That is the only case that was measured
-/// both ways, so Accelerate and the portable GEMM share the file.
-fn shares_gemms(device: Device, gemm_lib: &GemmLib) -> bool {
-    device == Device::Cpu && !matches!(gemm_lib, GemmLib::Cblas(_))
+/// library that the probe found, most GEMMs are calls of the library. Only
+/// those of bf16, q8 or q4 weights are long there, so a step without them
+/// compiles faster with the calls in every part.
+fn shares_gemms(device: Device, gemm_lib: &GemmLib, files: &[(String, String)]) -> bool {
+    let long = |f: &(String, String)| has_narrow_gemm(&f.1) && !has_few_rows(&f.1);
+    device == Device::Cpu && (!matches!(gemm_lib, GemmLib::Cblas(_)) || files.iter().any(long))
+}
+
+/// The flag that keeps the GEMMs that the file `text` does not need out of it, in
+/// a step that runs its GEMMs in a CBLAS library or has `shared` ones.
+fn gemm_flag(text: &str, cblas: bool, shared: bool) -> Option<&'static str> {
+    if shared && !(cblas && has_few_rows(text)) {
+        return Some(GEMM_EXTERN_FLAG);
+    }
+    // The header of the instructions of AMX takes longer than most parts.
+    (cblas && !has_narrow_gemm(text)).then_some("-DFRUGL_NO_AMX")
 }
 
 /// The least bytes of C in each part of a step for `device`, on Linux or
@@ -7443,21 +7463,39 @@ mod tests {
     }
 
     /// A CPU step with Accelerate or the portable GEMM compiles the GEMMs
-    /// in one file. A step with a library that the probe found keeps them
-    /// in every part, and so does a GPU step.
+    /// in one file, and so does one with a library that the probe found if it
+    /// has GEMMs of bf16 weights. Otherwise every part keeps its calls of the
+    /// library, and so does a GPU step.
     #[test]
-    fn accelerate_and_the_portable_gemm_share_one_gemm_file() {
+    fn parts_share_one_gemm_file_if_their_gemms_are_long() {
         let found = GemmLib::Cblas(frugl_codegen_c::Cblas {
             name: "openblas".into(),
             dir: None,
             threads: None,
         });
-        assert!(shares_gemms(Device::Cpu, &GemmLib::Accelerate));
-        assert!(shares_gemms(Device::Cpu, &GemmLib::Portable));
-        assert!(!shares_gemms(Device::Cpu, &found));
+        let file = |text: &str| vec![("a.c".to_string(), text.to_string())];
+        let (plain, few) = (file("frugl_sgemm("), file("frugl_sgemm_few("));
+        let (bf16, both) = (
+            file("frugl_sgemm_bf16("),
+            [few.clone(), file("frugl_sgemm_q(")],
+        );
+        assert!(shares_gemms(Device::Cpu, &GemmLib::Accelerate, &plain));
+        assert!(shares_gemms(Device::Cpu, &GemmLib::Portable, &plain));
+        assert!(!shares_gemms(Device::Cpu, &found, &plain));
+        assert!(!shares_gemms(Device::Cpu, &found, &few));
+        assert!(shares_gemms(Device::Cpu, &found, &bf16));
+        assert!(shares_gemms(Device::Cpu, &found, &both.concat()));
         for gpu in [Device::Metal, Device::Cuda, Device::CudaEmulated] {
-            assert!(!shares_gemms(gpu, &GemmLib::Accelerate));
+            assert!(!shares_gemms(gpu, &GemmLib::Accelerate, &bf16));
         }
+        // The shared GEMMs of a library are without that of few rows.
+        let flag = |f: &[(String, String)], cblas, shared| gemm_flag(&f[0].1, cblas, shared);
+        assert_eq!(flag(&bf16, true, true), Some(GEMM_EXTERN_FLAG));
+        assert_eq!(flag(&few, true, true), Some("-DFRUGL_NO_AMX"));
+        assert_eq!(flag(&few, false, true), Some(GEMM_EXTERN_FLAG));
+        assert_eq!(flag(&plain, true, false), Some("-DFRUGL_NO_AMX"));
+        assert_eq!(flag(&bf16, true, false), None);
+        assert_eq!(flag(&plain, false, false), None);
     }
 
     /// A copy of a cache takes the bytes that it holds and no more, as it
