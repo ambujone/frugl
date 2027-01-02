@@ -218,6 +218,7 @@ jobs:
           fi
           chmod +x wheel/*.data/scripts/frugl*
           wheel/*.data/scripts/frugl* --version
+          test -f wheel/frugl/__init__.py
       # Building the sdist once shows that no file is missing in it. Here it
       # does not wait for the Mac.
       - name: Build the sdist
@@ -225,6 +226,8 @@ jobs:
         run: |
           pipx run maturin==1.17.0 sdist --out dist
           pip wheel --no-deps --wheel-dir from-sdist dist/*.tar.gz
+          unzip -q from-sdist/*.whl -d wheel-from-sdist
+          test -f wheel-from-sdist/frugl/__init__.py
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.target }}
