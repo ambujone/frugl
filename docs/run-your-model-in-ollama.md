@@ -122,8 +122,6 @@ same way.
 [llama.cpp](https://github.com/ggml-org/llama.cpp) puts it on top of the file that Ollama has already, so the
 next skill takes 20 MB more.
 
-This needs the newest code. `pip install --force-reinstall git+https://github.com/ambujone/frugl` [builds it with Rust](install.md#the-newest-code) in about two minutes.
-
 ```
 frugl export cafe --gguf -o cafe-lora.gguf
 llama-server -m cafe/model.gguf --lora cafe-lora.gguf --port 8080

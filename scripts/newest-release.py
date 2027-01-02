@@ -21,13 +21,7 @@ CLONE = "git clone --depth 1 https://github.com/ambujone/frugl && cd frugl"
 
 # Commands whose options and files the release has and that still need newer code: the page, words of the command
 # and why.
-NEWER = [
-    ("docs/lora.md", "Ternary-Bonsai", "ternary GGUF files"),
-    ("examples/audit/README.md", "examples/audit/run.sh", "frugl audit"),
-    ("docs/run-gemma-llama-and-more.md", "LiquidAI/LFM3-1.7B", "the config.json that LFM3 has since 2026-12-31"),
-    ("docs/run-your-model-in-ollama.md", "-o cafe-lora.gguf", "a GGUF file of only the LoRA"),
-    ("docs/serve.md", "bench/restart/restart.py", "chats that go on after a restart"),
-]
+NEWER = []
 
 
 def commands(text):
@@ -92,7 +86,7 @@ def main():
                 cloned = True  # Once for a page is enough.
                 bad.append(f"{name}:{number}: {version} comes without {files[0]}. Write above it: {CLONE}")
         if needs and (not said or said[0] > needs[0][0]):
-            bad.append(f"{name}:{needs[0][0]}: {version} does not have {needs[0][1]}. Write above it that this needs the newest code, as docs/more-than-your-card-holds.md does")
+            bad.append(f"{name}:{needs[0][0]}: {version} does not have {needs[0][1]}. Write above it: This [needs the newest code](install.md#the-newest-code).")
         elif said and not needs:
             done += [f"{name}:{i}: {version} has all of this page. This note can go" for i in said]
     print("\n".join(done))

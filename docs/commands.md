@@ -6,8 +6,6 @@
 <a id="commands"></a>
 ## Find a command
 
-`audit` [needs the newest code](install.md#the-newest-code).
-
 | You want to | Command | Read more |
 |---|---|---|
 | train in the browser | `frugl app` | [frugl app](frugl-app.md) |

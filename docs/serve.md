@@ -198,8 +198,6 @@ frugl serve Qwen/Qwen3-0.6B --weights q4 --context 17408 --backend cuda
 Ask about a long manual today and go on tomorrow: of a chat with 8,209 tokens `frugl serve` read only the 44 new ones after a
 restart. Start it on the processor as always.
 
-This needs the newest code. `pip install --force-reinstall git+https://github.com/ambujone/frugl` [builds it with Rust](install.md#the-newest-code) in about two minutes.
-
 ```
 frugl serve Qwen/Qwen3.5-0.8B
 ```

@@ -4,8 +4,6 @@
 matches to the last bit or is named. 20 of 40 small trainings were changed in secret. With every part
 repeated frugl named the changed part in all 20 and accused none of the 20 honest ones.
 
-This needs the newest code. `pip install --force-reinstall git+https://github.com/ambujone/frugl` [builds it with Rust](install.md#the-newest-code) in about two minutes.
-
 Record a training and check it in the folder that [holds `examples`](install.md#get-the-examples):
 
 ```
