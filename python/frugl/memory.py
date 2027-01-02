@@ -104,6 +104,12 @@ def of_optimizer(found):
         # Two vectors for each step that it remembers and what it makes of them.
         size = storages(params)
         return (2 * found.param_groups[0]["history_size"] + 6) * size, 5 * size
+    if not type(found).__module__.startswith("torch.optim."):
+        # Its step may hold on to the real weights, such as that of a wrapper
+        # with another optimizer inside. So take Adam's or what is there by now.
+        held = [t for s in found.state.values() for t in tree_leaves(s) if isinstance(t, torch.Tensor)]
+        state, scratch = like_adam(params)
+        return max(state, storages(held)), scratch
     try:
         groups, copies = [], []
         for group in found.param_groups:

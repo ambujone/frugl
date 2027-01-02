@@ -5,6 +5,7 @@ import operator
 import re
 
 import torch
+from torch._functorch._aot_autograd.descriptors import InputMutationAOTOutput
 from torch.utils._pytree import tree_leaves as flat
 
 from .layers import layers
@@ -137,6 +138,13 @@ class Step:
         self.primals = [n for n in given if not n.name.startswith("tangents")]
         self.tangents = [n for n in given if n.name.startswith("tangents")]
         self.outputs, self.grads = list(ends[:outputs]), list(ends[outputs:])
+        # The outputs that go into the loss. The others are buffers that the
+        # model changes, such as the statistics of a batch norm.
+        what = next(n for n in nodes if n.op == "output").meta["desc"][:outputs]
+        late = [n.meta["desc"].output for n in self.tangents]
+        self.to_loss = [n for n, d in zip(self.outputs, what) if d in late]
+        buffers = [d.mutated_input for d in what if isinstance(d, InputMutationAOTOutput)]
+        self.changed = [i for i, n in enumerate(self.primals) if n.meta["desc"] in buffers]
         self.forward = self.reached(self.outputs)
         self.backward = self.reached(self.grads)
         self.draws = []
@@ -196,7 +204,9 @@ class Step:
             self.orders[name] = order
         v = self.declare("param", name, t)
         v = self.g.emit("param", [v], v.shape, v.kind)
-        return self.g.permute(v, [order.index(k) for k in range(t.dim())]) if order else v
+        v = self.g.permute(v, [order.index(k) for k in range(t.dim())]) if order else v
+        v.dtype = t.dtype
+        return v
 
     def write(self):
         later = [n for n in self.joint.graph.nodes if n in self.backward and n not in self.forward]

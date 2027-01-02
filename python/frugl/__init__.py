@@ -10,6 +10,13 @@ import functools
 import logging
 
 import torch
+
+if not torch.__version__.startswith("2.16."):
+    # What follows takes parts of PyTorch that change from one version to the next.
+    raise ImportError(
+        f"frugl needs PyTorch 2.16 and this is {torch.__version__}. Run `pip install torch==2.16.0`"
+    )
+
 from torch._decomp import core_aten_decompositions, decompositions
 from torch._dynamo import config
 from torch._dynamo.backends.common import aot_autograd
@@ -17,7 +24,7 @@ from torch._functorch.aot_autograd import make_boxed_func
 
 from . import memory
 from .graph import Step
-from .run import Compiled, steps
+from .run import Compiled, plans
 
 __all__ = ["backend", "compile", "summary"]
 
@@ -97,7 +104,7 @@ def backend(gm, inputs, budget=None, accumulate=False):
 
 def summary():
     """What frugl planned for each step that it compiled, in bytes."""
-    return [dict(s.plan) for s in steps]
+    return [dict(plan) for plan in plans]
 
 
 class Backend:

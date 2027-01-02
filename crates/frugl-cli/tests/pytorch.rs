@@ -40,3 +40,16 @@ fn operations_give_the_numbers_of_pytorch() {
 fn a_script_trains_as_in_pytorch_or_says_why_not() {
     python("script");
 }
+
+/// What the promise counts: the optimizer, the loss outside of the model and a
+/// buffer that the model changes.
+#[test]
+fn the_promise_counts_what_the_step_takes() {
+    python("promises");
+}
+
+/// Where the command is and which PyTorch it needs.
+#[test]
+fn a_fresh_install_finds_its_command() {
+    python("install");
+}
