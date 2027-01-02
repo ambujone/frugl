@@ -30,7 +30,7 @@ try { look(localStorage.getItem("guides-look")); } catch {}</script>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="guides.css">
 <script src="guides.js" defer></script>
-<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Train an LLM on your GPU with CUDA, Metal or Vulkan", "description": "Train an LLM on an NVIDIA card after three lines of setup, on the GPU of a Mac or through Vulkan on Linux. A GPT-2 step went from 1,839 ms to 82.5 ms.", "url": "https://ambujone.github.io/frugl/use-your-graphics-card.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/use-your-graphics-card.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T15:45:37+07:00", "dateModified": "2026-12-31T13:27:34Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Train an LLM on your GPU with CUDA, Metal or Vulkan", "item": "https://ambujone.github.io/frugl/use-your-graphics-card.html"}]}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Train an LLM on your GPU with CUDA, Metal or Vulkan", "description": "Train an LLM on an NVIDIA card after three lines of setup, on the GPU of a Mac or through Vulkan on Linux. A GPT-2 step went from 1,839 ms to 82.5 ms.", "url": "https://ambujone.github.io/frugl/use-your-graphics-card.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/use-your-graphics-card.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T15:45:37+07:00", "dateModified": "2027-01-02T07:40:54Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Train an LLM on your GPU with CUDA, Metal or Vulkan", "item": "https://ambujone.github.io/frugl/use-your-graphics-card.html"}]}]}</script>
 </head>
 <body>
 <a class="skip" href="#text">Go to the text</a>
@@ -146,8 +146,9 @@ the loss, the weights and the state of the optimizer with the interpreter's.</li
 <p>It has run on an NVIDIA T4 and on Mesa's Vulkan driver for the processor. On both the losses of 50 steps of
 <code>examples/tiny</code> were within 1.1e-6 of the interpreter's, relative to them. AMD and Intel cards are untested. Be the
 first to check yours. Run this after
-<code class=long>git clone --depth 1 https://github.com/ambujone/frugl &amp;&amp; cd frugl</code> and send what it prints as an
-<a href="https://github.com/ambujone/frugl/issues">issue</a>. It takes five minutes after the build:</p>
+<code class=long>git clone --depth 1 https://github.com/ambujone/frugl &amp;&amp; cd frugl</code>. It compares the losses, times a step on your card
+and on your processor and ends with a few lines to paste into an <a href="https://github.com/ambujone/frugl/issues">issue</a>. It
+takes at most ten minutes after the build and downloads 1.1 MB of text:</p>
 <div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy command</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">scripts/check-card.sh</i>
 </b></code></pre></div>
 <a id="on-a-mac"></a>
@@ -165,7 +166,7 @@ table.</p>
 <a href="export.html"><span>Guide before</span><strong>GGUF, Ollama and PyTorch</strong></a>
 </nav>
 <footer>
-<p>Last change on <time datetime="2026-12-31T13:27:34Z">31 December 2026</time>. <a href="use-your-graphics-card.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/use-your-graphics-card.md">correct it on GitHub</a>.</p>
+<p>Last change on <time datetime="2027-01-02T07:40:54Z">2 January 2027</time>. <a href="use-your-graphics-card.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/use-your-graphics-card.md">correct it on GitHub</a>.</p>
 <p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
 </main>
