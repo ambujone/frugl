@@ -1,1 +1,1 @@
-- If a column such as `accepted` has a word that frugl does not know, frugl names it and asks which answers are good, so no model learns a refused one.
+- If a column such as `accepted` has a word that frugl does not know, frugl names it and asks which answers are good, so it does not learn those rows by a guess.
