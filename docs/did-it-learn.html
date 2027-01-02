@@ -30,7 +30,7 @@ try { look(localStorage.getItem("guides-look")); } catch {}</script>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="guides.css">
 <script src="guides.js" defer></script>
-<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Test your fine-tuned LLM on questions it never saw", "description": "Test your fine-tuned LLM on questions that it never saw. One command counts the right answers, compares with the model before training and lists the mistakes.", "url": "https://ambujone.github.io/frugl/did-it-learn.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/did-it-learn.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T15:45:37+07:00", "dateModified": "2027-01-02T11:49:27+07:00", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Test your fine-tuned LLM on questions it never saw", "item": "https://ambujone.github.io/frugl/did-it-learn.html"}]}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Test your fine-tuned LLM on questions it never saw", "description": "Test your fine-tuned LLM on questions that it never saw. One command counts the right answers, compares with the model before training and lists the mistakes.", "url": "https://ambujone.github.io/frugl/did-it-learn.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/did-it-learn.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T15:45:37+07:00", "dateModified": "2027-01-02T12:29:55+07:00", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Test your fine-tuned LLM on questions it never saw", "item": "https://ambujone.github.io/frugl/did-it-learn.html"}]}]}</script>
 </head>
 <body>
 <a class="skip" href="#text">Go to the text</a>
@@ -119,7 +119,8 @@ values and each field also gets a count of its own.</li>
 order of the members of the arguments does not count but several calls have to
 come in the order of the file. If the last learned reply is text after a tool
 result, that text is compared as any other answer. The most common tool call is
-no baseline, so the count stands next to the model before training.</li>
+no baseline, so the count stands next to the model before training. To count tool calls
+you need <a href="install.html#the-newest-code">the newest code</a>.</li>
 <li>Questions that are also in the training file get a warning and a count without
 them. A question that is too long for the model counts as wrong and is named
 with its line.</li>
@@ -134,7 +135,7 @@ answer in other words counts as wrong.</li>
 <li><code>--last FOLDER</code> asks the version before this one too and says which of its mistakes are gone, which are
 still there and which are new. Make the new version with <code>frugl new DATA --last FOLDER</code> and no version
 learns the test of the other. The last line says <code>Better</code>, <code>Not better</code> or <code>Cannot tell yet</code> with the
-number of test questions that would settle it. <a href="keep-your-ai-up-to-date.html#how-it-decides">How it decides</a> and
+number of test questions that would settle it. That line needs <a href="install.html#the-newest-code">the newest code</a>. <a href="keep-your-ai-up-to-date.html#how-it-decides">How it decides</a> and
 <a href="train-on-your-spreadsheet.html#make-the-next-version-and-see-if-it-is-better">the steps</a></li>
 <li><code>--test FILE</code> takes other questions, also as a table (CSV) with a question and its
 answer in each row. Answers that a column <code>accepted</code> refuses are left out. <code>-o FILE</code> writes every question with its answers as JSON lines.</li>
@@ -269,7 +270,7 @@ with open("arc_easy.jsonl", "w") as f:
 <a href="see-what-it-learns.html"><span>Guide before</span><strong>See what it will learn</strong></a>
 </nav>
 <footer>
-<p>Last change on <time datetime="2027-01-02T11:49:27+07:00">2 January 2027</time>. <a href="did-it-learn.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/did-it-learn.md">correct it on GitHub</a>.</p>
+<p>Last change on <time datetime="2027-01-02T12:29:55+07:00">2 January 2027</time>. <a href="did-it-learn.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/did-it-learn.md">correct it on GitHub</a>.</p>
 <p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
 </main>
