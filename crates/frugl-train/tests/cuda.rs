@@ -1638,9 +1638,10 @@ fn layers_from_the_disk(new: impl Fn(Weights) -> Trainer, weights: Weights) {
 
 /// The bytes of host memory that hold what is nowhere else, of the arena whose
 /// part on the disk is `disk` bytes. The system can take back all others: they
-/// are pages of a file that it has written.
+/// are pages of a file that it has written. Where the file system `keeps_dirty` pages
+/// those of the file say nothing, so only the rest of the arena counts.
 #[cfg(target_os = "linux")]
-fn needed(maps: &str, disk: u64) -> u64 {
+fn needed(maps: &str, disk: u64, keeps_dirty: bool) -> u64 {
     let of_run = format!("/weights-{}-0x", std::process::id());
     // The dirty bytes of the mapping before and where it ends.
     let (mut before, mut last) = (0, "");
@@ -1651,7 +1652,8 @@ fn needed(maps: &str, disk: u64) -> u64 {
         if first.contains('-') {
             let (from, to) = range.split_once('-').unwrap_or_default();
             if is_file {
-                return dirty + if last == from { before } else { 0 };
+                let of_file = if keeps_dirty { 0 } else { dirty };
+                return of_file + if last == from { before } else { 0 };
             }
             (before, last, dirty) = (dirty, to, 0);
             range = first;
@@ -1670,6 +1672,63 @@ fn needed(maps: &str, disk: u64) -> u64 {
         }
     }
     0
+}
+
+/// Whether the file system of the cache folder calls a page dirty that it has written
+/// and nobody changed since. One in memory such as tmpfs does, as it has no other place
+/// for the page. Each weight that a step reads from such a file looked like memory that
+/// the run needs, by chance up to 1.5 MiB at the moment of a look.
+#[cfg(target_os = "linux")]
+fn keeps_dirty() -> bool {
+    use std::os::fd::AsRawFd;
+    unsafe extern "C" {
+        fn mmap(at: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8;
+        fn munmap(at: *mut u8, len: usize) -> i32;
+    }
+    const LEN: usize = 1 << 20;
+    const READ: i32 = 1;
+    const SHARED: i32 = 1;
+    let dir = frugl_train::default_cache().unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("dirty-{}", std::process::id()));
+    std::fs::write(&path, vec![1u8; LEN]).unwrap();
+    let file = std::fs::File::open(&path).unwrap();
+    file.sync_all().unwrap();
+    // SAFETY: a new mapping of an open file of this size, which nothing else uses. It is
+    // read and goes before the file does.
+    let (sum, maps) = unsafe {
+        let at = mmap(std::ptr::null_mut(), LEN, READ, SHARED, file.as_raw_fd(), 0);
+        assert_ne!(at as isize, -1, "cannot map {}", path.display());
+        let sum: usize = (0..LEN)
+            .step_by(4096)
+            .map(|i| at.add(i).read_volatile() as usize)
+            .sum();
+        let maps = std::fs::read_to_string("/proc/self/smaps").unwrap();
+        assert_eq!(munmap(at, LEN), 0);
+        (sum, maps)
+    };
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(sum, LEN / 4096);
+    let name = path.file_name().unwrap().to_str().unwrap();
+    let mut lines = maps.lines().skip_while(|l| !l.ends_with(name)).skip(1);
+    let mut lines = lines
+        .by_ref()
+        .take_while(|l| l.split(' ').next().unwrap().ends_with(':'));
+    lines.any(|l| l.contains("_Dirty:") && !l.contains(" 0 kB"))
+}
+
+/// Pages of a file count as memory that the run needs only where the file system says
+/// which ones it has written.
+#[test]
+#[cfg(target_os = "linux")]
+fn pages_of_a_file_in_memory_are_not_what_a_run_needs() {
+    let file = format!("/c/weights-{}-0x1 (deleted)", std::process::id());
+    let maps = format!(
+        "1000-3000 rw-p 0 00:00 0\nPrivate_Dirty: 8 kB\n\
+         3000-7000 rw-s 0 00:19 7 {file}\nPrivate_Dirty: 12 kB\nShared_Dirty: 0 kB\n"
+    );
+    assert_eq!(needed(&maps, 0x4000, false), 20 << 10);
+    assert_eq!(needed(&maps, 0x4000, true), 8 << 10);
 }
 
 /// Prints every mapping in `maps`, a copy of `/proc/self/smaps`, with more than
@@ -1842,6 +1901,8 @@ fn loading_and_steps_stay_within_the_host_memory() {
         run.unwrap().into_run()
     };
     let want = run(&in_memory, &path, &mut |_| {});
+    let keeps_dirty = keeps_dirty();
+    eprintln!("the file system keeps written pages dirty: {keeps_dirty}");
     for from in [&path, &index] {
         let in_parts = from == &index;
         t.files = in_parts.then(|| Arc::new(Elsewhere(dir.join("parts"))) as _);
@@ -1858,7 +1919,7 @@ fn loading_and_steps_stay_within_the_host_memory() {
             while !run.is_finished() && !done.load(SeqCst) {
                 let part = stepped.load(SeqCst) as usize;
                 let maps = std::fs::read_to_string("/proc/self/smaps").unwrap();
-                let now = needed(&maps, h.disk);
+                let now = needed(&maps, h.disk, keeps_dirty);
                 // After the last step the run copies its params back.
                 if !done.load(SeqCst) && now > most[part].0 {
                     most[part] = (now, maps);
