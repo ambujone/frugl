@@ -15,6 +15,10 @@ fn err<T>(span: Span, msg: impl Into<String>) -> R<T> {
     Err(Diagnostic::new(span, msg))
 }
 
+/// The middle of the name of a state that only carries a value from the first
+/// graph of a step to the one after the update.
+pub const KEEP: &str = ".keep.";
+
 /// The state that holds the copy of param `param` in `copy`. No name in a
 /// program has a dot.
 fn copied(copy: &str, param: &str) -> String {
@@ -40,8 +44,13 @@ pub(crate) fn declare(lw: &mut Lowerer, t: &TrainDecl, m: usize) -> R<()> {
         }
         let taken = match name == "batch" {
             true => Some("the data of the step".to_string()),
-            false => (names.iter().any(|p| p.name == *name))
-                .then(|| format!("a param of `{}`", decl.name.name)),
+            false if names.iter().any(|p| p.name == *name) => {
+                Some(format!("a param of `{}`", decl.name.name))
+            }
+            false => {
+                let input = lw.g.inputs.iter().any(|i| i.name == *name);
+                input.then(|| format!("the name of `batch.{name}`"))
+            }
         };
         if let Some(what) = taken {
             let msg = format!("`{name}` is {what}, give the state another name");
@@ -351,7 +360,7 @@ impl<'l, 'a> Cut<'l, 'a> {
         let new = match self.before[i] && !self.after[i] && !repeats {
             true => {
                 let k = self.lw.g.states.len();
-                let name = format!("{}.keep.{k}", self.step);
+                let name = format!("{}{KEEP}{k}", self.step);
                 let s = (self.lw.g).add_state(&name, node.ty.clone(), Init::Zeros, None);
                 self.lw.g.add_update(Persistent::State(s), n);
                 Node {
