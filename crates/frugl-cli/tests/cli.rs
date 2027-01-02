@@ -15762,11 +15762,12 @@ fn new_job_fields_and_answers_write_the_rows() {
     let accepted: Vec<String> = (0..60).step_by(3).map(|i| format!("a {i:02}")).collect();
     assert_eq!(good, accepted);
     let doubt = table("accepted", ["1", "0", "7"]);
-    let said = stdout(new("d.csv", &doubt, "answers", "doubt", &[]));
-    let want = "\"accepted\" may say which answers are good (line 4 has another word), but every \
-                row is learned.";
-    assert!(said.contains(want), "{said}");
-    assert_eq!(all("doubt").len(), 60);
+    // A word that may be a no stops it before a refused answer is learned.
+    let out = new("d.csv", &doubt, "answers", "doubt", &[]);
+    let err = String::from_utf8(out.stderr).unwrap();
+    let want = "d.csv line 4: \"accepted\" has \"7\" there and frugl cannot tell if that answer is";
+    assert!(err.contains(want), "{err}");
+    assert!(!dir.join("doubt").exists());
     let out = new("d.csv", &table("rejected", ["yes"; 3]), "answers", "x", &[]);
     let err = String::from_utf8(out.stderr).unwrap();
     let want =

@@ -2,7 +2,7 @@
 //! that a model learns no answer that was refused.
 
 use crate::job::rows_on;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Names of a column that says yes or no to an answer, and what a yes in it
 /// means. In a cell they say the same.
@@ -98,6 +98,13 @@ pub enum Decided {
         column: usize,
         odd: Option<usize>,
     },
+    /// The name of `column` says that it decides, and `word` on `line` is none that
+    /// frugl knows. A refused answer may be learned, so the person has to say.
+    Unknown {
+        column: usize,
+        line: usize,
+        word: String,
+    },
 }
 
 /// `"accepted" does not accept`, for the `columns` of a table.
@@ -114,7 +121,7 @@ impl Decided {
     }
 
     /// What to say of the file `data`, whose columns are `names`, if it left out
-    /// the rows on the lines `refused`. Fails if no row is left.
+    /// the rows on the lines `refused`. Fails if no row is left or if it cannot tell.
     pub fn say(
         &self,
         data: &str,
@@ -138,6 +145,14 @@ impl Decided {
                     _ => "those columns",
                 }
             )),
+            Decided::Unknown { column, line, word } => {
+                let name = &names[*column];
+                return Err(format!(
+                    "{data} line {line}: {name:?} has {word:?} there and frugl cannot tell if that \
+                     answer is a good one. Write yes or no in that column to learn the good ones \
+                     only, or give it another name to learn every row"
+                ));
+            }
             Decided::Maybe { column, odd } => {
                 let odd = odd.map_or(String::new(), |l| format!(" (line {l} has another word)"));
                 Some(format!(
@@ -197,6 +212,7 @@ pub fn decisions<T>(
             .all(|cell| cell.is_empty() || mark(&cell));
         let (mut yes, mut empty) = (HashSet::new(), Vec::new());
         let (mut no, mut filled, mut odd) = (0, 0, None);
+        let mut strange = HashMap::new();
         for (line, cells) in rows {
             let cell = text(&cells[column]);
             if cell.is_empty() {
@@ -209,7 +225,10 @@ pub fn decisions<T>(
                 Some(true) => _ = yes.insert(*line),
                 Some(false) => no += 1,
                 None if UNDECIDED.iter().any(|u| u.eq_ignore_ascii_case(&cell)) => {}
-                None => _ = odd.get_or_insert(*line),
+                None => {
+                    odd.get_or_insert(*line);
+                    strange.entry(cell).or_insert(*line);
+                }
             }
         }
         let known = yes.len() + no;
@@ -242,6 +261,17 @@ pub fn decisions<T>(
             None => false,
         };
         let words = known > 0 && known * 2 >= filled && (no > 0 || named.is_some());
+        // Each row has another word in a column of names or dates, which decides on
+        // nothing.
+        let decides = match named {
+            Some(true) => !empty.is_empty() || known > 0 || strange.len() * 4 <= filled,
+            Some(false) => !worse,
+            None => false,
+        };
+        let first = strange.into_iter().min_by_key(|s| s.1);
+        if let Some((word, line)) = first.filter(|_| decides && (words || unclear)) {
+            return Decided::Unknown { column, line, word };
+        }
         match words || unclear {
             true => Decided::Maybe { column, odd },
             false => Decided::No,
@@ -266,6 +296,7 @@ pub fn decisions<T>(
                 columns.push(c);
                 yes.retain(|line| new.contains(line));
             }
+            (new @ Decided::Unknown { .. }, _) => return new,
             (new @ Decided::By { .. }, _) => found = new,
             (new, Decided::No) => found = new,
             _ => {}
@@ -295,6 +326,7 @@ mod tests {
         match decisions(&names, &rows, &[0], (1, false), String::clone) {
             Decided::No => (None, false),
             Decided::Maybe { .. } => (None, true),
+            Decided::Unknown { line, word, .. } => panic!("line {line}: {word}"),
             Decided::By { yes, .. } => {
                 let mut yes: Vec<usize> = yes.into_iter().collect();
                 yes.sort();
@@ -337,23 +369,19 @@ mod tests {
         for (name, cells, doubt) in [
             ("urgent", ["yes", "no", "no"], false),
             ("payment", ["declined", "paid", "paid"], false),
-            ("approved", ["Bo", "Al", "Bo"], true),
-            ("accepted", ["good", "bad", "bad"], true),
-            ("accepted", ["2026-05-01", "", ""], true),
-            ("rejected", ["", "wrong tone", "rude"], true),
             ("accepted", ["", "", ""], false),
             ("accepted_by", ["1", "0", "0"], false),
             ("status", ["approved", "closed", "closed"], false),
             ("rejected", ["worse 1", "worse 2", "No"], false),
             ("payment", ["approved", "declined", "declined"], true),
-            ("accepted", ["1", "0", "7"], true),
-            // A mark next to a yes may be a no.
-            ("accepted", ["yes", "yes", "x"], true),
             ("status", ["approved", "rejected", "done"], true),
         ] {
             let got = decided(name, ["a", "b"], &cells);
             assert_eq!(got, (None, doubt), "{name} {cells:?}");
         }
+        // Who approved the answer, with another name in each row.
+        let names = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"];
+        assert_eq!(decided("approved", ["a", "b"], &names), (None, true));
         // The status of an expense says nothing of its category.
         let status = ["question", "answer", "status"].map(String::from);
         let row = |i: usize| {
@@ -369,6 +397,28 @@ mod tests {
         // The worse answer to a question of yes or no.
         let got = decided("rejected", ["Yes", "No"], &["No", "Yes"]);
         assert_eq!(got, (None, true));
+    }
+
+    /// Such a column decides, but not by words that frugl knows. So no answer of it is
+    /// learned before the person says which are good.
+    #[test]
+    fn a_word_that_may_refuse_an_answer_is_an_error() {
+        for (name, cells, word) in [
+            ("accepted", ["good", "bad", "bad"], "good"),
+            ("approved", ["Bo", "Al", "Bo"], "Bo"),
+            ("accepted", ["2026-05-01", "", ""], "2026-05-01"),
+            ("rejected", ["", "wrong tone", "rude"], "wrong tone"),
+            ("accepted", ["1", "0", "7"], "7"),
+            // A mark next to a yes may be a no.
+            ("accepted", ["yes", "yes", "x"], "x"),
+        ] {
+            let names = ["question", "answer", name].map(String::from);
+            let row = |i: usize| (i, ["q", "a", cells[i % 3]].map(String::from).to_vec());
+            let rows: Vec<_> = (0..12).map(row).collect();
+            let found = decisions(&names, &rows, &[0], (1, false), String::clone);
+            let e = found.say("f.csv", &names, &[]).unwrap_err();
+            assert!(e.contains(&format!("{name:?} has {word:?}")), "{e}");
+        }
     }
 
     /// A row has to pass each column that says accepted. The status of a claim is
