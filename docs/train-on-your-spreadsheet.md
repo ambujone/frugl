@@ -71,6 +71,8 @@ allow more. [How the promise works](did-it-learn.md#how-many-texts-can-it-answer
 
 ## Make the next version and see if it is better
 
+Did a newer model come out? [Teach it the same rows](keep-your-ai-up-to-date.md). frugl says if the new version is better, not better or if it cannot tell yet. The lines below are for a file with new or corrected rows.
+
 **`frugl score` with `--last` shows which mistakes are gone and which are new.** Correct wrong labels in your file, add the
 rows that came in since and make the next version from the whole file:
 
@@ -83,12 +85,13 @@ frugl score mail2 --last mail
 ```
 Next to the last version in mail: 28 of 40 right now and 20 before
 Old mistakes: 10 fixed and 10 still there. New mistakes: 2.
+...
   new: I have have multiple charges for one transaction.
     right: transaction_charged_twice, before: transaction_charged_twice, now: card_linking
   still there: I want to use a cheque to pay.
     right: top_up_by_cash_or_cheque, before: card_linking, now: card_linking
 ...
-The new version has 8 more right. That is more than luck.
+Better on the whole test: the new version has 8 more right. The rule puts luck in the questions at 1 of 100 and says better up to 8.
 ```
 
 - `--last mail` keeps the test fair. A row that was kept back stays back, also with a corrected label, and one that

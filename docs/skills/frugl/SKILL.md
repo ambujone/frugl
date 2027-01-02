@@ -96,6 +96,8 @@ a new folder and score again:
 - More steps: the same `frugl new` with `--steps` and twice the number that it printed.
 - A bigger model: `frugl fit` lists those that fit, with their download. Then the same `frugl new` with
   `--model Qwen/Qwen3-0.6B`. How long it takes is not known before its first steps. Then `frugl status` says it.
+- A newer model: the same `frugl new` with `--last tickets`, the new `--model` and `-o tickets2`. Then `frugl score tickets2 --last tickets`
+  says `Better`, `Not better` or `Cannot tell yet`. Keep the old one unless it says `Better`.
 
 Never move rows from `val.jsonl` to the training file. After two or three tries without a gain stop and say what
 data would help.
