@@ -47,14 +47,20 @@ const DAMAGED: &str =
 pub struct Sheet {
     pub name: String,
     /// The part of the file that it is.
-    path: String,
-    /// How many more sheets a person sees in the file.
-    pub others: usize,
+    pub path: String,
+    /// The names of the other sheets that a person sees in the file.
+    pub others: Vec<String>,
     /// Its rows with something in them. The line of each is its number in Excel.
     pub records: Vec<Record>,
     /// The column of merged cells and their first and last line. Only the first
     /// cell has the value.
     pub merged: Vec<(usize, usize, usize)>,
+    /// The lines of the rows that Excel hides, as a filter does.
+    pub hidden: Vec<usize>,
+    /// The columns that it hides.
+    pub unseen: Vec<usize>,
+    /// The column and the line of each text that is struck out.
+    pub struck: Vec<(usize, usize)>,
     /// The column and the line of each formula without its result.
     pub open: Vec<(usize, usize)>,
 }
@@ -105,26 +111,22 @@ pub fn read(bytes: &[u8]) -> Result<Sheet, String> {
         Some(xml) => shared(&xml)?,
         None => Vec::new(),
     };
-    let formats = match zip.part("xl/styles.xml", LIST)? {
-        Some(xml) => formats(&xml),
+    let styles = match zip.part("xl/styles.xml", LIST)? {
+        Some(xml) => styles(&xml),
         None => Vec::new(),
     };
-    let others = sheets.len().saturating_sub(1);
+    let called: Vec<String> = sheets.iter().map(|s| s.0.clone()).collect();
     let mut first = None;
-    for (name, path) in sheets.into_iter().take(SHEETS) {
+    for (i, (name, path)) in sheets.into_iter().take(SHEETS).enumerate() {
         // A chart has a sheet of its own and no cells.
         let xml = zip.part(&path, MOST)?.ok_or(DAMAGED)?;
-        let (records, merged, open) = cells(&xml, &texts, &formats, since_1904)?;
+        let mut sheet = cells(&xml, &texts, &styles, since_1904)?;
+        sheet.name = name;
+        sheet.path = path;
+        sheet.others = called.clone();
+        sheet.others.remove(i);
         let filled = |r: &&Record| r.1.iter().filter(|c| !c.trim().is_empty()).count() > 1;
-        let whole = records.iter().filter(filled).nth(1).is_some();
-        let sheet = Sheet {
-            name,
-            path,
-            others,
-            records,
-            merged,
-            open,
-        };
+        let whole = sheet.records.iter().filter(filled).nth(1).is_some();
         if whole {
             return Ok(sheet);
         }
@@ -498,15 +500,23 @@ fn plain(xml: &str) -> String {
     out.replace("_x000D_", "").replace("\r\n", "\n")
 }
 
-/// The texts that the cells name by number. A text with several fonts comes in
-/// parts, and Japanese may have a second one that says how to read it.
-fn shared(xml: &str) -> Result<Vec<String>, String> {
-    let (mut all, mut one, mut aside) = (Vec::new(), String::new(), false);
+/// Whether the tag `t` strikes a text out.
+fn strikes(t: &Tag) -> bool {
+    let off = || matches!(t.get("val").as_deref(), Some("0" | "false"));
+    t.name == "strike" && !t.ends && !off()
+}
+
+/// The texts that the cells name by number and whether a part of each is struck out.
+/// A text with several fonts comes in parts, and Japanese may have a second one that
+/// says how to read it.
+fn shared(xml: &str) -> Result<Vec<(String, bool)>, String> {
+    let (mut all, mut one, mut aside) = (Vec::new(), (String::new(), false), false);
     for t in Tags(xml) {
         match (t.name, t.ends) {
-            ("t", false) if !aside && !t.whole => one += &plain(t.text),
+            ("t", false) if !aside && !t.whole => one.0 += &plain(t.text),
+            _ if strikes(&t) => one.1 = true,
             ("rPh", ends) => aside = !ends,
-            ("si", false) if t.whole => all.push(String::new()),
+            ("si", false) if t.whole => all.push((String::new(), false)),
             ("si", true) => all.push(std::mem::take(&mut one)),
             _ => {}
         }
@@ -532,10 +542,12 @@ enum Format {
     Zeros(usize),
 }
 
-/// What each style says that a number is.
-fn formats(xml: &str) -> Vec<Format> {
+/// What each style says that a number is, and whether it strikes a text out.
+fn styles(xml: &str) -> Vec<(Format, bool)> {
     let mut own: HashMap<String, Format> = HashMap::new();
     let (mut all, mut within) = (Vec::new(), false);
+    // Whether each font strikes its text out. Rules for colors have fonts of their own.
+    let (mut fonts, mut font) = (Vec::new(), false);
     for t in Tags(xml) {
         match t.name {
             "numFmt" => {
@@ -543,6 +555,9 @@ fn formats(xml: &str) -> Vec<Format> {
                     own.insert(id, format_of(&code));
                 }
             }
+            "fonts" => font = !t.ends,
+            "font" if font && !t.ends => fonts.push(false),
+            _ if font && strikes(&t) => fonts.iter_mut().last().into_iter().for_each(|f| *f = true),
             "cellXfs" => within = !t.ends,
             "xf" if within && !t.ends => {
                 let id = t.get("numFmtId").unwrap_or_default();
@@ -555,7 +570,12 @@ fn formats(xml: &str) -> Vec<Format> {
                     Ok(2 | 4 | 7 | 8 | 39 | 40 | 43 | 44) => Format::Number(2),
                     _ => Format::Number(0),
                 };
-                all.push(own.get(&id).copied().unwrap_or(known));
+                let font = t.get("fontId").and_then(|f| f.parse::<usize>().ok());
+                let struck = font.and_then(|f| fonts.get(f).copied());
+                all.push((
+                    own.get(&id).copied().unwrap_or(known),
+                    struck.unwrap_or(false),
+                ));
             }
             _ => {}
         }
@@ -615,7 +635,10 @@ fn shown(value: &str, format: Format, since_1904: bool) -> String {
     let Ok(n) = value.parse::<f64>() else {
         return value.to_string();
     };
-    // Excel keeps 15 digits.
+    // Excel keeps 15 digits. Another program may have written all those of an account.
+    if format == Format::Number(0) && value.bytes().all(|b| b.is_ascii_digit()) {
+        return value.to_string();
+    }
     let digits = |n: f64| match format!("{n:.14e}").parse::<f64>() {
         Ok(n) => n.to_string(),
         Err(_) => value.to_string(),
@@ -677,7 +700,7 @@ fn date(days: i64) -> (i64, i64, i64) {
 }
 
 /// The name of the column `at`, such as `AB`.
-fn letters(at: usize) -> String {
+pub fn letters(at: usize) -> String {
     let last = char::from(b'A' + (at % 26) as u8);
     match at / 26 {
         0 => last.into(),
@@ -704,30 +727,38 @@ fn downwards(place: &str) -> Option<(usize, usize, usize)> {
     Some((column(from)?, line(from)?, line(to)?))
 }
 
-/// The rows of a sheet and [`Sheet::merged`] and [`Sheet::open`].
-type Cells = (Vec<Record>, Vec<(usize, usize, usize)>, Vec<(usize, usize)>);
-
-/// The rows of the sheet `xml` that have a filled cell, each as wide as the
-/// widest one.
+/// The sheet `xml` without its name. Its rows are those that have a filled cell, each
+/// as wide as the widest one.
 fn cells(
     xml: &str,
-    texts: &[String],
-    formats: &[Format],
+    texts: &[(String, bool)],
+    styles: &[(Format, bool)],
     since_1904: bool,
-) -> Result<Cells, String> {
+) -> Result<Sheet, String> {
     let mut rows: Vec<(usize, Vec<String>)> = Vec::new();
     let (mut line, mut row) = (0, Vec::new());
     // Where the cell is, its kind and its style.
-    let (mut at, mut kind, mut style) = (0, String::new(), Format::Number(0));
+    let usual = (Format::Number(0), false);
+    let (mut at, mut kind, mut style) = (0, String::new(), usual);
     // Where a formula is whose result was not there yet.
     let (mut formula, mut open) = (false, Vec::new());
+    let (mut hidden, mut hides, mut aside) = (Vec::new(), false, false);
+    let (mut unseen, mut struck, mut gone) = (Vec::new(), Vec::new(), false);
+    let hide = |t: &Tag| t.get("hidden").is_some_and(|h| h == "1" || h == "true");
     let (mut all, mut bytes) = (0, 0);
     let mut tags = Tags(xml);
     for t in tags.by_ref() {
         match (t.name, t.ends) {
+            ("col", false) if hide(&t) => {
+                let at = |name| t.get(name).and_then(|n| n.parse::<usize>().ok());
+                if let (Some(from @ 1..), Some(to)) = (at("min"), at("max")) {
+                    unseen.extend(from - 1..to.min(16_384));
+                }
+            }
             ("row", false) => {
                 let named = t.get("r").and_then(|r| r.parse::<usize>().ok());
                 line = named.filter(|r| *r <= ROWS).unwrap_or(line + 1);
+                hides = hide(&t);
                 // A damaged file may start a row before the last one ends.
                 all += row.len();
                 row = Vec::new();
@@ -737,6 +768,7 @@ fn cells(
                 all += row.len();
                 if row.iter().any(|c: &String| !c.trim().is_empty()) {
                     rows.push((line, row));
+                    hidden.extend(hides.then_some(line));
                 }
             }
             ("c", false) => {
@@ -746,31 +778,37 @@ fn cells(
                 };
                 kind = t.get("t").unwrap_or_default();
                 let style_at = t.get("s").and_then(|s| s.parse::<usize>().ok());
-                style =
-                    (style_at.and_then(|s| formats.get(s).copied())).unwrap_or(Format::Number(0));
+                style = (style_at.and_then(|s| styles.get(s).copied())).unwrap_or(usual);
                 if row.len() <= at {
                     row.resize(at + 1, String::new());
                 }
             }
             // Excel writes an empty text as a result of the kind "str".
             ("f", false) if kind != "str" => formula = true,
-            ("c", true) if std::mem::take(&mut formula) => open.push((at, line)),
-            ("v" | "t", false) if !t.whole && at < row.len() => {
+            ("c", true) => {
+                open.extend(std::mem::take(&mut formula).then_some((at, line)));
+                struck.extend(std::mem::take(&mut gone).then_some((at, line)));
+            }
+            // How to say a Japanese text, as in [`shared`].
+            ("rPh", ends) => aside = !ends,
+            _ if strikes(&t) => gone = true,
+            ("v" | "t", false) if !t.whole && !aside && at < row.len() => {
                 let value = plain(t.text);
                 formula &= value.is_empty();
                 let before = row[at].len();
                 row[at] += &match kind.as_str() {
                     "s" => {
                         let text = value.trim().parse().ok().and_then(|i: usize| texts.get(i));
-                        text.ok_or(DAMAGED)?.clone()
+                        let (text, part) = text.ok_or(DAMAGED)?;
+                        gone |= *part;
+                        text.clone()
                     }
                     "b" => if value == "1" { "TRUE" } else { "FALSE" }.to_string(),
-                    // A formula that failed, such as #N/A.
-                    "e" => String::new(),
                     "str" | "inlineStr" | "d" => value,
-                    _ => shown(&value, style, since_1904),
+                    _ => shown(&value, style.0, since_1904),
                 };
                 bytes += row[at].len() - before;
+                gone |= style.1 && row[at].len() > before;
             }
             // Below the rows are notes on how to print the sheet and what is merged.
             ("sheetData", true) => break,
@@ -794,7 +832,17 @@ fn cells(
             (line..=line, row, Quotes::Good)
         })
         .collect();
-    Ok((records, merged, open))
+    Ok(Sheet {
+        name: String::new(),
+        path: String::new(),
+        others: Vec::new(),
+        records,
+        merged,
+        hidden,
+        unseen,
+        struck,
+        open,
+    })
 }
 
 #[cfg(test)]
@@ -932,7 +980,7 @@ mod tests {
     #[test]
     fn reads_the_first_visible_sheet_as_a_person_sees_it() {
         let sheet = read(&file(SHEET)).unwrap();
-        assert_eq!((&sheet.name[..], sheet.others), ("Q1 & Q2", 1));
+        assert_eq!((&sheet.name[..], sheet.others.len()), ("Q1 & Q2", 1));
         let rows: Vec<_> = (sheet.records.iter())
             .map(|r| (*r.0.start(), r.1.join("|")))
             .collect();
@@ -942,8 +990,79 @@ mod tests {
             [
                 row(2, "Item||Paid|"),
                 row(5, "Tea & milk|2026-01-01|TRUE|"),
-                row(6, "12.3|2026-01-01 18:00||2.00"),
+                row(6, "12.3|2026-01-01 18:00|#N/A|2.00"),
             ]
+        );
+    }
+
+    #[test]
+    fn a_long_number_keeps_its_digits() {
+        let plain = |value| shown(value, Format::Number(0), false);
+        assert_eq!(plain("1234567890123456"), "1234567890123456");
+        assert_eq!(plain("12.300000000000001"), "12.3");
+    }
+
+    /// A row that a filter hides is read and named, and what says how to read a word
+    /// is no part of it.
+    #[test]
+    fn hidden_rows_are_named_and_reading_aids_are_left_out() {
+        let row = |i: usize, more: &str, a: &str| {
+            format!(
+                r#"<row r="{i}"{more}><c r="A{i}" t="inlineStr"><is>{a}</is></c><c r="B{i}"><v>{i}</v></c></row>"#
+            )
+        };
+        let rows = [
+            row(1, "", "<t>text</t>"),
+            row(2, r#" hidden="1""#, "<t>a</t>"),
+            row(
+                3,
+                "",
+                r#"<t>東京</t><rPh sb="0" eb="2"><t>トウキョウ</t></rPh>"#,
+            ),
+            r#"<row r="4" hidden="1"/>"#.into(),
+        ]
+        .concat();
+        let cols = r#"<cols><col min="1" max="1"/><col min="2" max="3" hidden="1"/></cols>"#;
+        let xml = format!("<worksheet>{cols}<sheetData>{rows}</sheetData></worksheet>");
+        let sheet = cells(&xml, &[], &[], false).unwrap();
+        assert_eq!(
+            (&sheet.records[2].1[0][..], sheet.hidden),
+            ("東京", vec![2])
+        );
+        assert_eq!(sheet.unseen, [1, 2]);
+    }
+
+    /// A font strikes the whole cell out, or a part of a text has one that does.
+    #[test]
+    fn struck_out_rows_are_named() {
+        let fonts = r#"<fonts><font><sz val="11"/></font><font><strike/></font><font><strike val="0"/></font></fonts>"#;
+        let xfs = r#"<cellXfs><xf fontId="0"/><xf fontId="1"/><xf fontId="2"/></cellXfs>"#;
+        // A rule for colors has a font too and styles no cell.
+        let rule = "<dxfs><dxf><font><strike/></font></dxf></dxfs>";
+        let styles = styles(&format!("<styleSheet>{fonts}{xfs}{rule}</styleSheet>"));
+        let struck: Vec<bool> = styles.iter().map(|s| s.1).collect();
+        assert_eq!(struck, [false, true, false]);
+        let texts = shared(
+            "<sst><si><t>a</t></si><si><r><rPr><strike/></rPr><t>old</t></r><r><t> new</t></r></si></sst>",
+        );
+        let row = |i: usize, style: usize, text: usize| {
+            format!(r#"<row r="{i}"><c r="A{i}" s="{style}" t="s"><v>{text}</v></c></row>"#)
+        };
+        let rows = [
+            row(1, 0, 0),
+            row(2, 1, 0),
+            row(3, 2, 0),
+            row(4, 0, 1),
+            // An empty cell shows no line.
+            r#"<row r="5"><c r="A5"><v>5</v></c><c r="B5" s="1"/></row>"#.into(),
+        ]
+        .concat();
+        let xml = format!("<worksheet><sheetData>{rows}</sheetData></worksheet>");
+        let sheet = cells(&xml, &texts.unwrap(), &styles, false).unwrap();
+        let struck = vec![(0, 2), (0, 4)];
+        assert_eq!(
+            (&sheet.records[3].1[0][..], sheet.struck),
+            ("old new", struck)
         );
     }
 
@@ -973,15 +1092,7 @@ mod tests {
             ];
             let merged = r#"<mergeCells><mergeCell ref="B3:B6"/><mergeCell ref="B7:C7"/>"#;
             let xml = format!("<sheetData>{}</sheetData>{merged}{ends}", rows.concat());
-            let (records, merged, open) = cells(&xml, &[], &[], false)?;
-            let sheet = Sheet {
-                name: String::new(),
-                path: String::new(),
-                others: 0,
-                records,
-                merged,
-                open,
-            };
+            let sheet = cells(&xml, &[], &[], false)?;
             match Table::of_sheet(sheet) {
                 Ok(t) => Ok(t.rows.iter().map(|r| r.1.join(",")).collect::<Vec<_>>()),
                 Err(Stop::Line(_, e)) => Err(e),
@@ -1005,7 +1116,11 @@ mod tests {
     fn a_formula_without_a_result_is_an_error() {
         let row = |cell: &str| {
             let xml = format!(r#"<row r="7"><c r="A7"><v>1</v></c>{cell}</row>"#);
-            let (rows, _, open) = cells(&xml, &[], &[], false).unwrap();
+            let Sheet {
+                records: rows,
+                open,
+                ..
+            } = cells(&xml, &[], &[], false).unwrap();
             (rows[0].1.join(","), open)
         };
         for cell in [
@@ -1059,7 +1174,7 @@ mod tests {
         }
         // A long text in very many cells.
         let long = "x".repeat(30_000);
-        let texts = [long];
+        let texts = [(long, false)];
         let row = "<row><c t=\"s\"><v>0</v></c></row>".repeat(10_000);
         assert!(cells(&row, &texts, &[], false).is_err_and(|e| e == LARGE));
         // Rows that never end, each with the last column of Excel.
@@ -1075,7 +1190,7 @@ mod tests {
         assert_eq!(small.part("a", MOST), Err(LARGE.into()));
         // A line that no sheet has, and more zeros than a number is wide.
         let last = format!("<row r=\"{}\"><c><v>1</v></c></row>", usize::MAX);
-        let rows = cells(&last.repeat(2), &[], &[], false).unwrap().0;
+        let rows = cells(&last.repeat(2), &[], &[], false).unwrap().records;
         assert_eq!(*rows[1].0.start(), 2);
         assert_eq!(format_of(&"0".repeat(70_000)), Format::Number(0));
         assert!(read(&zip(&[])).is_err_and(|e| e.contains("Word file")));

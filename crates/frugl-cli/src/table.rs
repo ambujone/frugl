@@ -5,7 +5,8 @@
 use crate::datafile::{self, INSIDE, LABELS, ORDER, Quotes, Record, TEXTS, names_again, records};
 use crate::decided;
 use crate::xlsx::{self, Sheet};
-use std::collections::HashMap;
+use frugl_train::nfc;
+use std::collections::{HashMap, HashSet};
 
 /// What may be between two cells, the most common one first. Excel writes
 /// semicolons in countries where a comma is in numbers.
@@ -54,13 +55,95 @@ pub struct Table {
     /// Excel file.
     pub sep: Option<char>,
     pub says_sep: bool,
-    /// The sheet of an Excel file and how many more it has.
-    pub sheet: Option<(String, usize)>,
+    pub remarks: Box<Remarks>,
     /// The column and the line of each formula without its result in an Excel file.
     pub open: Vec<(usize, usize)>,
 }
 
-fn filled(cells: &[String]) -> usize {
+/// What a person may expect to be read in another way.
+#[derive(Default)]
+pub struct Remarks {
+    /// The sheet of an Excel file and the others that a person sees in it.
+    sheet: Option<(String, Vec<String>)>,
+    /// The lines of the rows that Excel hides.
+    hidden: Vec<usize>,
+    /// The columns that it hides.
+    unseen: Vec<usize>,
+    /// The column and the line of each text that is struck out.
+    struck: Vec<(usize, usize)>,
+    /// The column, the line and the text of each cell with an error, as in [`failed`],
+    /// which is empty in the table.
+    pub failed: Vec<(usize, usize, String)>,
+}
+
+impl Remarks {
+    /// Those on the `sheet`.
+    pub fn of_sheet(sheet: &Sheet) -> Remarks {
+        Remarks {
+            sheet: Some((sheet.name.clone(), sheet.others.clone())),
+            hidden: sheet.hidden.clone(),
+            unseen: sheet.unseen.clone(),
+            struck: sheet.struck.clone(),
+            failed: Vec::new(),
+        }
+    }
+
+    /// Those on the rows below the line `first`, which names the columns.
+    pub fn below(mut self, first: usize) -> Remarks {
+        self.hidden.retain(|l| *l > first);
+        self.struck.retain(|s| s.1 > first);
+        self
+    }
+
+    /// What to say of the sheet, of the rows that Excel hides or strikes out and of the cells in the
+    /// `columns` that are no values, as a person may expect something else there.
+    pub fn say(&self, columns: &[usize]) -> Vec<String> {
+        let mut say = Vec::new();
+        if let Some((name, others)) = self.sheet.as_ref().filter(|s| !s.1.is_empty()) {
+            let named: Vec<String> = others.iter().take(3).map(|n| format!("{n:?}")).collect();
+            let (s, are, them) = match others.len() {
+                1 => ("", "is", "that one"),
+                _ => ("s", "are", "each"),
+            };
+            let such = if others.len() > 3 { " such as" } else { "" };
+            say.push(format!(
+                "This is the sheet {name:?}. The other sheet{s}{such} {} {are} not read, so save \
+                 {them} as a file of its own to use it",
+                crate::list(&named)
+            ));
+        }
+        if !self.hidden.is_empty() {
+            say.push(format!(
+                "Excel hides {}, as a filter does, and frugl reads them too",
+                crate::job::rows_on(&self.hidden)
+            ));
+        }
+        let unseen = columns.iter().filter(|c| self.unseen.contains(c));
+        say.extend(unseen.map(|c| {
+            let at = crate::xlsx::letters(*c);
+            format!("Excel hides the column {at}, and frugl reads it")
+        }));
+        let struck = self.struck.iter().filter(|s| columns.contains(&s.0));
+        let mut struck: Vec<usize> = struck.map(|s| s.1).collect();
+        struck.dedup();
+        if !struck.is_empty() {
+            say.push(format!(
+                "A text is struck out in {}, and frugl reads it like any other",
+                crate::job::rows_on(&struck)
+            ));
+        }
+        let all: Vec<_> = (self.failed.iter().filter(|f| columns.contains(&f.0))).collect();
+        say.extend(all.first().map(|(_, line, cell)| match all.len() {
+            1 => format!("{cell} on line {line} is no value, so that cell counts as empty"),
+            n => format!(
+                "{n} cells such as {cell} on line {line} are no values, so they count as empty"
+            ),
+        }));
+        say
+    }
+}
+
+pub fn filled(cells: &[String]) -> usize {
     cells.iter().filter(|c| !c.trim().is_empty()).count()
 }
 
@@ -172,8 +255,12 @@ impl Table {
 
     /// The table of an Excel file.
     pub fn of_sheet(sheet: Sheet) -> Result<Table, Stop> {
+        let marks = Remarks::of_sheet(&sheet);
         let mut table = Table::new(sheet.records.into_iter(), None)?;
-        table.sheet = Some((sheet.name, sheet.others));
+        let remarks = marks.below(table.first);
+        let failed = std::mem::take(&mut table.remarks.failed);
+        *table.remarks = remarks;
+        table.remarks.failed = failed;
         table.open = sheet.open;
         table.open.retain(|o| o.1 >= table.first);
         table.spread(&sheet.merged)?;
@@ -226,9 +313,17 @@ impl Table {
     }
 
     fn new(mut lines: impl Iterator<Item = Record>, sep: Option<char>) -> Result<Table, Stop> {
+        // An error of Excel names no column and is no title.
+        let value = |cells: &[String]| -> Vec<String> {
+            let value = |c: &String| if failed(c) { String::new() } else { c.clone() };
+            cells.iter().map(value).collect()
+        };
         let head: Vec<Record> = lines.by_ref().take(LOOK).collect();
-        let names = names_at(&head);
-        let titled = (head[..names].iter()).filter(|r| filled(&r.1) > 0);
+        let values: Vec<Record> = (head.iter())
+            .map(|r| (r.0.clone(), value(&r.1), r.2))
+            .collect();
+        let names = names_at(&values);
+        let titled = (values[..names].iter()).filter(|r| filled(&r.1) > 0);
         let above: Vec<usize> = titled.map(|r| *r.0.start()).collect();
         let mut lines = head.into_iter().skip(names).chain(lines);
         let (at, names, quotes) = match lines.next() {
@@ -247,7 +342,7 @@ impl Table {
             return Err(Stop::OneColumn);
         }
         let mut table = Table {
-            names: names.iter().map(|n| n.trim().to_string()).collect(),
+            names: value(&names).iter().map(|n| n.trim().to_string()).collect(),
             first,
             above,
             rows: Vec::new(),
@@ -256,7 +351,7 @@ impl Table {
             lost: None,
             sep,
             says_sep: false,
-            sheet: None,
+            remarks: Box::default(),
             open: Vec::new(),
         };
         for (at, mut cells, quotes) in lines {
@@ -278,7 +373,7 @@ impl Table {
                     continue;
                 }
             }
-            if filled(&cells) == 0 {
+            if filled(&value(&cells)) == 0 {
                 continue;
             }
             // Some programs end each row with a separator.
@@ -313,6 +408,11 @@ impl Table {
             }
             let cells = cells.iter().map(|c| c.trim().to_string()).collect();
             table.rows.push((line, cells));
+        }
+        for (i, c) in failures(&table.rows) {
+            let (line, cells) = &mut table.rows[i];
+            let cell = std::mem::take(&mut cells[c]);
+            table.remarks.failed.push((c, *line, cell));
         }
         Ok(table)
     }
@@ -409,7 +509,153 @@ pub fn called(names: &[String], name: &str) -> Option<usize> {
         let mut all = (0..names.len()).filter(|&c| same(names[c].trim()));
         all.next().filter(|_| all.next().is_none())
     };
-    only(&|n| n == name).or_else(|| only(&|n| n.eq_ignore_ascii_case(name)))
+    only(&|n| n == name).or_else(|| only(&|n| same(n, name)))
+}
+
+/// Whether the names `a` and `b` of columns differ only in capitals, in the space around
+/// them or in how their bytes write a letter such as é.
+pub fn same(a: &str, b: &str) -> bool {
+    let plain = |n: &str| nfc(n.trim()).to_lowercase();
+    plain(a) == plain(b)
+}
+
+/// The errors that Excel, LibreOffice and Google Sheets write in a cell whose formula
+/// failed, also in German, French, Spanish, Italian, Portuguese, Dutch and Polish, and
+/// the sign that MySQL writes for nothing.
+const FAILED: [&str; 51] = [
+    "#N/A",
+    "#REF!",
+    "#VALUE!",
+    "#DIV/0!",
+    "#NAME?",
+    "#NUM!",
+    "#NULL!",
+    "#SPILL!",
+    "#CALC!",
+    "#FIELD!",
+    "#BLOCKED!",
+    "#CONNECT!",
+    "#UNKNOWN!",
+    "#BUSY!",
+    "#GETTING_DATA",
+    "#ERROR!",
+    "#NV",
+    "#WERT!",
+    "#BEZUG!",
+    "#ZAHL!",
+    "#NUL!",
+    "#VALEUR!",
+    "#NOM?",
+    "#NOMBRE!",
+    "#N/D",
+    "#¡NULO!",
+    "#¡DIV/0!",
+    "#¡VALOR!",
+    "#¡REF!",
+    "#¿NOMBRE?",
+    "#¡NUM!",
+    "#NULLO!",
+    "#VALORE!",
+    "#RIF!",
+    "#NOME?",
+    "#NULO!",
+    "#VALOR!",
+    "#NÚM!",
+    "#LEEG!",
+    "#DEEL/0!",
+    "#WAARDE!",
+    "#VERW!",
+    "#NAAM?",
+    "#GETAL!",
+    "#N/B",
+    "#ZERO!",
+    "#DZIEL/0!",
+    "#ARG!",
+    "#ADR!",
+    "#NAZWA?",
+    "\\N",
+];
+
+/// The character that a byte from 0x80 to 0x9F is on Windows in Western Europe.
+const WINDOWS: &str = "€\u{81}‚ƒ„…†‡ˆ‰Š‹Œ\u{8d}Ž\u{8f}\u{90}‘’“”•–—˜™š›œ\u{9d}žŸ";
+
+/// What `text` was before a program took its UTF-8 for the letters of Windows, which
+/// makes `CafÃ©` of `Café`.
+fn read_twice(text: &str) -> Option<String> {
+    let byte = |c: char| match u8::try_from(c) {
+        Ok(b) if !(0x80..0xa0).contains(&b) => Some(b),
+        _ => Some(0x80 + WINDOWS.chars().position(|w| w == c)? as u8),
+    };
+    let bytes: Vec<u8> = text.chars().map(byte).collect::<Option<_>>()?;
+    let before = String::from_utf8(bytes).ok()?;
+    // In capitals É and a quote after it look like a letter that nobody writes, so one
+    // has to be of a script that people do.
+    let usual = |c: char| matches!(c, '\u{80}'..='\u{ff}' | '\u{370}'..='\u{6ff}' | '\u{900}'..);
+    before.contains(usual).then_some(before)
+}
+
+/// What to say of `texts` and their lines that another program wrote in a way in which
+/// nobody will type them: letters that were read wrongly and the signs of a web page.
+pub fn odd_texts<'a>(texts: impl Iterator<Item = (usize, &'a str)>) -> Vec<String> {
+    const SIGNS: [&str; 6] = ["&amp;", "&lt;", "&gt;", "&quot;", "&#39;", "&nbsp;"];
+    let (mut twice, mut signs) = (Vec::new(), Vec::new());
+    let (mut shown, mut sign) = (None, "");
+    for (line, text) in texts {
+        if let Some(before) = text
+            .split_whitespace()
+            .find_map(|w| Some((w, read_twice(w)?)))
+        {
+            twice.push(line);
+            shown.get_or_insert((before.0.to_string(), before.1));
+        }
+        if let Some(found) = SIGNS.iter().find(|s| text.contains(**s)) {
+            signs.push(line);
+            sign = found;
+        }
+    }
+    twice.dedup();
+    signs.dedup();
+    let mut say = Vec::new();
+    if let Some((now, before)) = shown {
+        say.push(format!(
+            "{} {} letters that another program read wrongly, such as {now:?} for {before:?}. \
+             Export the file again as UTF-8, as frugl takes the text as it is",
+            crate::job::rows_on(&twice),
+            if twice.len() == 1 { "has" } else { "have" }
+        ));
+    }
+    if !signs.is_empty() {
+        say.push(format!(
+            "{} {} signs of a web page such as {sign}, which frugl takes as they are. If the \
+             texts that you will ask have none, export the file again as plain text",
+            crate::job::rows_on(&signs),
+            if signs.len() == 1 { "has" } else { "have" }
+        ));
+    }
+    say
+}
+
+/// Whether the cell `cell` has such an error and no value. It counts as empty.
+pub fn failed(cell: &str) -> bool {
+    FAILED.contains(&cell.trim())
+}
+
+/// The rows of `rows` and their columns that have a [`failed`] cell.
+pub fn failures(rows: &[(usize, Vec<String>)]) -> Vec<(usize, usize)> {
+    // `#NV` is an error of a German Excel, or a tag next to ones such as `#CA`.
+    let tag = |c: &String| {
+        let word = c.trim().strip_prefix('#').unwrap_or_default();
+        !word.is_empty() && word.chars().all(char::is_alphanumeric) && !failed(c)
+    };
+    let mut tags = HashSet::new();
+    for (_, cells) in rows {
+        tags.extend((0..cells.len()).filter(|&c| tag(&cells[c])));
+    }
+    let of = |(i, (_, cells)): (usize, &(usize, Vec<String>))| -> Vec<(usize, usize)> {
+        let is = |c: &usize| failed(&cells[*c]) && (cells[*c].trim() != "#NV" || !tags.contains(c));
+        (0..cells.len()).filter(is).map(|c| (i, c)).collect()
+    };
+    rows.iter().enumerate().flat_map(of).collect()
 }
 
 /// The column whose name is in `list`: the one with the first name of it or
@@ -483,6 +729,89 @@ mod tests {
         // The last separator of a row has nothing after it.
         let ends = of("Item,Kind", |i| format!("thing {i},k,"));
         assert_eq!((ends.rows.len(), ends.bad.len()), (30, 0));
+    }
+
+    /// A formula that failed left no value, whatever the language of the program.
+    #[test]
+    fn a_cell_with_an_error_is_empty() {
+        let errors = ["#N/A", "#BEZUG!", "#VALEUR!"];
+        let t = of("text,label,x", |i| match errors.get(i) {
+            Some(e) => format!("thing {i},{e},1"),
+            None => format!("thing {i},#1 fan,#N/A"),
+        });
+        assert!(t.rows[..3].iter().all(|r| r.1[1].is_empty()));
+        assert_eq!(t.rows[3].1[1], "#1 fan");
+        let said = t.remarks.say(&[0, 1]).concat();
+        assert!(
+            said.starts_with("3 cells such as #N/A on line 2 are no values"),
+            "{said}"
+        );
+        assert!(t.remarks.say(&[0]).is_empty());
+        // A row of errors alone is no row, and an error is no name of a column.
+        let more = of("text,label,#REF!,#REF!", |i| match i {
+            5 => "#N/A,#N/A,,#DIV/0!".into(),
+            _ => format!("thing {i},{},,", ["#NV", "#CA"][i % 2]),
+        });
+        assert_eq!(more.names, ["text", "label", "", ""]);
+        let line = more.rows.iter().position(|r| r.0 == 7);
+        assert_eq!((line, &more.rows[0].1[1][..]), (None, "#NV"));
+    }
+
+    #[test]
+    fn the_sheets_and_rows_that_a_person_may_not_expect_are_named() {
+        let others = |n: usize| (0..n).map(|i| format!("S{i}")).collect();
+        let marked = |n, hidden, struck| {
+            let sheet = Some(("Jan".to_string(), others(n)));
+            let failed = Vec::new();
+            Remarks {
+                sheet,
+                hidden,
+                unseen: vec![1],
+                struck,
+                failed,
+            }
+            .say(&[0])
+        };
+        let say = |n, hidden| marked(n, hidden, Vec::new());
+        assert!(
+            marked(0, vec![], vec![(0, 3), (1, 4)])[0]
+                .starts_with("A text is struck out in 1 row (line 3)")
+        );
+        assert!(say(0, vec![]).is_empty());
+        let one = "This is the sheet \"Jan\". The other sheet \"S0\" is not read, so save that \
+                   one as a file of its own to use it";
+        assert_eq!(say(1, vec![]), [one]);
+        assert!(say(5, vec![])[0].contains("sheets such as \"S0\", \"S1\" and \"S2\" are not"));
+        assert!(say(0, vec![4, 7])[0].starts_with("Excel hides 2 rows (lines 4 and 7)"));
+    }
+
+    #[test]
+    fn texts_that_nobody_will_type_are_named() {
+        let texts = [
+            "Café",
+            "CafÃ© â€“ 5 â‚¬",
+            "a & b",
+            "a &amp; b",
+            "Ã la carte",
+            "Ä",
+        ];
+        let say = odd_texts((2..).zip(texts));
+        // A quote after a capital letter is no fault.
+        assert!(odd_texts([(2, "LE CAFÉ” 5"), (3, "„JÄ”")].into_iter()).is_empty());
+        assert!(say[0].starts_with("1 row (line 3) has letters"), "{say:?}");
+        assert!(say[0].contains("such as \"CafÃ©\" for \"Café\""), "{say:?}");
+        assert!(
+            say[1].contains("(line 5)") && say[1].contains("&amp;"),
+            "{say:?}"
+        );
+        assert!(odd_texts((2..).zip(["naïve", "50 €", "Größe", "日本"])).is_empty());
+    }
+
+    #[test]
+    fn a_column_is_found_by_both_ways_to_write_a_letter() {
+        let names = ["Re\u{301}ponse", "Texte"].map(String::from);
+        assert_eq!(called(&names, "r\u{e9}ponse"), Some(0));
+        assert_eq!(called(&names, "reponse"), None);
     }
 
     #[test]

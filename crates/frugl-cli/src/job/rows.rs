@@ -102,8 +102,7 @@ struct Table {
     /// Whether the first line names `sep` and the second one the columns.
     says_sep: bool,
     over: Over,
-    /// The sheet of an Excel file and how many more it has.
-    sheet: Option<(String, usize)>,
+    remarks: Box<table::Remarks>,
     /// The line with the names if something else is above it.
     names_at: Option<usize>,
     /// The formulas of an Excel file that have no result.
@@ -522,7 +521,7 @@ fn cells(o: &Options, source: Source, bad: &mut Vec<Bad>) -> Result<Table, Strin
         sep: t.sep,
         says_sep: t.says_sep,
         over: t.over,
-        sheet: t.sheet,
+        remarks: t.remarks,
         names_at: (!t.above.is_empty()).then_some(t.first),
         open: t.open,
     })
@@ -849,9 +848,8 @@ fn pairs(o: &Options, mut table: Table, mut bad: Vec<Bad>) -> Result<Found, Stri
     if let Some((_, place)) = &files {
         from += &format!(". The texts are the files in {}", folder_name(place));
     }
-    // A file with one sheet leaves no doubt.
-    if let Some((name, 1..)) = &table.sheet {
-        from += &format!(". This is the sheet {name:?}");
+    for said in table.remarks.say(&read) {
+        from += &format!(". {said}");
     }
     if let Some(line) = table.names_at {
         from += &format!(". Line {line} names the columns, so nothing above it is a row");
@@ -957,7 +955,7 @@ fn columns(
         if let Some(exact) = names.iter().position(|n| n == name) {
             return Ok(exact);
         }
-        let mut near = (0..names.len()).filter(|&c| names[c].eq_ignore_ascii_case(name));
+        let mut near = (0..names.len()).filter(|&c| table::same(&names[c], name));
         match (near.next(), near.next()) {
             (Some(c), None) => Ok(c),
             (None, _) => Err(format!("{} has no column {name:?}", o.data)),
