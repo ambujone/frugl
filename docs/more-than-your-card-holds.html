@@ -30,7 +30,7 @@ try { look(localStorage.getItem("guides-look")); } catch {}</script>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="guides.css">
 <script src="guides.js" defer></script>
-<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Run and train an LLM larger than your GPU memory", "description": "Run a model of 18.37 GiB on 13 GiB of a graphics card. Weights, experts and optimizer states wait in the memory of your computer until the card needs them.", "url": "https://ambujone.github.io/frugl/more-than-your-card-holds.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/more-than-your-card-holds.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T09:09:50Z", "dateModified": "2027-01-02T11:44:54+07:00", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Run and train an LLM larger than your GPU memory", "item": "https://ambujone.github.io/frugl/more-than-your-card-holds.html"}]}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Run and train an LLM larger than your GPU memory", "description": "Run a model of 18.37 GiB on 13 GiB of a graphics card. Weights, experts and optimizer states wait in the memory of your computer until the card needs them.", "url": "https://ambujone.github.io/frugl/more-than-your-card-holds.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/more-than-your-card-holds.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T09:09:50Z", "dateModified": "2027-01-02T17:06:40+07:00", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Run and train an LLM larger than your GPU memory", "item": "https://ambujone.github.io/frugl/more-than-your-card-holds.html"}]}]}</script>
 </head>
 <body>
 <a class="skip" href="#text">Go to the text</a>
@@ -64,6 +64,7 @@ try { look(localStorage.getItem("guides-look")); } catch {}</script>
 <li><a href="#offload-the-weights-to-ram-while-you-train-a-lora">Offload the weights to RAM while you train a LoRA</a></li>
 <li><a href="#train-on-many-texts-in-a-step">Train on many texts in a step</a></li>
 <li><a href="#offload-the-weights-to-disk-when-ram-is-short">Offload the weights to disk when RAM is short</a></li>
+<li><a href="#plan-a-fine-tune-of-mistral-5-nano-a-95b-model-on-one-16-gb-card">Plan a fine-tune of Mistral 5 Nano, a 95B model, on one 16 GB card</a></li>
 <li><a href="#plan-a-fine-tune-of-a-122b-model-on-one-gpu">Plan a fine-tune of a 122B model on one GPU</a></li>
 <li><a href="#offload-the-experts-of-an-moe-model-to-ram">Offload the experts of an MoE model to RAM</a></li>
 <li><a href="#offload-the-optimizer-states-to-ram">Offload the optimizer states to RAM</a></li>
@@ -148,7 +149,7 @@ each layer on 4 of the texts at a time.</p>
 </b></code></pre></div>
 <p>The backward pass needs what each layer read. If the budget has no room for that, it waits in the computer's memory and comes
 back just before its layer. The same options with <code>--budget 10GiB</code> plan a LoRA of Qwen3-32B in 10.47 GiB in all, with 23.75 GiB of the
-computer's memory. <code>--rows</code> works for Llama, the dense Qwen3 and the text models of Qwen 3.5 and Qwen4.</p>
+computer's memory. <code>--rows</code> works for Llama, the dense Qwen3, the text models of Qwen 3.5 and Qwen4 and Mistral 5.</p>
 <a id="frozen-weights-on-the-disk"></a>
 <h2 id="offload-the-weights-to-disk-when-ram-is-short">Offload the weights to disk when RAM is short <a class="at" href="#offload-the-weights-to-disk-when-ram-is-short" aria-label="Link to this part"></a></h2>
 <p><code>frugl plan</code> fits a rank-16 LoRA of a dense 32B model in 6.35 GiB of the GPU, with 7.86 GiB of the computer's memory for the
@@ -172,6 +173,30 @@ Give the variable a folder on your fastest disk.</li>
 <li><strong>The time.</strong> frugl reads each layer ahead of the GPU. By the plan above the GPU waits for 2.0 of the 20.2 seconds of reading.</li>
 </ul>
 <p>Tests check that a step that reads from the disk gives the same bits.</p>
+<h2 id="plan-a-fine-tune-of-mistral-5-nano-a-95b-model-on-one-16-gb-card">Plan a fine-tune of Mistral 5 Nano, a 95B model, on one 16 GB card <a class="at" href="#plan-a-fine-tune-of-mistral-5-nano-a-95b-model-on-one-16-gb-card" aria-label="Link to this part"></a></h2>
+<p><strong>By the plan a LoRA step of 16,384 tokens for Mistral 5 Nano takes 11.80 GiB of the GPU and 25.90 GiB of the computer's
+memory.</strong> This needs <a href="install.html#the-newest-code">the newest code</a>. The program that <code>frugl new</code> writes keeps the experts in
+the 4 bits that Mistral released, value for value:</p>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy 2 commands</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> new mistralai/NemoChonk-Nano-95B-A7B-Preview <i class="o">--lora</i> 16 <i class="o">--chat</i> <i class="o">--batch</i> 64 <i class="o">--rows</i> 16 <i class="o">--context</i> 256 <i class="o">-o</i> nano.frugl
+</b><b><i class="k">frugl</i> plan nano.frugl <i class="o">--backend</i> cuda <i class="o">--matmul</i> f32 <i class="o">--budget</i> 13.9GiB <i class="o">--host-memory</i> 26GiB
+</b>...
+values for the backward pass in host memory: 19.15 GiB
+  47.25 GiB of them on the disk: up_w, down_w
+  92.81 GiB read from it per step. At 1 GB/s that takes 99.7 s
+  25.90 GiB of the computer's memory in use, 6.75 GiB of it for what comes from the disk
+on a CUDA GPU 11.80 GiB in all, with 778.16 MiB for matmuls outside the arena and 512.00 MiB for CUDA itself
+</code></pre></div>
+<ul>
+<li><strong>Less memory in the computer.</strong> <code>--batch 40 --rows 8</code> with <code class=long>--budget 13GiB --host-memory 20GiB</code> plans 13.45 GiB of the GPU
+and 8.74 GiB of the computer's memory.</li>
+<li><strong>The disk.</strong> The files have 63 GB and come one at a time, so 71 GB of free disk are enough.</li>
+<li><strong>Your data.</strong> <code>--chat</code> learns from conversations in the format of OpenAI's chat API, with tool calls. Thoughts go into the
+reply between <code>[THINK]</code> and <code>[/THINK]</code>.</li>
+<li><strong>Use it in llama.cpp.</strong> <code class=long>frugl export nano.frugl --load nano.ck --gguf --base MODEL.gguf -o lora.gguf</code> writes the LoRA for
+<code>llama-server --lora</code>.</li>
+</ul>
+<p>To train, go on as with the <a href="#plan-a-fine-tune-of-a-122b-model-on-one-gpu">next model</a>. Tests check the logits, the greedy tokens and the
+gradients of a small model of this kind against the draft for transformers.</p>
 <a id="a-model-of-122-billion-parameters"></a>
 <h2 id="plan-a-fine-tune-of-a-122b-model-on-one-gpu">Plan a fine-tune of a 122B model on one GPU <a class="at" href="#plan-a-fine-tune-of-a-122b-model-on-one-gpu" aria-label="Link to this part"></a></h2>
 <p><code>frugl plan</code> fits a rank-16 LoRA of Qwen3.5-122B-A10B with 64 rows of 256
@@ -272,7 +297,7 @@ budget, or as much as <code>--host-memory</code> says if nothing fits with that.
 <a href="memory-planning.html"><span>Guide before</span><strong>Plan the memory</strong></a>
 </nav>
 <footer>
-<p>Last change on <time datetime="2027-01-02T11:44:54+07:00">2 January 2027</time>. <a href="more-than-your-card-holds.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/more-than-your-card-holds.md">correct it on GitHub</a>.</p>
+<p>Last change on <time datetime="2027-01-02T17:06:40+07:00">2 January 2027</time>. <a href="more-than-your-card-holds.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/more-than-your-card-holds.md">correct it on GitHub</a>.</p>
 <p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
 </main>
