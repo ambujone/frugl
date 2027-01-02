@@ -84,7 +84,7 @@ pub use chat::{
     ALL_CONTEXT, Chats, Conversation, Dialog, End, Lead, Message, PREFERENCE, Prompt, Reply, Role,
     Template, Told, ToolCall, Usual, Utf8, last_learned, message_of, other_format, parse_chats,
     parse_pairs, parse_prompts, parse_shown_chats, read_chats, read_conversations, read_prompts,
-    template_text, told, told_of, tools_of, write_told,
+    template_text, told, told_of, tools_of, write_told, write_untold,
 };
 use checkpoint::Start;
 pub use checkpoint::{

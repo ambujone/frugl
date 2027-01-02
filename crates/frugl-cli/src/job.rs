@@ -1614,7 +1614,10 @@ fn open(o: &Options, mut found: Found) -> Result<Next, String> {
     let steps = o.steps.unwrap_or_else(|| tune::steps_for(learned));
     fill(o, || {
         match &gguf {
-            Some((file, _)) => frugl_train::import_gguf(file, &o.out)?,
+            Some((file, _)) => {
+                frugl_train::import_gguf(file, &o.out)?;
+                frugl_train::write_untold(&o.out)?
+            }
             None => tune::bring_model(dir, &o.out)?,
         }
         if let Some(name) = o.in_ollama() {

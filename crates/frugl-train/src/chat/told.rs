@@ -267,19 +267,33 @@ pub fn write_told(model: &Path, to: &Path, learned: &Usual) -> Result<bool, Stri
         }
         return Ok(false);
     };
+    put(to, &text)?;
+    Ok(true)
+}
+
+/// Gives the model in the folder `dir` its own chat template back, without what
+/// [`write_told`] put there: a new job teaches another thing.
+pub fn write_untold(dir: &Path) -> Result<(), String> {
+    match template_text(&dir.join("tokenizer.json"))? {
+        Some(text) if text.starts_with(START) => put(dir, split(&text).1),
+        _ => Ok(()),
+    }
+}
+
+/// Writes the chat template `text` to the files of the model in the folder `dir`.
+fn put(dir: &Path, text: &str) -> Result<(), String> {
     // Some programs read the template of this file alone.
-    let config = to.join("tokenizer_config.json");
+    let config = dir.join("tokenizer_config.json");
     if let Ok(bytes) = std::fs::read(&config) {
         let mut json = Json::parse(&bytes).map_err(|e| format!("{}: {e}", config.display()))?;
         if let Json::Obj(members) = &mut json
             && let Some((_, value)) = members.iter_mut().find(|m| m.0 == "chat_template")
         {
-            *value = Json::Str(text.clone());
+            *value = Json::Str(text.to_string());
             crate::write_own(&config, (json.tojson() + "\n").as_bytes())?;
         }
     }
-    crate::write_own(&file, text.as_bytes())?;
-    Ok(true)
+    crate::write_own(&dir.join("chat_template.jinja"), text.as_bytes())
 }
 
 /// What the head of `text` says, if [`told`] wrote one, and the template of the model.

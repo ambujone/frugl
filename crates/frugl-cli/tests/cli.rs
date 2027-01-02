@@ -15116,6 +15116,36 @@ fn train_notes_a_model_that_cannot_end_a_reply() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// An export says with which system message its model learned. A new job on that model
+/// teaches another thing, so its rows are read without that message.
+#[test]
+fn a_new_job_forgets_what_the_last_one_learned_with() {
+    let dir = std::env::temp_dir().join(format!("frugl-job-forgets-{}", std::process::id()));
+    untrained_model(&dir);
+    let model = dir.join("model");
+    let text = |dir: &Path| frugl_train::template_text(&dir.join("tokenizer.json")).unwrap();
+    let own = text(&model);
+    let learned = frugl_train::Usual {
+        system: Some("Sort it.".into()),
+        bare: true,
+    };
+    assert_eq!(frugl_train::write_told(&model, &model, &learned), Ok(true));
+    assert!(text(&model).unwrap().contains("Sort it."));
+    let rows: String = (0..30)
+        .map(|i| format!("Is {i} odd?,It is {}.\n", i % 2))
+        .collect();
+    stdout(new_job(
+        &dir,
+        "asked.csv",
+        ("question,answer\n".to_string() + &rows).as_bytes(),
+        &["--job", "answers", "--model", "model", "-o", "second"],
+    ));
+    assert_eq!(text(&dir.join("second")), own);
+    let config = std::fs::read_to_string(dir.join("second/tokenizer_config.json")).unwrap();
+    assert!(!config.contains("Sort it."), "{config}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `--job labels` writes a folder that trains and answers with the commands
 /// that it prints. The rows kept back are not in the training.
 #[test]
