@@ -2,7 +2,7 @@
 //! `frugl app`.
 
 use frugl_train::json::{Json, quote};
-use frugl_train::{Message, Role, ToolCall};
+use frugl_train::{Message, Role, ToolCall, nfc};
 use std::collections::HashMap;
 
 /// The most characters of an answer that is a label.
@@ -40,11 +40,11 @@ pub fn come_again(answers: &[&str]) -> bool {
 }
 
 /// An answer without what does not make it wrong: capitals, the spaces
-/// around it and a period at its end.
+/// around it, a period at its end and how its bytes write a letter such as é.
 pub fn plain(answer: &str) -> String {
     let answer = answer.trim();
     let answer = answer.strip_suffix('.').unwrap_or(answer);
-    answer.to_lowercase()
+    nfc(answer).to_lowercase()
 }
 
 /// The members of `answer` if it is a JSON object.

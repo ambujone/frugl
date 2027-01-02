@@ -4,7 +4,7 @@
 
 use frugl_train::json::{Json, quote};
 use frugl_train::{
-    ALL_CONTEXT, Message, PREFERENCE, Rng, Role, last_learned, message_of, tools_of, utf16,
+    ALL_CONTEXT, Message, PREFERENCE, Rng, Role, last_learned, message_of, nfc, tools_of, utf16,
 };
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -579,7 +579,7 @@ pub fn question(asked: &[Message]) -> String {
 /// for a score: of the others the model learns the answer.
 pub fn asked_once(questions: impl IntoIterator<Item = impl AsRef<str>>) -> Vec<usize> {
     let keys: Vec<String> = (questions.into_iter())
-        .map(|q| one_line(&q.as_ref().to_lowercase()))
+        .map(|q| one_line(&nfc(q.as_ref()).to_lowercase()))
         .collect();
     let mut times: HashMap<&str, usize> = HashMap::new();
     for k in &keys {

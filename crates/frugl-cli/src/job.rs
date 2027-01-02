@@ -780,27 +780,79 @@ fn left_out(o: &Options, bad: &[Bad], over: &Over) -> Result<String, String> {
     ))
 }
 
+/// What programs write for an empty cell. Each may be a label too.
+const NOTHING: [&str; 10] = [
+    "null", "nan", "n/a", "na", "nil", "none", "-", "--", "?", "<na>",
+];
+
+/// Signs that take no room: a soft hyphen, a break between words, the marks of a
+/// direction and the one at the start of a file. Those that join or part letters are
+/// not here, as a person sees them in Persian and in an emoji of a family.
+const HIDDEN: [char; 5] = ['\u{ad}', '\u{200b}', '\u{200e}', '\u{200f}', '\u{feff}'];
+
 /// The letters of `label` by which it is the same as another one. Capitals,
 /// spaces and a hyphen or an underscore between two letters do not count, so
-/// `Card arrival` is `card_arrival`. `1-5` is not `15`.
+/// `Card arrival` is `card_arrival`. `1-5` is not `15`. What a person cannot see
+/// does not count either: the two ways to write é, signs without a width and the
+/// other forms that Word gives a quote and a hyphen.
 pub fn spelling(label: &str) -> String {
-    let all: Vec<char> = label.chars().filter(|c| !c.is_whitespace()).collect();
+    let label = frugl_train::nfc(label);
+    let seen = label
+        .chars()
+        .filter(|c| !c.is_whitespace() && !HIDDEN.contains(c));
+    let all: Vec<char> = seen
+        .map(|c| match c {
+            '\u{2018}' | '\u{2019}' | '\u{2bc}' => '\'',
+            '\u{201c}' | '\u{201d}' => '"',
+            '\u{2010}'..='\u{2013}' | '\u{2212}' => '-',
+            // The wide letters of a Japanese or Chinese keyboard.
+            '\u{ff01}'..='\u{ff5e}' => char::from((c as u32 - 0xff00 + 0x20) as u8),
+            c => c,
+        })
+        .collect();
     let letter = |i: usize| all.get(i).is_some_and(|c| c.is_alphabetic());
     let joins = |i: usize| matches!(all[i], '-' | '_') && i > 0 && letter(i - 1) && letter(i + 1);
     let letters: String = (0..all.len())
         .filter(|&i| !joins(i))
         .map(|i| all[i])
         .collect();
-    letters.to_lowercase()
+    // The small letter of a Turkish \u{130} has a second dot.
+    letters.to_lowercase().replace("i\u{307}", "i")
+}
+
+/// `1` for the label `1` or `1.0`. None if it is no whole number.
+pub fn whole(label: &str) -> Option<&str> {
+    let n = label.strip_suffix(".0").unwrap_or(label);
+    let digits = n.strip_prefix('-').unwrap_or(n);
+    let plain = digits == "0" || !digits.starts_with('0');
+    let number = !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
+    (plain && number).then_some(n)
+}
+
+/// The [`spelling`] of each of `labels`, where `1.0` is `1` if none of the numbers has
+/// another fraction. A column of whole numbers with an empty cell comes out of pandas
+/// so. Next to `1.1` it says more.
+fn spellings<'a>(labels: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let all: Vec<String> = labels.map(spelling).collect();
+    let number = |l: &str| l.bytes().all(|b| b.is_ascii_digit() || b"-.".contains(&b));
+    let number = |l: &str| number(l) && l.bytes().any(|b| b.is_ascii_digit());
+    if all.iter().any(|l| number(l) && whole(l).is_none()) {
+        return all;
+    }
+    let one = |l: String| whole(&l).map(String::from).unwrap_or(l);
+    all.into_iter().map(one).collect()
 }
 
 /// Writes labels with the same [`spelling`] as most rows do. Gives a
 /// sentence for each label that it changed.
 fn same_labels(rows: &mut [Row]) -> Vec<String> {
-    let mut spellings: HashMap<String, Vec<(String, Vec<usize>)>> = HashMap::new();
+    let mut spellings: HashMap<&str, Vec<(String, Vec<usize>)>> = HashMap::new();
     for r in rows.iter_mut() {
         r.answer = datafile::one_line(&r.answer);
-        let all = spellings.entry(spelling(&r.answer)).or_default();
+    }
+    let of = self::spellings(rows.iter().map(|r| &r.answer[..]));
+    for (r, spelling) in rows.iter().zip(&of) {
+        let all = spellings.entry(spelling).or_default();
         match all.iter_mut().find(|s| s.0 == r.answer) {
             Some(s) => s.1.push(r.line),
             None => all.push((r.answer.clone(), vec![r.line])),
@@ -808,8 +860,10 @@ fn same_labels(rows: &mut [Row]) -> Vec<String> {
     }
     let mut say = Vec::new();
     for all in spellings.values_mut() {
-        // The first one of those that come as often.
-        all.sort_by_key(|s| (std::cmp::Reverse(s.1.len()), s.1[0]));
+        // The first one of those that come as often. None that looks the same and has
+        // signs that nobody types, as the model would write them too.
+        let odd = |l: &str| frugl_train::nfc(l) != l || l.contains(HIDDEN);
+        all.sort_by_key(|s| (odd(&s.0), std::cmp::Reverse(s.1.len()), s.1[0]));
         for (label, at) in &all[1..] {
             say.push((
                 at[0],
@@ -821,8 +875,8 @@ fn same_labels(rows: &mut [Row]) -> Vec<String> {
             ));
         }
     }
-    for r in rows {
-        r.answer.clone_from(&spellings[&spelling(&r.answer)][0].0);
+    for (r, spelling) in rows.iter_mut().zip(&of) {
+        r.answer.clone_from(&spellings[&spelling[..]][0].0);
     }
     say.sort();
     say.into_iter().map(|s| s.1).collect()
@@ -913,6 +967,14 @@ fn label_table(rows: &[Row]) -> Vec<String> {
         "Always saying {common:?} is right for {}% of the rows. That is the score to beat.",
         share(at.len())
     ));
+    let none = (all.iter()).filter(|l| NOTHING.contains(&&*l.0.to_lowercase()));
+    say.extend(none.map(|(label, at)| {
+        format!(
+            "The label {label:?} on {} may stand for an empty cell. The model learns it as a \
+             label. Empty those cells if they have none.",
+            lines(at)
+        )
+    }));
     let few: Vec<_> = all.iter().filter(|l| l.1.len() < FEWEST).collect();
     if !few.is_empty() {
         let mut named: Vec<String> = (few.iter().rev().take(NAMED))
@@ -1971,6 +2033,24 @@ mod tests {
         assert!(kept(&[("a", 1)], 20).is_empty());
     }
 
+    /// Some programs write a word for an empty cell, which may be a label too.
+    #[test]
+    fn a_label_that_may_be_an_empty_cell_is_named() {
+        let rows = |odd: &str| -> Vec<Row> {
+            let label = |i: usize| if i == 5 { odd } else { "a" }.to_string();
+            (0..30)
+                .map(|i| Row::new(i + 2, format!("t {i}"), label(i)))
+                .collect()
+        };
+        let said = |odd: &str| label_table(&rows(odd)).concat();
+        let want = "The label \"NULL\" on line 7 may stand for an empty cell.";
+        assert!(said("NULL").contains(want), "{}", said("NULL"));
+        assert!(!said("b").contains("may stand"));
+        let mut two = rows("-");
+        two[9].answer = "N/A".into();
+        assert_eq!(label_table(&two).concat().matches("may stand").count(), 2);
+    }
+
     #[test]
     fn a_label_written_in_two_ways_is_one() {
         let (now, say) = same(&[
@@ -1987,6 +2067,39 @@ mod tests {
                 "The label \"card-arrival\" on line 4 is \"card_arrival\" now."
             ]
         );
+        // A Mac writes the é in two parts, Word has quotes and hyphens of its own
+        // and a web page leaves signs that nobody sees.
+        for [a, b] in [
+            ["r\u{e9}clamation", "re\u{301}clamation"],
+            ["can't log in", "can\u{2019}t log in"],
+            ["follow-up", "follow\u{2011}up"],
+            ["refund", "refund\u{200b}"],
+            ["A1", "\u{ff21}\u{ff11}"],
+            ["\u{130}ade", "iade"],
+        ] {
+            assert_eq!(same(&[a, a, b]).0, [a; 3]);
+            if frugl_train::nfc(b) != b || b.contains(HIDDEN) {
+                assert_eq!(same(&[b, b, a]).0, [a; 3]);
+            }
+        }
+        // pandas writes whole numbers so, but a version has other fractions.
+        let now = ["-1", "-1", "-1", "0.0", "n/a"];
+        assert_eq!(same(&["-1", "-1", "-1.0", "0.0", "n/a"]).0, now);
+        for other in [
+            ["1", "1.0", "1.1"],
+            ["007", "007.0", "1"],
+            ["7", "7.00", "a"],
+        ] {
+            assert_eq!(same(&other).0, other);
+        }
+        // Persian and an emoji need the signs that join or part letters.
+        let joined = [
+            "\u{1f468}\u{200d}\u{1f469}",
+            "\u{1f468}\u{1f469}",
+            "A\u{2014}B",
+            "AB",
+        ];
+        assert_eq!(same(&joined).0, joined);
         // A sign that is not between two letters can be all that tells two
         // labels apart.
         let signs = ["1-5", "15", "-1", "1", "A-", "A", "C++", "C"];

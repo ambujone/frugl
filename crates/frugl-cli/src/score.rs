@@ -15,7 +15,7 @@ mod words;
 use crate::datafile::{one_line, shared_system};
 use crate::folder::{self, Columns};
 use crate::help::unknown_option;
-use crate::job::spelling;
+use crate::job::{spelling, whole};
 use crate::options::{Backend, Common, check_output, check_writable, parse_image_tokens};
 use crate::predict::{Texts, field_names};
 use crate::program::program_dir;
@@ -1231,14 +1231,20 @@ fn as_spelled(learned: &[Conversation], mut chats: Vec<Conversation>) -> Vec<Con
         return chats;
     }
     let mut known: HashMap<String, HashSet<&str>> = HashMap::new();
+    let mut numbers: HashMap<&str, HashSet<&str>> = HashMap::new();
     for a in answers {
         known.entry(spelling(a)).or_default().insert(a);
+        if let Some(n) = whole(a) {
+            numbers.entry(n).or_default().insert(a);
+        }
     }
     for c in &mut chats {
         let Some(last) = c.messages.last_mut() else {
             continue;
         };
-        if let Some(same) = known.get(&spelling(&last.content))
+        let same = (known.get(&spelling(&last.content)))
+            .or_else(|| numbers.get(whole(last.content.trim())?));
+        if let Some(same) = same
             && let [one] = same.iter().collect::<Vec<_>>()[..]
         {
             last.content = one.to_string();
@@ -2163,6 +2169,13 @@ mod tests {
         assert_eq!(spelled(&["tech support", "bill"], &test), want);
         // Two that the model knows apart stay apart.
         assert_eq!(spelled(&["tech support", "tech-support"], &test), test);
+        // Excel shows 1.0 as 1 and pandas 1 as 1.0. Another label changes nothing.
+        let learned = ["1.0", "1.5", "2"];
+        assert_eq!(
+            spelled(&learned, &["1", "1.5", "2.0", "?"]),
+            ["1.0", "1.5", "2", "?"]
+        );
+        assert_eq!(spelled(&["1", "1.0"], &["1.0", "1"]), ["1.0", "1"]);
         // Fields are compared as they are.
         let test = [r#"{"code":"A1"}"#];
         assert_eq!(spelled(&[r#"{"code":"A 1"}"#], &test), test);
