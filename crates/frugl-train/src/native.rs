@@ -4441,6 +4441,19 @@ fn compile_in(
     // ccache keeps nothing of a run that compiles and links.
     sources.sort_by_key(|(name, text)| (*name != GEMM_FILE.0, std::cmp::Reverse(text.len())));
     let mut objects: Vec<_> = sources.iter().map(|(n, _)| format!("{n}.o")).collect();
+    // The models that a run compiles one after another share the GEMMs.
+    static GEMMS: Mutex<Vec<(u64, Vec<u8>)>> = Mutex::new(Vec::new());
+    let gemms = || GEMMS.lock().unwrap();
+    let gemm_object = dir.join(format!("{}.o", GEMM_FILE.0));
+    let args: Vec<_> = compiler.first.iter().chain(&flags).copied().collect();
+    let key = gemm_key(&args, files);
+    let known = match gemms().iter().find(|g| shared && g.0 == key) {
+        Some((_, object)) => std::fs::write(&gemm_object, object).is_ok(),
+        None => false,
+    };
+    if known {
+        sources.retain(|(name, _)| *name != GEMM_FILE.0);
+    }
     let mut compiles: Vec<Compile> = Vec::new();
     let mut pieces = None;
     if let Some(halves) = compiler.halves {
@@ -4499,6 +4512,12 @@ fn compile_in(
     });
     if let Some(e) = failed.into_inner() {
         return Err(e);
+    }
+    if shared
+        && !known
+        && let Ok(object) = std::fs::read(&gemm_object)
+    {
+        gemms().push((key, object));
     }
     if let Some((p, Some(cache))) = pieces {
         p.keep(dir, cache);
@@ -4563,6 +4582,18 @@ fn is_cut(path: &Path) -> bool {
     let mut section = vec![0; size as usize];
     let read = (file.seek(SeekFrom::Start(last))).and_then(|_| file.read_exact(&mut section));
     count > 0 && (read.is_err() || section.iter().all(|&b| b == 0))
+}
+
+/// What the object of the shared GEMMs depends on: the arguments of `cc` and the
+/// header that defines them.
+fn gemm_key(args: &[&str], files: &[(String, String)]) -> u64 {
+    let mut key = Fnv::default();
+    let header = files.iter().filter(|f| f.0 == "frugl_rt.h");
+    for text in args.iter().copied().chain(header.map(|f| f.1.as_str())) {
+        key.write(text.as_bytes());
+        key.write(b"\n");
+    }
+    key.0
 }
 
 /// Whether the file `text` has a GEMM of bf16, q8 or q4 weights.
@@ -7496,6 +7527,19 @@ mod tests {
         assert_eq!(flag(&plain, true, false), Some("-DFRUGL_NO_AMX"));
         assert_eq!(flag(&bf16, true, false), None);
         assert_eq!(flag(&plain, false, false), None);
+    }
+
+    /// Two models share the object of the GEMMs only if `cc` would write the same
+    /// one. The kernels of a model do not count.
+    #[test]
+    fn models_share_the_gemms_of_the_same_flags_and_header() {
+        let files = |rt: &str, step: &str| {
+            [("frugl_rt.h", rt), ("frugl_train_step.c", step)].map(|(n, t)| (n.into(), t.into()))
+        };
+        let key = gemm_key(&["-O2", "-fPIC"], &files("gemm", "a"));
+        assert_eq!(key, gemm_key(&["-O2", "-fPIC"], &files("gemm", "b")));
+        assert_ne!(key, gemm_key(&["-O1", "-fPIC"], &files("gemm", "a")));
+        assert_ne!(key, gemm_key(&["-O2", "-fPIC"], &files("other", "a")));
     }
 
     /// A copy of a cache takes the bytes that it holds and no more, as it
