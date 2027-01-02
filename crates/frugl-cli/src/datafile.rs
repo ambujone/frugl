@@ -6,6 +6,7 @@ use frugl_train::json::{Json, quote};
 use frugl_train::{
     ALL_CONTEXT, Message, PREFERENCE, Rng, Role, last_learned, message_of, tools_of, utf16,
 };
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
 
@@ -75,6 +76,15 @@ pub fn text(bytes: &[u8]) -> Result<&str, NotText> {
     }
     std::str::from_utf8(bytes)
         .map_err(|e| NotText::Line(bytes[..e.valid_up_to()].split(|&b| b == b'\n').count()))
+}
+
+/// The text of a file, whatever program wrote it.
+pub fn any_text(bytes: &[u8]) -> Option<Cow<'_, str>> {
+    match text(bytes) {
+        Ok(text) => Some(Cow::Borrowed(text)),
+        Err(NotText::Office) => None,
+        Err(_) => decoded(bytes).map(Cow::Owned),
+    }
 }
 
 /// The text of a file that [`text`] cannot read: UTF-16 or the letters of older

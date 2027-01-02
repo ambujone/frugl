@@ -33,6 +33,7 @@ pub use run::{end_with_this_process, kill_group, start_group};
 pub use save::in_terminal;
 use search::Words;
 use std::ffi::OsStr;
+use std::hash::{Hash, Hasher};
 use std::io::{IsTerminal, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -635,7 +636,14 @@ fn named_file(body: &[u8]) -> (String, &[u8]) {
     (String::from_utf8_lossy(name).trim().to_string(), file)
 }
 
-/// Whether the server on `port` is another `frugl app`.
+/// What tells the people who use this computer apart, without the name of one.
+fn user() -> String {
+    let mut hash = std::hash::DefaultHasher::new();
+    std::env::home_dir().hash(&mut hash);
+    format!("{:016x}", hash.finish())
+}
+
+/// Whether the server on `port` is another `frugl app` of the same person.
 fn is_app(port: u16) -> bool {
     let ask = || -> std::io::Result<String> {
         let mut conn = TcpStream::connect((Ipv4Addr::LOCALHOST, port))?;
@@ -645,7 +653,7 @@ fn is_app(port: u16) -> bool {
         conn.take(4096).read_to_end(&mut text)?;
         Ok(String::from_utf8_lossy(&text).into_owned())
     };
-    ask().is_ok_and(|t| t.contains(TITLE))
+    ask().is_ok_and(|t| t.contains(TITLE) && t.contains(&user()))
 }
 
 impl App {
@@ -738,7 +746,7 @@ impl App {
         };
         match (r.method.as_str(), r.path.as_str()) {
             ("GET", "/") => {
-                let page = INDEX.replace("{{token}}", &self.token);
+                let page = (INDEX.replace("{{token}}", &self.token)).replace("{{user}}", &user());
                 return Ok(Answer::Page("text/html", page));
             }
             ("GET", "/style.css") => return Ok(Answer::Page("text/css", STYLE.into())),
@@ -1143,7 +1151,7 @@ fn run_json(dir: &Path, run: &Run, m: &Offer) -> String {
         _ => String::new(),
     };
     format!(
-        r#"{{"model":{},"name":{},"size":{},"dir":{},"examples":{},"asks":{},"fills":{},"given":{},"left_out":{},"filled":{},"other":{},"phase":"{phase}","keep":{},"error":{},"waits":{},"note":{},"have":{have:.4},"steps":{},"step":{},"left":{},"loss":[{}],"kept":[{}],"compare":{},"gguf":{},"save_as":{},"saved":{},"ollama":{}}}"#,
+        r#"{{"model":{},"name":{},"size":{},"dir":{},"examples":{},"asks":{},"fills":{},"given":{},"notes":{},"filled":{},"other":{},"filling":{},"phase":"{phase}","keep":{},"error":{},"waits":{},"note":{},"have":{have:.4},"steps":{},"step":{},"left":{},"loss":[{}],"kept":[{}],"compare":{},"gguf":{},"save_as":{},"saved":{},"ollama":{}}}"#,
         quote(&m.id),
         quote(&m.name),
         quote(&hub::megabytes(m.bytes)),
@@ -1152,9 +1160,10 @@ fn run_json(dir: &Path, run: &Run, m: &Offer) -> String {
         list_json(&run.asks),
         quote(&run.fills),
         (run.given.as_ref()).map_or("null".into(), |g| quote(g)),
-        quote(&run.left_out),
+        quote(&run.notes),
         run.filled,
         run.other,
+        run.filling,
         run.keep,
         quote(error),
         run.waits.is_some(),

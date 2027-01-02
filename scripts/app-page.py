@@ -139,6 +139,7 @@ OWN = f"""<section class="card" id="yours" aria-labelledby="yours-title">
 
 INDEX = [
     ("""<meta name="token" content="{{token}}">
+<meta name="user" content="{{user}}">
 <title>frugl app</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="style.css">

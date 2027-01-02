@@ -494,31 +494,37 @@ let filling = false;
 function showWhole(r) {
   $("whole").hidden = !r.asks.length || !r.fills;
   if ($("whole").hidden) return;
-  $("whole-how").textContent = "It writes the " + r.fills + " in the rows where that cell is empty. You get a new Excel file and your own one stays as it is. The last column says what the AI did. The column "
+  $("whole-how").textContent = "It writes the " + r.fills + " in the rows where that cell is empty. You get a copy of your file with these cells filled in. Its last column says what the AI did. The column "
     + quoted(r.asks) + " has to be there.";
   $("fill-given").hidden = !r.given;
-  $("fill-given").textContent = filling ? "Filling in" : "Fill in " + r.given;
-  $("fill-given").disabled = $("fill-file").disabled = filling || waiting || saving();
+  const busy = filling || r.filling;
+  $("fill-given").textContent = busy ? "Filling in" : "Fill in " + r.given;
+  $("fill-given").disabled = $("fill-file").disabled = busy || waiting || saving();
 }
 
+// A page that is closed or loaded again does not get the file.
+addEventListener("beforeunload", (e) => { if (filling) e.preventDefault(); });
+
+/** Without a `file` it is the one that the AI learned from. */
 async function fillWhole(name, file) {
   filling = true;
   $("fill-what").className = "";
   $("fill-what").textContent = "Your AI fills in " + name + ". Many rows take a few minutes.";
   show();
   try {
-    const answer = await fetch("/api/fill", { method: "POST", headers: { "X-Frugl-Token": token }, body: new Blob([name.replace(/\s/g, " "), "\n", file]) });
+    const answer = await fetch("/api/fill", { method: "POST", headers: { "X-Frugl-Token": token }, body: new Blob(file ? [name.replace(/\s/g, " "), "\n", file] : ["\n"]) });
     if (!answer.ok) throw new Error((await answer.json()).error);
-    const to = name.replace(/\.\w+$/, "") + " filled in.xlsx", link = el("a", { href: URL.createObjectURL(await answer.blob()), download: to });
+    const [, start, end] = name.match(/^(.*?)(\.(?:xlsx|xlsm|csv|tsv)|\.\w+|)$/i);
+    const to = start + " filled in" + (/^\.(xls|csv|tsv)/i.test(end) ? end : ".csv"), link = el("a", { href: URL.createObjectURL(await answer.blob()), download: to });
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 60000);
     $("fill-what").className = "good";
     now = await ask("/api/state");
     const { filled, other } = now.run, rows = (n) => n + (n === 1 ? " row" : " rows");
-    $("fill-what").textContent = "Done. " + (filled ? "It filled in " + rows(filled) + "." : "No cell was empty, so it filled in nothing.")
+    $("fill-what").textContent = "Done. " + (filled ? "It filled in " + rows(filled) + ". The last column says \"filled in\" there. Look at some of them: a row that is unlike yours can get a wrong answer." : "No cell was empty, so it filled in nothing.")
       + (other ? " In " + rows(other) + " it would write something else than you did. Look at the last column." : "")
       + " \"" + to + "\" is with your downloads.";
-    if (now.run.left_out) $("fill-what").append(" These lines are not in it. " + now.run.left_out);
+    if (now.run.notes) $("fill-what").append(" " + now.run.notes);
   } catch (e) {
     $("fill-what").className = "bad";
     $("fill-what").textContent = e.message;
@@ -526,7 +532,7 @@ async function fillWhole(name, file) {
   filling = false;
   show();
 }
-$("fill-given").addEventListener("click", () => fillWhole(now.run.given, ""));
+$("fill-given").addEventListener("click", () => fillWhole(now.run.given));
 $("fill-file").addEventListener("change", (e) => {
   const file = e.target.files[0];
   e.target.value = "";
@@ -759,7 +765,7 @@ $("back").addEventListener("click", () => {
   show();
 });
 $("quit").addEventListener("click", async () => {
-  if ((running() || saving() || filling) && !confirm("Your AI is not ready yet. Stop all the same?")) return;
+  if ((running() || saving() || filling || now.run?.filling) && !confirm("Your AI is not ready yet. Stop all the same?")) return;
   clearTimeout(timer);
   await ask("/api/quit", { method: "POST" }).catch(() => {});
   clearTimeout(timer);

@@ -8,7 +8,7 @@
 use crate::datafile::{Quotes, Record};
 use frugl_image::inflate::inflate;
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// The most bytes that a part of the file may unpack to and that the texts of a
 /// sheet may have. Many cells can name one long text.
@@ -30,6 +30,9 @@ const COLUMNS: usize = 16_384;
 /// The most rows that Excel has.
 const ROWS: usize = 1 << 20;
 
+/// The most letters that Excel takes in a cell.
+const TEXT: usize = 32_767;
+
 /// The most sheets that are looked at for a table.
 const SHEETS: usize = 100;
 
@@ -43,6 +46,8 @@ const DAMAGED: &str =
 /// The sheet of an Excel file that has the table.
 pub struct Sheet {
     pub name: String,
+    /// The part of the file that it is.
+    path: String,
     /// How many more sheets a person sees in the file.
     pub others: usize,
     /// Its rows with something in them. The line of each is its number in Excel.
@@ -114,6 +119,7 @@ pub fn read(bytes: &[u8]) -> Result<Sheet, String> {
         let whole = records.iter().filter(filled).nth(1).is_some();
         let sheet = Sheet {
             name,
+            path,
             others,
             records,
             merged,
@@ -127,73 +133,157 @@ pub fn read(bytes: &[u8]) -> Result<Sheet, String> {
     first.ok_or_else(|| "the Excel file has no sheet to read".into())
 }
 
-/// An Excel file with one sheet of `rows`. Its parts are not packed.
-pub fn write(rows: &[Vec<String>]) -> Result<Vec<u8>, String> {
-    if rows.len() > ROWS || rows.iter().any(|r| r.len() > COLUMNS) {
-        return Err("the table has more rows or columns than Excel takes".into());
+/// Texts for cells by their line and column. The columns of a line go up.
+pub type Texts = BTreeMap<usize, Vec<(usize, String)>>;
+
+/// The Excel file `bytes` with `texts` in cells of the sheet that [`read`] reads. All else
+/// stays as it is. Fails for a cell with a formula.
+pub fn put(bytes: &[u8], texts: &Texts) -> Result<Vec<u8>, String> {
+    let path = read(bytes)?.path.to_lowercase();
+    let zip = Zip::new(bytes)?;
+    let sheet = changed(&zip.part(&path, MOST)?.ok_or(DAMAGED)?, texts)?;
+    let (mut out, mut list) = (Vec::new(), Vec::new());
+    for &at in &zip.list {
+        let name = &bytes[at + 46..at + 46 + number(bytes, at + 28, 2).ok_or(DAMAGED)?];
+        let mut head = bytes[at + 8..at + 28].to_vec();
+        let (_, packed, _, from) = zip.parts[&String::from_utf8_lossy(name).to_lowercase()];
+        let data = if String::from_utf8_lossy(name).to_lowercase() == path {
+            let size = u32::try_from(sheet.len()).map_err(|_| LARGE)?.to_le_bytes();
+            // It is not packed.
+            head[2..4].fill(0);
+            head[8..]
+                .copy_from_slice(&[crc32(sheet.as_bytes()).to_le_bytes(), size, size].concat());
+            sheet.as_bytes()
+        } else {
+            zip.data(from, packed).ok_or(DAMAGED)?
+        };
+        // The sizes are in front of the data and not behind it.
+        head[0] &= !8;
+        let size = (name.len() as u16).to_le_bytes();
+        let from = u32::try_from(out.len()).map_err(|_| LARGE)?;
+        out.extend([&b"PK\x03\x04\x14\0"[..], &head, &size, &[0; 2], name, data].concat());
+        list.extend([&b"PK\x01\x02\x14\0\x14\0"[..], &head, &size, &[0; 12]].concat());
+        list.extend(from.to_le_bytes());
+        list.extend(name);
     }
-    let mut sheet = String::from(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>",
-    );
-    for row in rows {
-        sheet += "<row>";
-        for cell in row {
-            sheet += &match is_number(cell) {
-                true => format!("<c><v>{cell}</v></c>"),
-                false => format!(
-                    "<c t=\"inlineStr\"><is><t xml:space=\"preserve\">{}</t></is></c>",
-                    in_xml(cell)
-                ),
-            };
-        }
-        sheet += "</row>";
-    }
-    sheet += "</sheetData></worksheet>";
-    let head = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>";
-    let office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-    let links = "http://schemas.openxmlformats.org/package/2006/relationships";
-    let kind = "application/vnd.openxmlformats-officedocument.spreadsheetml";
-    zip(&[
-        (
-            "[Content_Types].xml",
-            format!(
-                "{head}<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"{kind}.sheet.main+xml\"/><Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"{kind}.worksheet+xml\"/></Types>"
-            ),
-        ),
-        (
-            "_rels/.rels",
-            format!(
-                "{head}<Relationships xmlns=\"{links}\"><Relationship Id=\"rId1\" Type=\"{office}/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>"
-            ),
-        ),
-        (
-            "xl/workbook.xml",
-            format!(
-                "{head}<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"{office}\"><sheets><sheet name=\"frugl\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>"
-            ),
-        ),
-        (
-            "xl/_rels/workbook.xml.rels",
-            format!(
-                "{head}<Relationships xmlns=\"{links}\"><Relationship Id=\"rId1\" Type=\"{office}/worksheet\" Target=\"worksheets/sheet1.xml\"/></Relationships>"
-            ),
-        ),
-        ("xl/worksheets/sheet1.xml", sheet),
-    ])
+    let at = u32::try_from(out.len()).map_err(|_| LARGE)?;
+    let n = (zip.list.len() as u16).to_le_bytes();
+    out.extend(&list);
+    out.extend([&b"PK\x05\x06\0\0\0\0"[..], &n, &n].concat());
+    out.extend((list.len() as u32).to_le_bytes());
+    out.extend(at.to_le_bytes());
+    out.extend([0, 0]);
+    Ok(out)
 }
 
-/// Whether Excel shows the number `cell` with the same letters. A postcode such as
-/// 01067 or a price such as 1.50 stays a text.
-fn is_number(cell: &str) -> bool {
-    let digits = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
-    let (whole, part) = cell
-        .split_once('.')
-        .map_or((cell, None), |(w, p)| (w, Some(p)));
-    let whole = whole.strip_prefix('-').unwrap_or(whole);
-    cell.len() < 12
-        && digits(whole)
-        && (whole == "0" || !whole.starts_with('0'))
-        && part.is_none_or(|p| digits(p) && !p.ends_with('0'))
+/// The sheet `xml` with `texts` in its cells. A number in a column of numbers is one too
+/// and looks like the last one there.
+fn changed(xml: &str, texts: &Texts) -> Result<String, String> {
+    // The place of each tag with its line and the column of its cell.
+    let tags = || {
+        let (mut tags, mut line, mut at, mut next) = (Tags(xml), 0, 0, 0);
+        std::iter::from_fn(move || {
+            let t = tags
+                .next()
+                .filter(|t| (t.name, t.ends) != ("sheetData", true))?;
+            let end = xml.len() - tags.0.len();
+            let start = xml[..end].rfind('<')?;
+            if (t.name, t.ends) == ("row", false) {
+                let named = t.get("r").and_then(|r| r.parse::<usize>().ok());
+                line = named.filter(|r| *r <= ROWS).unwrap_or(line + 1);
+                next = 0;
+            } else if (t.name, t.ends) == ("c", false) {
+                at = t.get("r").and_then(|place| column(&place)).unwrap_or(next);
+                next = at + 1;
+            }
+            Some((t, start, end, line, at))
+        })
+    };
+    // Whether the last filled cell of a column is a number, and its style.
+    let mut like: HashMap<usize, (bool, Option<String>)> = HashMap::new();
+    let mut cell = (false, None);
+    for (t, _, _, _, at) in tags() {
+        match (t.name, t.ends) {
+            ("c", false) => {
+                cell = (
+                    matches!(t.get("t").as_deref(), None | Some("n")),
+                    t.get("s"),
+                )
+            }
+            ("v" | "t", false) if !t.text.is_empty() => {
+                like.insert(at, cell.clone());
+            }
+            _ => {}
+        }
+    }
+    let new = |tag: &str, (at, text): &(usize, String), line: usize, style: Option<String>| {
+        let like = like.get(at).filter(|l| l.0 && is_number(text));
+        let style = style.or_else(|| like?.1.clone());
+        let style = style.map_or(String::new(), |s| format!(" s=\"{}\"", in_xml(&s)));
+        // The names have the prefix that this file writes before each one.
+        let x = tag.trim_start_matches(['<', '/']);
+        let x = x
+            .split_once(':')
+            .map_or(String::new(), |(x, _)| format!("{x}:"));
+        let head = format!("<{x}c r=\"{}{line}\"{style}", letters(*at));
+        let text = in_xml(&text.chars().take(TEXT).collect::<String>());
+        match like {
+            _ if text.is_empty() => head + "/>",
+            Some(_) => format!("{head}><{x}v>{text}</{x}v></{x}c>"),
+            None => format!(
+                "{head} t=\"inlineStr\"><{x}is><{x}t xml:space=\"preserve\">{text}</{x}t></{x}is></{x}c>"
+            ),
+        }
+    };
+    let (mut out, mut done) = (String::new(), 0);
+    let mut left: &[(usize, String)] = &[];
+    // Whether the cell is one that gets another text.
+    let mut within = false;
+    for (t, start, end, line, at) in tags() {
+        let tag = &xml[start..end];
+        match (t.name, t.ends) {
+            ("row", false) if !t.whole => left = texts.get(&line).map_or(&[], |t| t),
+            ("c", false) | ("row", true) => {
+                let before = match t.ends {
+                    true => left.len(),
+                    false => left.iter().take_while(|n| n.0 < at).count(),
+                };
+                out += &xml[done..start];
+                done = start;
+                for one in left[..before].iter().filter(|n| !n.1.is_empty()) {
+                    out += &new(tag, one, line, None);
+                }
+                left = &left[before..];
+                if let Some(one) = left.first().filter(|n| !t.ends && n.0 == at) {
+                    out += &new(tag, one, line, t.get("s"));
+                    left = &left[1..];
+                    done = end;
+                    within = !t.whole;
+                }
+            }
+            ("f", false) if within => {
+                return Err(format!(
+                    "the empty cell {}{line} has a formula. Delete the formulas in the empty cells \
+                     of this column and take the file again",
+                    letters(at)
+                ));
+            }
+            ("c", true) if std::mem::take(&mut within) => done = end,
+            _ => {}
+        }
+    }
+    Ok(out + &xml[done..])
+}
+
+/// Whether `text` is a number and no postcode such as 01067.
+fn is_number(text: &str) -> bool {
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    let zeros = digits.len() > 1 && digits.starts_with('0') && !digits.starts_with("0.");
+    digits.len() < 16
+        && !zeros
+        && digits.starts_with(|c: char| c.is_ascii_digit())
+        && digits.bytes().all(|b| b == b'.' || b.is_ascii_digit())
+        && digits.parse::<f64>().is_ok()
 }
 
 /// `text` in XML, without the characters that it cannot have.
@@ -204,48 +294,13 @@ fn in_xml(text: &str) -> String {
             '&' => out += "&amp;",
             '<' => out += "&lt;",
             '>' => out += "&gt;",
+            '"' => out += "&quot;",
             '\t' | '\n' => out.push(c),
             c if c < ' ' || matches!(c, '\u{fffe}' | '\u{ffff}') => {}
             c => out.push(c),
         }
     }
     out
-}
-
-/// A zip archive of `parts`, each a name and its text.
-fn zip(parts: &[(&str, String)]) -> Result<Vec<u8>, String> {
-    let (mut out, mut list) = (Vec::new(), Vec::new());
-    for (name, text) in parts {
-        let at = u32::try_from(out.len()).map_err(|_| LARGE)?;
-        let size = u32::try_from(text.len()).map_err(|_| LARGE)?;
-        // Version 2.0, no flags, not packed and the first day that a zip file knows.
-        let mut same = vec![20, 0, 0, 0, 0, 0, 0, 0, 0x21, 0];
-        same.extend(crc32(text.as_bytes()).to_le_bytes());
-        same.extend([size.to_le_bytes(), size.to_le_bytes()].concat());
-        same.extend((name.len() as u16).to_le_bytes());
-        same.extend([0, 0]);
-        out.extend(b"PK\x03\x04");
-        out.extend(&same);
-        out.extend(name.as_bytes());
-        out.extend(text.as_bytes());
-        list.extend(b"PK\x01\x02\x14\x00");
-        list.extend(&same);
-        // No comment, the first disk and no attributes.
-        list.extend([0; 10]);
-        list.extend(at.to_le_bytes());
-        list.extend(name.as_bytes());
-    }
-    let (at, n) = (
-        u32::try_from(out.len()).map_err(|_| LARGE)?,
-        parts.len() as u16,
-    );
-    out.extend(&list);
-    out.extend(b"PK\x05\x06\0\0\0\0");
-    out.extend([n.to_le_bytes(), n.to_le_bytes()].concat());
-    out.extend((list.len() as u32).to_le_bytes());
-    out.extend(at.to_le_bytes());
-    out.extend([0, 0]);
-    Ok(out)
 }
 
 /// The checksum of a zip archive.
@@ -265,6 +320,8 @@ struct Zip<'a> {
     bytes: &'a [u8],
     /// The method, the packed and the unpacked size and the place of each part.
     parts: HashMap<String, (usize, usize, usize, usize)>,
+    /// Where the list of the parts has each one.
+    list: Vec<usize>,
     /// How many bytes the parts may still unpack to.
     left: Cell<usize>,
 }
@@ -283,7 +340,7 @@ impl<'a> Zip<'a> {
             let from = bytes.len().saturating_sub(22 + 0xffff);
             let end = bytes[from..].windows(4).rposition(|w| w == b"PK\x05\x06")? + from;
             let (count, mut at) = (number(bytes, end + 10, 2)?, number(bytes, end + 16, 4)?);
-            let mut parts = HashMap::new();
+            let (mut parts, mut list) = (HashMap::new(), Vec::new());
             for _ in 0..count {
                 let get = |i, n| number(bytes, at + i, n);
                 if bytes.get(at..at + 4)? != b"PK\x01\x02" {
@@ -293,13 +350,27 @@ impl<'a> Zip<'a> {
                 let part = (get(10, 2)?, get(20, 4)?, get(24, 4)?, get(42, 4)?);
                 let text = String::from_utf8_lossy(bytes.get(at + 46..at + 46 + name)?);
                 parts.insert(text.to_lowercase(), part);
+                list.push(at);
                 at += 46 + name + more + comment;
             }
-            Some(parts)
+            Some((parts, list))
         };
-        let parts = list().ok_or(DAMAGED)?;
+        let (parts, list) = list().ok_or(DAMAGED)?;
         let left = Cell::new(ALL);
-        Ok(Zip { bytes, parts, left })
+        Ok(Zip {
+            bytes,
+            parts,
+            list,
+            left,
+        })
+    }
+
+    /// The `packed` bytes of the part at `at`.
+    fn data(&self, at: usize, packed: usize) -> Option<&'a [u8]> {
+        let name = number(self.bytes, at + 26, 2)?;
+        let more = number(self.bytes, at + 28, 2)?;
+        let start = at + 30 + name + more;
+        self.bytes.get(start..start.checked_add(packed)?)
     }
 
     /// The text of the part `name` of at most `most` bytes, if it is there.
@@ -309,13 +380,7 @@ impl<'a> Zip<'a> {
         };
         let left = self.left.get().checked_sub(size);
         self.left.set(left.filter(|_| size <= most).ok_or(LARGE)?);
-        let data = || {
-            let name = number(self.bytes, at + 26, 2)?;
-            let more = number(self.bytes, at + 28, 2)?;
-            let start = at + 30 + name + more;
-            self.bytes.get(start..start.checked_add(packed)?)
-        };
-        let data = data().ok_or(DAMAGED)?;
+        let data = self.data(at, packed).ok_or(DAMAGED)?;
         let text = match method {
             0 if data.len() == size => data.to_vec(),
             // The two bytes say that what follows is packed as in a PNG file.
@@ -737,24 +802,59 @@ mod tests {
     use super::*;
     use crate::table::{Stop, Table};
 
-    /// What `write` makes is read as it was. A number is one in Excel too, and what only
-    /// looks like one, such as a postcode, stays as it is.
+    /// Only the cells that get a text change. A number in a column of numbers is one.
     #[test]
-    fn what_it_writes_reads_the_same() {
-        let rows = [
-            ["Text", "Nr"],
-            ["a < b & \"c\"\nm\u{fc}ll", "01067"],
-            ["=1+1", "-12.5"],
-            [" x ", "1.50"],
-        ];
-        let rows: Vec<Vec<String>> = rows.iter().map(|r| r.map(String::from).to_vec()).collect();
-        let bytes = write(&rows).unwrap();
-        let sheet = read(&bytes).unwrap();
-        let cells: Vec<Vec<String>> = sheet.records.into_iter().map(|r| r.1).collect();
-        assert_eq!(cells, rows);
-        let has = |t: &str| bytes.windows(t.len()).any(|w| w == t.as_bytes());
-        assert!(has("<v>-12.5</v>") && !has("<v>01067</v>") && !has("<v>1.50</v>"));
+    fn new_texts_leave_the_rest_of_the_file_alone() {
+        let sheet = r#"<x:worksheet><x:sheetData><x:row r="1"><x:c r="A1" t="str"><x:v>Name</x:v></x:c></x:row>
+            <x:row r="3"><x:c r="A3"><x:v>46023</x:v></x:c><x:c r="C3" s="2"><x:f>A3*2</x:f><x:v>1.50</x:v></x:c></x:row>
+            <x:row r="4"><x:c r="A4" s="1"><x:v>7.0</x:v></x:c><x:c r="D4"><x:v>1</x:v></x:c></x:row>
+            <x:row r="5"><x:c r="A5"/><x:c r="C5" s="3"></x:c></x:row></x:sheetData><x:mergeCells/></x:worksheet>"#;
+        let new = |all: &[(usize, usize, &str)]| {
+            let mut texts = Texts::new();
+            for &(line, at, text) in all {
+                texts.entry(line).or_default().push((at, text.into()));
+            }
+            texts
+        };
+        let texts = new(&[
+            (1, 4, "Did"),
+            (3, 4, ""),
+            (4, 1, "a < \"b\"\nm\u{fc}ll"),
+            (4, 2, "2.50"),
+            (4, 4, "01067"),
+            (5, 2, "3"),
+            (5, 3, "=1+1"),
+        ]);
+        let bytes = file(sheet);
+        let out = put(&bytes, &texts).unwrap();
+        let rows: Vec<_> = (read(&out).unwrap().records.into_iter())
+            .map(|r| r.1.join("|"))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                "Name||||Did",
+                "46023||1.50||",
+                "1900-01-07|a < \"b\"\nm\u{fc}ll|2.50|1|01067",
+                "||1900-01-03|=1+1|",
+            ]
+        );
+        let xml = changed(sheet, &texts).unwrap();
+        for same in [
+            r#"<x:f>A3*2</x:f><x:v>1.50</x:v>"#,
+            r#"<x:c r="A4" s="1"><x:v>7.0</x:v></x:c>"#,
+            r#"<x:c r="C4" s="2"><x:v>2.50</x:v></x:c><x:c r="D4">"#,
+            r#"<x:c r="C5" s="3"><x:v>3</x:v></x:c>"#,
+            "</x:sheetData><x:mergeCells/></x:worksheet>",
+        ] {
+            assert!(xml.contains(same), "{same}: {xml}");
+        }
+        assert_eq!(changed(sheet, &Texts::new()).unwrap(), sheet);
+        // The other parts are packed as before.
+        assert!(out.windows(SHARED.len()).any(|w| w == SHARED));
         assert_eq!(crc32(b"123456789"), 0xcbf4_3926);
+        let e = put(&bytes, &new(&[(3, 2, "x")])).unwrap_err();
+        assert!(e.starts_with("the empty cell C3 has a formula"), "{e}");
     }
 
     /// A zip archive with `parts`: the name of each, its method, its size and
@@ -876,6 +976,7 @@ mod tests {
             let (records, merged, open) = cells(&xml, &[], &[], false)?;
             let sheet = Sheet {
                 name: String::new(),
+                path: String::new(),
                 others: 0,
                 records,
                 merged,
@@ -945,6 +1046,7 @@ mod tests {
             let mut one = whole.clone();
             one[i] ^= 0xff;
             let _ = read(&one);
+            let _ = put(&one, &Texts::from([(5, vec![(2, "x".into())])]));
         }
         // A cell of a column that Excel does not have, and a text that is not
         // there.

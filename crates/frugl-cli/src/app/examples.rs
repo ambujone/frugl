@@ -91,22 +91,43 @@ pub fn read(name: &str, bytes: &[u8]) -> Result<Given, Vec<String>> {
     read_from(name, bytes, FEWEST)
 }
 
-/// Reads the table `bytes` to fill it in: the names of its columns, its rows and what is
-/// wrong with lines that are in no row. `asks` are the columns that the model reads,
-/// which say whether the first line has the names.
-pub fn to_fill(name: &str, bytes: &[u8], asks: &[String]) -> Result<ToFill, Vec<String>> {
+/// A table to fill in.
+pub struct ToFill {
+    pub names: Vec<String>,
+    /// The line with the names, if there is one.
+    pub head: Option<usize>,
+    /// The rows by their lines.
+    pub rows: Vec<(usize, Vec<String>)>,
+    /// What cuts the text into cells, `\0` for one column. Nothing in an Excel file.
+    pub sep: Option<char>,
+    /// What to know of how it was read, such as the lines that are no rows.
+    pub notes: Vec<String>,
+}
+
+/// Reads the table `bytes` to fill it in. `asks` are the columns that the model reads,
+/// which say whether the first line has the names, and `fills` is the one that it writes.
+pub fn to_fill(
+    name: &str,
+    bytes: &[u8],
+    asks: &[String],
+    fills: &str,
+) -> Result<ToFill, Vec<String>> {
     if let [ask] = asks
         && let Some(mut texts) = only_column(bytes, ask)
     {
-        texts.retain(|t| !t.trim().is_empty());
-        if texts
-            .first()
-            .is_some_and(|t| t.trim().eq_ignore_ascii_case(ask))
-        {
+        texts.retain(|t| !t.1.trim().is_empty());
+        let named = |t: &(usize, String)| t.1.trim().eq_ignore_ascii_case(ask);
+        let head = texts.first().filter(|t| named(t)).map(|t| t.0);
+        if head.is_some() {
             texts.remove(0);
         }
-        let rows = texts.into_iter().map(|t| vec![t]).collect();
-        return Ok((vec![ask.clone()], rows, Vec::new()));
+        return Ok(ToFill {
+            names: vec![ask.clone()],
+            head,
+            rows: texts.into_iter().map(|t| (t.0, vec![t.1])).collect(),
+            sep: table::sheet(bytes).is_none().then_some('\0'),
+            notes: Vec::new(),
+        });
     }
     let Given::Table(mut table) = read_from(name, bytes, 1)? else {
         return Err(vec![
@@ -129,31 +150,42 @@ pub fn to_fill(name: &str, bytes: &[u8], asks: &[String]) -> Result<ToFill, Vec<
             )]);
         }
     }
-    let left = problems(&table.table);
-    let rows = table.table.rows.into_iter().map(|r| r.1).collect();
-    Ok((table.names, rows, left))
+    let used = asks.iter().map(String::as_str).chain([fills]);
+    let used: Vec<usize> = used
+        .filter_map(|n| table::called(&table.names, n))
+        .collect();
+    Table::results(&table.names, &table.table.open, &used).map_err(|e| vec![format!("{e}.")])?;
+    let wrong = problems(&table.table);
+    if !wrong.is_empty() {
+        let them = "It left these lines as they are.".to_string();
+        table.read.extend(std::iter::once(them).chain(wrong));
+    }
+    Ok(ToFill {
+        head: table.named.then_some(table.table.first),
+        names: table.names,
+        rows: table.table.rows,
+        sep: table.table.sep,
+        notes: table.read,
+    })
 }
 
 /// The texts of a file with one column, which are all that the model needs to fill in
 /// another one. It is one also if the first line is only the name `ask`, whatever commas
 /// the texts have.
-fn only_column(bytes: &[u8], ask: &str) -> Option<Vec<String>> {
-    let first = |r: datafile::Record| r.1.into_iter().next().unwrap_or_default();
+fn only_column(bytes: &[u8], ask: &str) -> Option<Vec<(usize, String)>> {
+    let first = |r: datafile::Record| (*r.0.start(), r.1.into_iter().next().unwrap_or_default());
     let one = |t: Result<Table, Stop>| matches!(t, Err(Stop::OneColumn));
     if let Some(sheet) = table::sheet(bytes) {
         one(Table::of_sheet(sheet.ok()?)).then_some(())?;
         let sheet = table::sheet(bytes)?.ok()?;
         return Some(sheet.records.into_iter().map(first).collect());
     }
-    let text = datafile::text(bytes).ok()?;
+    let text = datafile::any_text(bytes)?;
     // No text has this character, so each record is one cell.
     let named = (text.lines().next()).is_some_and(|l| l.trim().eq_ignore_ascii_case(ask));
-    (named || !text.trim_start().starts_with(['[', '{']) && one(Table::of_text(text)))
-        .then(|| datafile::records(text, '\0').map(first).collect())
+    (named || !text.trim_start().starts_with(['[', '{']) && one(Table::of_text(&text)))
+        .then(|| datafile::records(&text, '\0').map(first).collect())
 }
-
-/// The names of the columns, the rows and what is wrong with the other lines.
-pub type ToFill = (Vec<String>, Vec<Vec<String>>, Vec<String>);
 
 /// As [`read`], for a table with `fewest` rows or more.
 fn read_from(name: &str, bytes: &[u8], fewest: usize) -> Result<Given, Vec<String>> {
@@ -1079,23 +1111,24 @@ mod tests {
     /// the texts.
     #[test]
     fn a_table_to_fill_in_needs_only_what_the_model_reads() {
-        let fill = |text: &str, ask: &str| to_fill("t.csv", text.as_bytes(), &[ask.into()]);
-        let (names, rows, _) = fill("Nr,Request,Kind\n1,\"a, b\",\n", "request").unwrap();
-        assert_eq!(names, ["Nr", "Request", "Kind"]);
-        assert_eq!(rows, [["1", "a, b", ""]]);
-        for text in ["Request\nhello, you\nhi\n", "\"hello, you\"\n\nhi\n"] {
-            let (names, rows, _) = fill(text, "Request").unwrap();
-            assert_eq!(
-                (names, rows),
-                (
-                    vec!["Request".into()],
-                    vec![vec!["hello, you".into()], vec!["hi".into()]]
-                )
-            );
+        let fill = |text: &str, ask: &str| to_fill("t.csv", text.as_bytes(), &[ask.into()], "Kind");
+        let t = fill("Nr;Request;Kind\n1;\"a; b\";\n", "request").unwrap();
+        assert_eq!(t.names, ["Nr", "Request", "Kind"]);
+        assert_eq!(t.rows, [(2, ["1", "a; b", ""].map(String::from).to_vec())]);
+        assert_eq!((t.head, t.sep), (Some(1), Some(';')));
+        for (text, head, lines) in [
+            ("Request\nhello, you\nhi\n", Some(1), [2, 3]),
+            ("\"hello, you\"\n\nhi\n", None, [1, 3]),
+        ] {
+            let t = fill(text, "Request").unwrap();
+            let rows = lines.into_iter().zip(["hello, you", "hi"]);
+            let rows: Vec<_> = rows.map(|(line, t)| (line, vec![t.to_string()])).collect();
+            assert_eq!((t.head, t.rows, t.sep), (head, rows, Some('\0')));
+            assert_eq!(t.names, ["Request"]);
         }
-        let (names, rows, _) = fill("a b c,x\nd e f,y\n", "Column 1").unwrap();
-        assert_eq!((names.len(), rows.len()), (2, 2));
-        let e = fill("Nr,Text\n1,a\n", "Request").unwrap_err().join("");
+        let t = fill("a b c,x\nd e f,y\n", "Column 1").unwrap();
+        assert_eq!((t.names.len(), t.rows.len(), t.head), (2, 2, None));
+        let e = fill("Nr,Text\n1,a\n", "Request").err().unwrap().join("");
         assert!(e.contains("has no column \"Request\""), "{e}");
         assert!(e.contains("Write \"Request\" above"), "{e}");
     }
