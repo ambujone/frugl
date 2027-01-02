@@ -482,7 +482,7 @@ pub fn on_two_cards(t: &frugl_train::Trainer, fits: &[Fit; 2]) -> String {
 }
 
 /// Runs `plan`, which fits a step in `budget`. If the search is still
-/// running after 2 seconds, this says so on stderr.
+/// running after 2 seconds, this says so at a terminal.
 pub fn noting_slow_plan<T>(budget: Option<u64>, plan: impl FnOnce() -> T) -> T {
     let Some(b) = budget else {
         return plan();
@@ -492,8 +492,12 @@ pub fn noting_slow_plan<T>(budget: Option<u64>, plan: impl FnOnce() -> T) -> T {
 }
 
 /// Runs `search`. If it is still running after 2 seconds, this says on stderr
-/// that frugl searches for `what`.
+/// that frugl searches for `what`. Only a person who waits at a terminal reads that.
+/// A program that reads stderr gets the same text on a slow computer as on a fast one.
 fn noting_slow<T>(what: &str, search: impl FnOnce() -> T) -> T {
+    if !std::io::IsTerminal::is_terminal(&std::io::stderr()) {
+        return search();
+    }
     let (done, wait) = std::sync::mpsc::channel::<()>();
     std::thread::scope(|s| {
         s.spawn(move || {

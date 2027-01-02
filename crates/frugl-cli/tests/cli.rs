@@ -1094,12 +1094,25 @@ fn unused_params_and_small_budgets_have_a_place() {
         (vec!["plan", path, "--budget", "20KiB"], ""),
     ] {
         let err = String::from_utf8(frugl(&args).stderr).unwrap();
-        // A slow machine also gets a note that the search is still running.
-        let note = "searching for a plan that fits 20.00 KiB...\n";
-        let err = err.strip_prefix(note).unwrap_or(&err);
         let want = format!("error: {path}{at}: {too_big}");
         assert!(err.starts_with(&want), "{err}");
     }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A program that reads stderr gets the same text from a slow computer as from a fast
+/// one. This search takes longer than the 2 seconds after which a person at a terminal
+/// hears that it still runs.
+#[test]
+fn a_slow_plan_adds_no_line_for_a_program() {
+    let dir = folder("cli-slow-plan");
+    let src = std::fs::read_to_string(TINY).unwrap();
+    let prog = dir.join("p.frugl");
+    std::fs::write(&prog, src.replace("const L = 2;", "const L = 24;")).unwrap();
+    let out = frugl(&["plan", prog.to_str().unwrap(), "--budget", "1MiB"]);
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(err.starts_with("error: "), "{err}");
+    assert!(!err.contains("searching for"), "{err}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -5820,10 +5833,6 @@ fn fit_says_whether_a_model_fits_and_what_would_make_it() {
     let fit = |args: &[&str]| {
         let out = frugl(&[&["fit"], args].concat());
         let text = String::from_utf8(out.stdout).unwrap() + &String::from_utf8(out.stderr).unwrap();
-        // A slow machine also gets a note that the search is still running.
-        let text: String = (text.split_inclusive('\n'))
-            .filter(|l| !l.starts_with("searching for a plan that fits "))
-            .collect();
         (out.status.success(), text)
     };
 
