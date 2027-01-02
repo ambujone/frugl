@@ -15226,6 +15226,16 @@ fn new_job_labels_trains_and_answers() {
         assert_eq!(last, "talk to it: frugl chat 'my job'");
         let answer = paste(&dir, command_of(&said, "chat"));
         assert!(answer.ends_with('\n'), "{answer:?}");
+        // Each line of a pipe is a text here, which a mail of several lines is not.
+        let mail = "printf 'cat miau\\ncat purr\\n' | $FRUGL chat 'my job' --tokens 2 2>&1";
+        let out = (Command::new("sh").current_dir(&dir))
+            .args(["-c", mail])
+            .env("FRUGL", env!("CARGO_BIN_EXE_frugl"))
+            .output()
+            .unwrap();
+        let said = String::from_utf8(out.stdout).unwrap();
+        let note = "note: the model read 2 lines of stdin as 2 texts. Put a text of several lines";
+        assert!(said.contains(note), "{said}");
         // A table comes back with one more column. The second text is longer
         // than all that the model learned and the last one than it can read.
         let texts = [

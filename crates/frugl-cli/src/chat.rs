@@ -146,7 +146,12 @@ pub fn chat(path: &str, args: &[String]) -> Result<(), String> {
             );
         }
         let one = talk(&mut *dialog, logits, cache, (t.shape[1], alone), &show)?;
-        if let (Some(n), Some(_)) = (one, &template) {
+        if let (Some(n), true) = (one, alone) {
+            eprintln!(
+                "note: the model read {n} lines of stdin as {n} texts. Put a text of several lines \
+                 on one line"
+            );
+        } else if let (Some(n), Some(_)) = (one, &template) {
             eprintln!(
                 "note: the model read {n} lines of stdin as one conversation, as each line is a \
                  message. Put a text of several lines on one line and /reset on a line \
@@ -458,13 +463,16 @@ fn with_context(src: &str, n: usize) -> Option<String> {
     (!after.contains("const T = ")).then(|| format!("{before}const T = {n};{after}"))
 }
 
+/// A line that is there so soon was not typed after the reply.
+const AT_ONCE: std::time::Duration = std::time::Duration::from_millis(5);
+
 /// Reads messages from stdin, a line each, and writes the replies of
 /// `dialog` to stdout as they come. `look` reads the pictures to show. At a
 /// terminal it shows a prompt and how to stop. From a pipe a message that
 /// gets no answer, such as one too long for the model, gets an empty line
 /// and the error is returned after the last message. Gives the length of
 /// the longest conversation if it came from a pipe and has several messages.
-/// With `alone` each message starts over.
+/// With `alone` each message starts over and it gives how many there were.
 fn talk(
     dialog: &mut dyn partner::Partner,
     logits: &mut frugl_train::Logits,
@@ -492,6 +500,7 @@ fn talk(
     let (mut at, mut asked, mut unanswered) = (0, 0, Vec::new());
     // The messages since the last /reset and the most between two.
     let (mut since, mut most) = (0, 0);
+    let mut pasted = false;
     loop {
         // Not before the next message, which would drop the picture for it.
         if alone && since > 0 {
@@ -502,7 +511,17 @@ fn talk(
             print!("> ");
             out.flush().map_err(io)?;
         }
+        let asks = std::time::Instant::now();
         let Some(line) = lines.next() else { break };
+        // Nobody types a line in this time, so the one before had more below it.
+        if terminal && asked > 0 && !pasted && asks.elapsed() < AT_ONCE {
+            pasted = true;
+            eprintln!(
+                "note: several lines came at once and each one is a {} of its own here. Put a text \
+                 of several lines on one line",
+                if alone { "text" } else { "message" }
+            );
+        }
         let line = line.map_err(|e| format!("stdin: {}", frugl_train::io_message(&e)))?;
         at += 1;
         // Notepad starts a file with this mark.
@@ -590,7 +609,8 @@ fn talk(
             first_lines(&unanswered)
         ));
     }
-    Ok(Some(most).filter(|&n| !terminal && n > 1))
+    let many = if alone { asked } else { most };
+    Ok(Some(many).filter(|&n| !terminal && n > 1))
 }
 
 #[cfg(test)]
