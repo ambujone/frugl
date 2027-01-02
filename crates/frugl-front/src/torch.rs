@@ -17,7 +17,7 @@ use crate::diag::{Diagnostic, Span};
 use crate::lower::{Value, filled};
 use crate::num::math_fn;
 use crate::parts;
-use crate::print::{self, ADD, CMP, MUL, NOT, OR, POSTFIX, POW, UNARY, level};
+use crate::print::{self, ADD, AND, CMP, MUL, NOT, OR, POSTFIX, POW, UNARY, level};
 use crate::train::{glob, mean_of};
 use frugl_ir::DType;
 use std::collections::{HashMap, HashSet};
@@ -1744,14 +1744,26 @@ impl<'a> Writer<'a> {
                 return (format!("~{x}"), UNARY);
             }
             ExprKind::Not(x) => return (format!("not {}", self.prec(x, NOT)), NOT),
-            // `&` and `|` of PyTorch take a condition on numbers on one side.
-            // They bind tighter than comparisons, so those get brackets.
-            ExprKind::Binary(op @ (BinOp::And | BinOp::Or), l, r)
-                if self.is_mask(l) || self.is_mask(r) =>
-            {
-                let symbol = if *op == BinOp::And { "&" } else { "|" };
-                let (l, r) = (self.prec(l, ADD), self.prec(r, ADD));
-                return (format!("{l} {symbol} {r}"), OR);
+            // `&` and `|` of PyTorch join tensors and bind tighter than
+            // comparisons, so those get brackets. Conditions on numbers before
+            // the first tensor keep `and` or `or`. Python then skips the rest
+            // where frugl does, as in `l + 1 < L and x > m.w[l + 1]`.
+            ExprKind::Binary(op @ (BinOp::And | BinOp::Or), l, _) if self.is_mask(l) => {
+                let (symbol, own) = match op {
+                    BinOp::And => (" & ", AND),
+                    _ => (" | ", OR),
+                };
+                let sides = chain(e);
+                let first = sides.iter().position(|x| self.is_mask(x));
+                let (numbers, tensors) = sides.split_at(first.expect("one side is a tensor"));
+                let tensors: Vec<String> = tensors.iter().map(|&x| self.prec(x, ADD)).collect();
+                let tensors = tensors.join(symbol);
+                if numbers.is_empty() {
+                    return (tensors, OR);
+                }
+                let mut all: Vec<String> = numbers.iter().map(|&x| self.prec(x, own + 1)).collect();
+                all.push(format!("({tensors})"));
+                return (all.join(&format!(" {} ", op.symbol())), own);
             }
             ExprKind::Binary(op, l, r) => {
                 if matches!(op, BinOp::And | BinOp::Or)
@@ -1887,14 +1899,14 @@ impl<'a> Writer<'a> {
 
     /// The condition `e` as a tensor, also where it is only about numbers.
     fn mask(&mut self, e: &'a Expr, min: u8) -> String {
-        let joined = matches!(
-            e.kind,
-            ExprKind::Not(_) | ExprKind::Binary(BinOp::And | BinOp::Or, ..)
-        );
-        match self.kind(e) {
-            Kind::Tensor(_) => self.prec(e, min),
-            _ if joined && self.is_mask(e) => self.prec(e, min),
-            _ => format!("torch.as_tensor({})", self.expr(e)),
+        let tensor = match &e.kind {
+            ExprKind::Not(_) => self.is_mask(e),
+            // A number on the left can end it in a turn that frugl skips.
+            _ => matches!(self.kind(e), Kind::Tensor(_)) && self.is_mask(chain(e)[0]),
+        };
+        match tensor {
+            true => self.prec(e, min),
+            false => format!("torch.as_tensor({})", self.expr(e)),
         }
     }
 
@@ -2316,6 +2328,25 @@ impl<'a> Writer<'a> {
             .filter_map(|l| l.find("//").map(|at| comment(&l[at..])))
             .collect()
     }
+}
+
+/// The sides of a chain of `and` or of `or`, such as `a and b and c`, in their
+/// order. Any other expression is its only side.
+fn chain(e: &Expr) -> Vec<&Expr> {
+    let op = match &e.kind {
+        ExprKind::Binary(op @ (BinOp::And | BinOp::Or), ..) => *op,
+        _ => return vec![e],
+    };
+    let (mut sides, mut first) = (Vec::new(), e);
+    while let ExprKind::Binary(o, l, r) = &first.kind
+        && *o == op
+    {
+        sides.push(&**r);
+        first = l;
+    }
+    sides.push(first);
+    sides.reverse();
+    sides
 }
 
 /// The parameters of `f` that have a shape.

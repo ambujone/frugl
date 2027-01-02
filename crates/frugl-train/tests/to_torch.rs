@@ -432,6 +432,7 @@ fn joined_conditions_agree_with_pytorch() {
     x = where(l > 0 and x > 0.0, x * 1.5, x);
     x = where(not (x > 0.5 or x < -0.5) and l < 1, x * x, x);
     x = where(true and x > 0.1, x, x * 0.5);
+    x = where(l + 1 < L and x > m.ln1_b[l + 1] and x < 1.0, x * 0.9, x);
     x = where(l > 0, x, x * 2.0) + 0.1 * ((x > 0.0 and x < 1.0) as f32);
   }
 ";
