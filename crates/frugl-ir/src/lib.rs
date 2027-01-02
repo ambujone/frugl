@@ -23,7 +23,8 @@ pub use graph::{
 };
 pub use round::{bf16_bits, f16_round};
 pub use types::{
-    DType, Origin, Phase, QBLOCK, Span, TINY, TensorType, contiguous_strides, sum_bytes,
+    DType, FP4, Origin, Phase, QBLOCK, Span, TINY, TensorType, contiguous_strides, fp4_code,
+    sum_bytes,
 };
 pub use validate::{IrError, infer_type, take_shape};
 

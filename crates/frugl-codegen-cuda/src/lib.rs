@@ -272,8 +272,8 @@ pub enum Launch {
     Serial,
 }
 
-/// What cuBLAS gets for a GEMM with a B of weights in bf16, f16, q8, q4
-/// or ternary, which it cannot multiply with an f32 A as stored, and for one with
+/// What cuBLAS gets for a GEMM with a B of weights in bf16, f16, q8, q4,
+/// ternary or fp4, which it cannot multiply with an f32 A as stored, and for one with
 /// a B in f32.
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
 pub enum Widen {
@@ -284,7 +284,7 @@ pub enum Widen {
     /// for a prompt. A is first scaled by a power of two, so no value
     /// overflows, and rounded, so each product is off by up to 2^-12 of its
     /// size. A B in f16 is read where it lies and any other is
-    /// unpacked. f16 holds a bf16, a q4 and a ternary value but rounds a q8 one,
+    /// unpacked. f16 holds a bf16, a q4, a ternary and an fp4 value but rounds a q8 one,
     /// which doubles the error.
     F16,
     /// As [`Widen::F16`] with a q8 B in f32, for a training step.
@@ -1454,6 +1454,7 @@ fn b_of(p: &KernelProgram, addr: &[u64], g: &Gemm) -> Result<(usize, u64, u64), 
         DType::F32 => 3,
         DType::F16 => 4,
         DType::Ternary => 5,
+        DType::Fp4 => 6,
         d => return Err(CgError(format!("a GEMM cannot multiply by {d}"))),
     };
     if !q.is_quantized() {

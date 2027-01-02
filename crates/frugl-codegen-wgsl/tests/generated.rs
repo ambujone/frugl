@@ -86,8 +86,10 @@ fn the_validator_accepts_the_spirv() {
             .map(|g| format!("frugl-codegen-c/tests/graphs/{g}.fgir")),
     );
     let mut skipped = false;
-    for (g, path) in graphs.enumerate() {
-        let src = &std::fs::read_to_string(crates.join(path)).unwrap();
+    let sources = graphs.map(|path| std::fs::read_to_string(crates.join(path)).unwrap());
+    let mut sources: Vec<String> = sources.collect();
+    sources.push(sources[7].replace("q4[", "fp4["));
+    for (g, src) in sources.iter().enumerate() {
         let (p, _, plan) = prepare(&text::parse(src).unwrap(), Target::Gpu).unwrap();
         let pipelines = emit(&p, &plan.layout).pipelines;
         let both = |text| [(text, None), (text, Some(1 << 30))];

@@ -194,7 +194,21 @@ fn graphs(backend: &str) -> Vec<Case> {
             scalars: scalars(name),
         })
     };
-    files.into_iter().filter_map(case).collect()
+    let mut cases: Vec<Case> = files.into_iter().filter_map(case).collect();
+    // The weights in q4 of this graph in fp4 too.
+    if let Some(quant) = cases.iter().find(|c| c.name == "quant") {
+        let src = quant.src.replace("q4[", "fp4[").leak();
+        let (name, int_bounds, scalars) = ("quant_fp4", quant.int_bounds, quant.scalars);
+        cases.push(Case {
+            name,
+            src,
+            steps: 3,
+            seed: 7,
+            int_bounds,
+            scalars,
+        });
+    }
+    cases
 }
 
 #[test]
@@ -237,6 +251,7 @@ fn products_are_close_to_the_interpreter() {
         (DType::Q8, "q8"),
         (DType::Q4, "q4"),
         (DType::Ternary, "ternary"),
+        (DType::Fp4, "fp4"),
     ];
     for (d, name) in types {
         // A row of three values has whole blocks of 128.
@@ -292,6 +307,7 @@ fn several_blocks_give_the_same_bits() {
         (DType::Q8, "q8"),
         (DType::Q4, "q4"),
         (DType::Ternary, "ternary"),
+        (DType::Fp4, "fp4"),
     ];
     let products = types.map(|(d, name)| one_step(name, products(d, &[3, 9], &[2, 65], &[96])));
     for case in graphs("c").into_iter().chain(products) {

@@ -557,8 +557,8 @@ pub struct ParamInfo {
     pub ty: TensorType,
     pub source: ParamSource,
     /// What the param is stored in, if the program says it: bf16 for one that
-    /// `store q4 for frozen except` names, where others are quantized, or the q8
-    /// or f32 of `, q8 for wte, f32 for *_norm`.
+    /// `store q4 for frozen except` names, where others are quantized, or the
+    /// q8, fp4 or f32 of `, q8 for wte, fp4 for up_w, f32 for *_norm`.
     pub stored: Option<DType>,
 }
 

@@ -544,7 +544,7 @@ fn stored(dtype: DType, x: &[f32]) -> Result<Vec<u8>, String> {
         DType::F32 => x.iter().flat_map(|v| v.to_le_bytes()).collect(),
         DType::BF16 => x.iter().flat_map(|v| to_bf16(*v).to_le_bytes()).collect(),
         DType::F16 => x.iter().flat_map(|v| to_f16(*v).to_le_bytes()).collect(),
-        DType::Q8 | DType::Q4 | DType::Ternary => quantize(dtype, x),
+        DType::Q8 | DType::Q4 | DType::Ternary | DType::Fp4 => quantize(dtype, x),
         d => return Err(format!("--target web has no params in {d}")),
     })
 }

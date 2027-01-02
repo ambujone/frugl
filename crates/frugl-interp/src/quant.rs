@@ -1,5 +1,5 @@
-//! Weights quantized in blocks, as `DType::Q8`, `DType::Q4` and
-//! `DType::Ternary` store them.
+//! Weights quantized in blocks, as `DType::Q8`, `DType::Q4`,
+//! `DType::Ternary` and `DType::Fp4` store them.
 //!
 //! Each block of [`QBLOCK`] values gets one bf16 scale. For q8 the scale is
 //! the largest magnitude in the block over 127, so the codes run from -127
@@ -17,11 +17,26 @@
 //! in f16. It is for weights that are ternary already, whose values it keeps
 //! exactly.
 //!
+//! The codes of fp4 stand for 0, 1, 2, 3, 4, 6, 8 and 12 with a sign, twice the
+//! values of MXFP4, and the scale is a power of two. A value gets the nearest
+//! of them, the larger magnitude on a tie. The scale is the smallest one with
+//! which the largest magnitude of the block is nearer to 12 than to the next
+//! number in that row, 16. So it is less than 14 times the scale, and one
+//! from 12 to 14 times becomes 12. The bound is not 12, because then a block
+//! whose largest value is 6.5 times the scale would get 6 as its largest
+//! code, and the same values quantized again would get half the scale and
+//! other bytes. A block that MXFP4 holds comes back exactly for each largest
+//! code: 1, 2, 3, 4 and 6 are 8 or 12 with a smaller power of two and the
+//! codes below them are still there. The smallest scale is that of bf16,
+//! 2^-133, and the largest 2^124, with which 12 fits in f32. As in q4 a block
+//! with an infinity gets the scale infinity and codes of 0, so it reads as
+//! NaN.
+//!
 //! The C runtime's `frugl_q_store` computes the same bits, for params
 //! that a model initializes itself.
 
 use crate::float::{to_bf16, to_f16};
-use frugl_ir::{DType, QBLOCK, TINY};
+use frugl_ir::{DType, QBLOCK, TINY, fp4_code};
 
 /// The bytes of a tensor of the quantized `dtype` that holds `x`, as the
 /// arena keeps it: the codes, then the scales. `x.len()` is a multiple of
@@ -68,9 +83,11 @@ pub fn quantize_into(dtype: DType, x: &[f32], codes: &mut [u8], scales: &mut [u8
         return;
     }
     const HALF: usize = QBLOCK / 2;
+    // The code of zero: q4 stores its codes plus 8 and fp4 as they are.
+    let zero = if dtype == DType::Fp4 { 0 } else { 8 };
     for (at, c) in blocks.zip(codes.as_chunks_mut::<HALF>().0) {
         let q = block(at);
-        *c = std::array::from_fn(|j| ((q[j] + 8) | (q[j + HALF] + 8) << 4) as u8);
+        *c = std::array::from_fn(|j| ((q[j] + zero) | (q[j + HALF] + zero) << 4) as u8);
     }
 }
 
@@ -83,7 +100,8 @@ fn ternary(b: &[f32; 128]) -> (u16, [u8; 128]) {
     (bits, b.map(code))
 }
 
-/// The bf16 scale and the codes of one block.
+/// The bf16 scale and the codes of one block, for fp4 as the 4 bits that it
+/// stores.
 fn block(dtype: DType, b: &[f32; QBLOCK]) -> (u16, [i32; QBLOCK]) {
     let most = largest(b);
     let (top, lo, hi) = match dtype {
@@ -93,6 +111,7 @@ fn block(dtype: DType, b: &[f32; QBLOCK]) -> (u16, [i32; QBLOCK]) {
             let first = b.iter().find(|x| x.abs() == most);
             (first.map_or(0.0, |x| x / -8.0), -8.0, 7.0)
         }
+        DType::Fp4 => return fp4_block(b, most),
         d => panic!("{d} is not quantized"),
     };
     let bits = to_bf16(top);
@@ -100,6 +119,49 @@ fn block(dtype: DType, b: &[f32; QBLOCK]) -> (u16, [i32; QBLOCK]) {
         // The first layers of some models have many weights so close to 0.
         s if s.abs() < TINY => (0, [0; QBLOCK]),
         s => (bits, codes(b, s, lo, hi)),
+    }
+}
+
+/// As [`block`] for fp4, whose largest magnitude is `most`.
+fn fp4_block(b: &[f32; QBLOCK], most: f32) -> (u16, [i32; QBLOCK]) {
+    let bits = fp4_scale(most);
+    let s = bf16(bits);
+    // Half the smallest scale is where values stop to round to 0.
+    if most < 0.5 * s || !s.is_finite() {
+        return (if s.is_finite() { 0 } else { bits }, [0; QBLOCK]);
+    }
+    // The middles between the magnitudes, from which on a value gets the
+    // larger one.
+    const MIDDLES: [f32; 7] = [0.5, 1.5, 2.5, 3.5, 5.0, 7.0, 10.0];
+    let mut q = [0; QBLOCK];
+    for (q, x) in q.iter_mut().zip(b) {
+        let x = x / s;
+        // NaN is above no middle, so it gets 0.
+        let n: i32 = MIDDLES.iter().map(|&m| i32::from(x.abs() >= m)).sum();
+        // Zero has no sign, so that quantizing it again gives the same bits.
+        *q = n | i32::from(x <= -MIDDLES[0]) << 3;
+    }
+    (bits, q)
+}
+
+/// The bits in bf16 of the smallest power of two `s` with `14 * s > most`,
+/// from 2^-133 to 2^124, or infinity for infinity.
+fn fp4_scale(most: f32) -> u16 {
+    if most == f32::INFINITY {
+        return to_bf16(most);
+    }
+    // Times 2^32 a small number has no exponent of 0.
+    let (x, up) = match most < 1.0 {
+        true => (most * 4_294_967_296.0, 32),
+        false => (most, 0),
+    };
+    // With `most` from 1.75 * 2^e on the sum carries into the exponent. Then
+    // 14 * 2^(e - 3) is too small.
+    let e = ((x.to_bits() + 0x20_0000) >> 23) as i32 - up - 3;
+    match e {
+        1.. => (e.min(251) << 7) as u16,
+        // Below 2^-126 a bf16 has 7 bits and no exponent.
+        _ => 0x80 >> (1 - e).min(7),
     }
 }
 
@@ -172,6 +234,10 @@ pub fn dequantize(dtype: DType, bytes: &[u8], elems: usize) -> Vec<f32> {
                 out.extend(codes.map(|q| (q as i32 - 1) as f32 * s));
             }
             DType::Q8 => out.extend(c.iter().map(|&c| c as i8 as f32 * s)),
+            DType::Fp4 => {
+                out.extend(c.iter().map(|&c| fp4_code(c & 15) as f32 * s));
+                out.extend(c.iter().map(|&c| fp4_code(c >> 4) as f32 * s));
+            }
             _ => {
                 out.extend(c.iter().map(|&c| ((c & 15) as i32 - 8) as f32 * s));
                 out.extend(c.iter().map(|&c| ((c >> 4) as i32 - 8) as f32 * s));
@@ -288,11 +354,121 @@ mod tests {
         }
     }
 
+    /// Blocks of fp4 for the edges: each largest magnitude next to a middle
+    /// of two codes, numbers that f32 and bf16 hold with few bits, the largest
+    /// ones, NaN and infinities.
+    fn fp4_edges() -> Vec<[f32; QBLOCK]> {
+        let two = |e: i32| 2f64.powi(e);
+        let mut blocks = Vec::new();
+        for e in (-149..=127).filter(|e| e % 16 == 0 || *e < -120 || *e > 120) {
+            for m in 8..16 {
+                let top = (m as f64 / 8.0 * two(e)) as f32;
+                for top in [top.next_down(), top, top.next_up()] {
+                    if !top.is_finite() {
+                        continue;
+                    }
+                    let mut b: [f32; QBLOCK] = std::array::from_fn(|i| {
+                        let x = top * (i as f32 / 28.0).min(1.0);
+                        if i % 3 == 0 { -x } else { x }
+                    });
+                    blocks.push(b);
+                    b[7] = f32::NAN;
+                    b[8] = -0.0;
+                    blocks.push(b);
+                }
+            }
+        }
+        for x in [
+            f32::MAX,
+            f32::MIN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NAN,
+            -0.0,
+        ] {
+            let mut b = [1.0; QBLOCK];
+            b[21] = x;
+            blocks.extend([b, [x; QBLOCK]]);
+        }
+        blocks
+    }
+
+    /// The bytes of a block of MXFP4 with the scale `s`, half that of MXFP4,
+    /// are the codes that `code` gives. A block of zeros has the scale 0.
+    #[test]
+    fn fp4_holds_every_block_of_mxfp4() {
+        // For each largest code, with either sign, the block has every code up
+        // to it with both signs.
+        for top in 0..8u8 {
+            for sign in [0, 8] {
+                let codes: [u8; QBLOCK] = std::array::from_fn(|i| match i {
+                    17 => top | sign,
+                    _ => (i as u8 % (top + 1)) | (i as u8 / 8 % 2 * 8),
+                });
+                for e in [-133, -130, -127, -126, -20, -1, 0, 1, 60, 123] {
+                    let s = 2f64.powi(e) as f32;
+                    let x = codes.map(|n| fp4_code(n) as f32 * s);
+                    let q = quantize(DType::Fp4, &x);
+                    let y = dequantize(DType::Fp4, &q, QBLOCK);
+                    // The numbers and not their bits, since -0 becomes +0.
+                    assert_eq!(y, x, "largest code {top}, scale 2^{e}");
+                }
+            }
+        }
+    }
+
+    /// The scale and the codes by their definition, in f64. The values that
+    /// come out are finite unless the block has an infinity.
+    #[test]
+    fn fp4_takes_the_nearest_code() {
+        let codes = |s: f64, x: f32| {
+            let far = |n: &u8| (x.abs() as f64 - frugl_ir::FP4[*n as usize] as f64 * s).abs();
+            let near = (0..8u8).rev().min_by(|a, b| far(a).total_cmp(&far(b)));
+            match near.unwrap() {
+                0 => 0,
+                _ if x.is_nan() => 0,
+                n => n as i32 | i32::from(x < 0.0) << 3,
+            }
+        };
+        let own = values().as_chunks().0.to_vec();
+        for b in fp4_edges().iter().chain(&own) {
+            let most = b.iter().fold(0f64, |m, x| m.max(x.abs() as f64));
+            let (bits, q) = block(DType::Fp4, b);
+            if most == f64::INFINITY {
+                assert_eq!((bf16(bits), q), (f32::INFINITY, [0; QBLOCK]));
+                continue;
+            }
+            let s = (-133..124).map(|e| 2f64.powi(e)).find(|s| 14.0 * s > most);
+            let s = s.unwrap_or(2f64.powi(124));
+            assert_eq!(q, b.map(|x| codes(s, x)), "{b:?}");
+            let held = if q == [0; QBLOCK] { 0.0 } else { s };
+            assert_eq!(bf16(bits) as f64, held, "{b:?}");
+            let y = dequantize(DType::Fp4, &quantize(DType::Fp4, b), QBLOCK);
+            assert!(y.iter().all(|y| y.is_finite()), "{b:?}");
+        }
+    }
+
+    /// Each magnitude of fp4 is the one that its 4 bits name.
+    #[test]
+    fn fp4_codes() {
+        for n in 0..16u8 {
+            let v = frugl_ir::FP4[n as usize & 7];
+            assert_eq!(fp4_code(n), if n < 8 { v } else { -v });
+        }
+    }
+
     /// Quantizing again gives the same bytes, so values that went through
     /// a quantized tensor keep their bits.
     #[test]
     fn quantizing_held_values_keeps_them() {
-        for dtype in [DType::Q8, DType::Q4] {
+        for b in fp4_edges() {
+            let q = quantize(DType::Fp4, &b);
+            if b.iter().all(|x| !x.is_infinite()) {
+                let y = dequantize(DType::Fp4, &q, QBLOCK);
+                assert_eq!(quantize(DType::Fp4, &y), q, "{b:?}");
+            }
+        }
+        for dtype in [DType::Q8, DType::Q4, DType::Fp4] {
             let q = quantize(dtype, &values());
             let y = dequantize(dtype, &q, 64);
             assert_eq!(quantize(dtype, &y), q, "{dtype}");
@@ -344,6 +520,15 @@ mod tests {
             to_bf16(8.0 / 127.0),
             "the scale is the largest magnitude over 127, in bf16"
         );
+        // fp4 has the places of q4 with codes of its own.
+        x[1] = 1.5;
+        x[17] = -12.0;
+        let q = quantize(DType::Fp4, &x);
+        assert_eq!(q.len(), 18);
+        assert_eq!(q[0], 0x0E, "-8 low, 0 high");
+        assert_eq!(q[1], 0xF2, "2 for the tie 1.5 low, -12 high");
+        assert_eq!(u16::from_ne_bytes([q[16], q[17]]), to_bf16(1.0));
+        assert_eq!(quantize(DType::Fp4, &[0.0; 32]), [0; 18]);
         assert_eq!(
             dequantize(DType::Q4, &quantize(DType::Q4, &[0.0; 32]), 32),
             [0.0; 32]

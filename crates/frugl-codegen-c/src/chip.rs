@@ -320,12 +320,16 @@ fn gemm(d: DType) -> String {
         // A row of B starts a block, so the scale changes every 32 values.
         DType::Q8 => ("const uint8_t *b, const uint16_t *s", SCALE, "q8"),
         DType::Q4 => ("const uint8_t *b, const uint16_t *s", SCALE, "q4"),
+        DType::Fp4 => ("const uint8_t *b, const uint16_t *s", SCALE, "fp4"),
         d => unreachable!("no GEMM reads {d}"),
     };
     let value = match value {
         "q8" => "(float)(int8_t)b[at] * scale",
         "q4" => {
             "(float)((at % 32 < 16 ? b[at / 32 * 16 + at % 16] & 15 : b[at / 32 * 16 + at % 16] >> 4) - 8) * scale"
+        }
+        "fp4" => {
+            "(float)frugl_fp4_code(at % 32 < 16 ? b[at / 32 * 16 + at % 16] & 15 : b[at / 32 * 16 + at % 16] >> 4) * scale"
         }
         v => v,
     };

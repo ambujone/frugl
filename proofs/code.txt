@@ -45,6 +45,8 @@ crates/frugl-codegen-c/src/frugl_rt.h frugl_expf 58edf9b1b144830d
 crates/frugl-codegen-c/src/frugl_rt.h frugl_f16_load 3249bbab97490653
 crates/frugl-codegen-c/src/frugl_rt.h frugl_f16_store c4c4f99af9cf15da
 crates/frugl-codegen-c/src/frugl_rt.h frugl_f2i af6a76b5379ccc9f
+crates/frugl-codegen-c/src/frugl_rt.h frugl_fp4_at 084e4ca284dfa711
+crates/frugl-codegen-c/src/frugl_rt.h frugl_fp4_code baeb8aa950c68aa4
 crates/frugl-codegen-c/src/frugl_rt.h frugl_gemm_block 65a7f9f0d7438970
 crates/frugl-codegen-c/src/frugl_rt.h frugl_i8_store 5e38faf0f9919663
 crates/frugl-codegen-c/src/frugl_rt.h frugl_limit 929c1c78f56699f0
@@ -160,9 +162,9 @@ crates/frugl-codegen-c/src/emit.rs new is there 2 times
 crates/frugl-codegen-c/src/frugl_rt.h frugl_amx is there 2 times
 crates/frugl-codegen-c/src/frugl_rt.h frugl_conv is there 8 times
 crates/frugl-codegen-c/src/frugl_rt.h frugl_f8 is there 3 times
-crates/frugl-codegen-c/src/frugl_rt.h frugl_gemm is there 23 times
+crates/frugl-codegen-c/src/frugl_rt.h frugl_gemm is there 25 times
 crates/frugl-codegen-c/src/frugl_rt.h frugl_gemm_vec is there 2 times
-crates/frugl-codegen-c/src/frugl_rt.h frugl_i8 is there 3 times
+crates/frugl-codegen-c/src/frugl_rt.h frugl_i8 is there 5 times
 crates/frugl-codegen-c/src/frugl_rt.h frugl_keep is there 2 times
 crates/frugl-codegen-c/src/frugl_rt.h frugl_minf is there 2 times
 crates/frugl-codegen-c/src/frugl_rt.h frugl_parallel_in is there 2 times

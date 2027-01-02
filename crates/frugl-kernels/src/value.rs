@@ -1,7 +1,7 @@
 //! Elements of buffers as registers hold them and back, with the rules of
 //! `frugl_rt.h` in the C backend.
 
-use frugl_ir::{DType, QBLOCK};
+use frugl_ir::{DType, QBLOCK, fp4_code};
 
 /// The memory of a buffer: where its elements start and, for a quantized
 /// one, its scales.
@@ -117,6 +117,16 @@ impl Mem {
                         ((q as i32 - 1) as f32 * s).to_bits()
                     },
                 ),
+                DType::Fp4 => f.run(
+                    #[inline(always)]
+                    |i| {
+                        const HALF: usize = QBLOCK / 2;
+                        let i = i as usize;
+                        let b = *p.add(i / QBLOCK * HALF + i % HALF);
+                        let q = if i % QBLOCK < HALF { b & 15 } else { b >> 4 };
+                        (fp4_code(q) as f32 * bf16(*s.add(i / QBLOCK))).to_bits()
+                    },
+                ),
             }
         }
     }
@@ -137,7 +147,7 @@ impl Mem {
                 DType::BF16 => *p.cast::<u16>().offset(i) = to_bf16(x),
                 DType::F16 => *p.cast::<u16>().offset(i) = to_f16(x),
                 DType::I8 => *p.cast::<i8>().offset(i) = x as i8,
-                DType::Q8 | DType::Q4 | DType::Ternary => {
+                DType::Q8 | DType::Q4 | DType::Ternary | DType::Fp4 => {
                     unreachable!("no kernel stores {}", self.dtype)
                 }
             }

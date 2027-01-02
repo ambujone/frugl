@@ -136,6 +136,13 @@ pub fn emit_with(
             "Metal has no kernels for ternary weights. Use `--weights q4`".into(),
         ));
     }
+    if let Some(b) = p.buffers.iter().find(|b| b.dtype == DType::Fp4) {
+        return Err(CgError(format!(
+            "Metal has no kernels for `{}` in fp4. Write `store q4 for frozen` without `fp4 for` \
+             or use `--backend c`",
+            b.name
+        )));
+    }
     let addr = addresses(p, layout);
     let (p, launches) = arrange(p, &addr, gemm);
     let gpu: Vec<bool> = launches.iter().map(Option::is_some).collect();

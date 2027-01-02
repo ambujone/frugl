@@ -10,21 +10,27 @@ use std::fmt;
 /// comparisons and `add`, `sub` and `mul`. `Bool` is only produced by
 /// comparisons and consumed by `where` and `cast`.
 ///
-/// `Q8` and `Q4` store weights quantized in blocks of [`QBLOCK`] values
+/// `Q8`, `Q4` and `Fp4` store weights quantized in blocks of [`QBLOCK`] values
 /// that follow each other in row-major order, so the last dim of a
 /// quantized tensor is a multiple of `QBLOCK`. Each block has one bf16
-/// scale `s`, which is 0 or at least [`TINY`] in magnitude. Value `i` of a
-/// block is `code[i] * s`, computed in f32, with an integer code from -127
-/// to 127 for `Q8` and from -8 to 7 for `Q4`. A tensor's bytes are its
-/// codes, one byte each for `Q8` and two per byte for `Q4`, then its
-/// scales. In each block of `Q4`, byte `j` holds code `j` in its low 4 bits
-/// and code `j + 16` in its high 4 bits, each plus 8. Only a param may be
-/// quantized, and only a cast reads it.
+/// scale `s`, which for `Q8` and `Q4` is 0 or at least [`TINY`] in
+/// magnitude. Value `i` of a block is `code[i] * s`, computed in f32, with an
+/// integer code from -127 to 127 for `Q8` and from -8 to 7 for `Q4`. A
+/// tensor's bytes are its codes, one byte each for `Q8` and two per byte for
+/// `Q4`, then its scales. In each block of `Q4`, byte `j` holds code `j` in
+/// its low 4 bits and code `j + 16` in its high 4 bits, each plus 8. Only a
+/// param may be quantized, and only a cast reads it.
 ///
 /// `Ternary` stores weights that are `-s`, 0 or `s` exactly, with an f16
 /// scale `s` for each 128 values (see [`DType::block`]). Its codes are -1, 0
 /// and 1. Byte `j` holds codes `4 * j` to `4 * j + 3`, each plus 1 in 2 bits,
 /// the first in the lowest.
+///
+/// `Fp4` has the bytes of `Q4` with another meaning of the 4 bits of a
+/// code: the high one is the sign and the others pick the magnitude from
+/// [`FP4`]. Those are the values of MXFP4 (OCP E2M1) times 2, so a block of
+/// MXFP4 is held exactly with half its scale. There is one zero: a code
+/// with only the sign gives +0.
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
 pub enum DType {
     F32,
@@ -36,6 +42,7 @@ pub enum DType {
     Q8,
     Q4,
     Ternary,
+    Fp4,
 }
 
 /// Values per block of `Q8` and `Q4`, which share one scale.
@@ -47,8 +54,22 @@ pub const QBLOCK: usize = 32;
 /// 2^-26 on is none.
 pub const TINY: f32 = f32::from_bits(27 << 23);
 
+/// The magnitudes of the codes of [`DType::Fp4`], by their low 3 bits.
+pub const FP4: [i32; 8] = [0, 1, 2, 3, 4, 6, 8, 12];
+
+/// The number that the 4 bits `n` stand for in [`DType::Fp4`]. It has no
+/// branch and no load, so the compiler takes several at a time.
+#[inline(always)]
+pub const fn fp4_code(n: u8) -> i32 {
+    /// The magnitudes, 4 bits each.
+    const ALL: u32 = 0xC864_3210;
+    let v = (ALL >> (4 * (n & 7) as u32) & 15) as i32;
+    let sign = -((n >> 3 & 1) as i32);
+    (v ^ sign) - sign
+}
+
 impl DType {
-    pub const ALL: [DType; 9] = [
+    pub const ALL: [DType; 10] = [
         DType::F32,
         DType::BF16,
         DType::F16,
@@ -58,6 +79,7 @@ impl DType {
         DType::Q8,
         DType::Q4,
         DType::Ternary,
+        DType::Fp4,
     ];
 
     /// Name used in the text format and in diagnostics.
@@ -72,6 +94,7 @@ impl DType {
             DType::Q8 => "q8",
             DType::Q4 => "q4",
             DType::Ternary => "ternary",
+            DType::Fp4 => "fp4",
         }
     }
 
@@ -86,7 +109,9 @@ impl DType {
             DType::F32 | DType::I32 => 4,
             DType::BF16 | DType::F16 => 2,
             DType::I8 | DType::Bool => 1,
-            DType::Q8 | DType::Q4 | DType::Ternary => panic!("{self} has no size per element"),
+            DType::Q8 | DType::Q4 | DType::Ternary | DType::Fp4 => {
+                panic!("{self} has no size per element")
+            }
         }
     }
 
@@ -121,14 +146,14 @@ impl DType {
     pub fn code_bytes(self, elems: usize) -> u64 {
         match self {
             DType::Q8 => elems as u64,
-            DType::Q4 => elems.div_ceil(2) as u64,
+            DType::Q4 | DType::Fp4 => elems.div_ceil(2) as u64,
             DType::Ternary => elems.div_ceil(4) as u64,
             d => panic!("{d} is not quantized"),
         }
     }
 
     pub fn is_quantized(self) -> bool {
-        matches!(self, DType::Q8 | DType::Q4 | DType::Ternary)
+        matches!(self, DType::Q8 | DType::Q4 | DType::Ternary | DType::Fp4)
     }
 
     pub fn is_float(self) -> bool {
