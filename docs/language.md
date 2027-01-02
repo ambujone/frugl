@@ -215,7 +215,8 @@ the constant and compile again.
 result wraps when it does not fit in 32 bits. `/`, `**`, unary `-`, `@`
 and the math builtins need float tensors. An `i32` tensor can be
 compared, used as an index, passed to `where` or converted with `as`.
-`idx + 1` works. `idx / 2` is an error.
+`idx + 1` works. `idx / 2` is an error. Arithmetic on `i32` tensors needs
+[the newest code](install.md#the-newest-code).
 
 There is no implicit dtype promotion between tensors. `f32 + f16` is an
 error and `x as f16` converts. A compile-time number next to a tensor
@@ -360,7 +361,8 @@ A call of your function takes positional arguments first and then named
 ones. `linear(h, m.w, b = m.b)` fills `b` by name. Each parameter is
 filled once. `x.f(a)` is another way to write `f(x, a)`, for builtins and
 for your own functions. A number can be passed where the parameter is a
-scalar such as `s: f32`.
+scalar such as `s: f32`. Named arguments and defaults need
+[the newest code](install.md#the-newest-code).
 
 An `int` or a scalar parameter can have a default, as the parameters of an
 optimizer do, and a call may leave it out:
@@ -562,7 +564,7 @@ A vector on the left is a row and a vector on the right is a column, as in
 NumPy. `f32[K] @ f32[K]` is a scalar, `f32[K] @ f32[K, M]` is `f32[M]` and
 `f32[M, K] @ f32[K]` is `f32[M]`. With batch axes the extra axis of size 1
 drops the same way, so `f32[K] @ f32[B, K, M]` is `f32[B, M]`. A scalar
-still needs a reshape first.
+still needs a reshape first. Vectors in `@` need [the newest code](install.md#the-newest-code).
 
 ```frugl
 fn dots(v: f32[4], w: f32[4, 3], x: f32[2, 5, 3]) -> f32[2, 5] {
@@ -592,7 +594,8 @@ fn pick(x: f32[4, 6, 8], table: f32[10, 3], idx: i32[2, 5], cols: i32[4]) -> f32
 - An `i32` tensor index gathers along its axis. `table[idx]` gathers axis 0,
   as in PyTorch. `x[:, cols]` gathers axis 1. The result puts the shape of
   the index in place of that axis. The other axes stay whole. An index
-  takes one tensor. This is the embedding lookup for axis 0.
+  takes one tensor. This is the embedding lookup for axis 0. An axis other than 0
+  needs [the newest code](install.md#the-newest-code).
 
 ### Reductions and `keep`
 
@@ -613,7 +616,8 @@ reduce every axis. `sum` and `mean` take one axis or several, written
 from the end. The axes may come in any order. The word `keep` as the last
 argument keeps each reduced axis with size 1, like `keepdim=True` in
 PyTorch. A local or constant named `keep` is a value instead. `mean`
-divides by the product of the sizes of the axes it reduces.
+divides by the product of the sizes of the axes it reduces. Several axes need
+[the newest code](install.md#the-newest-code).
 
 `max` and `min` take the axis only as `axis = n`. They reduce one axis or
 every axis. With a float or a tensor as the second argument they are
@@ -645,6 +649,8 @@ computed straight into its part of the result, so the two halves above
 take no memory of their own.
 
 ### Stacking tensors with `stack`
+
+`stack` needs [the newest code](install.md#the-newest-code).
 
 ```frugl
 fn pair(x: f32[8, 6], y: f32[8, 6]) -> f32[2, 8, 6] {
@@ -757,6 +763,7 @@ numbers as PyTorch up to rounding.
 - With `groups = G`, `C` and `O` are multiples of `G` and `w` has the shape
   `[O, C/G, KH, KW]`. Each group of `C/G` channels is a convolution of its
   own. `groups = C` with `O` a multiple of `C` is a depthwise convolution.
+  `groups` needs [the newest code](install.md#the-newest-code).
 - The result has `(H + 2 * P - KH) / S + 1` rows, rounded down. The columns
   follow the same rule.
 
@@ -774,6 +781,8 @@ smaller use a `stride` of 2 or [pool](#pooling-with-max_pool2d-and-avg_pool2d).
 read handwritten digits.
 
 ### Pooling with `max_pool2d` and `avg_pool2d`
+
+The pools need [the newest code](install.md#the-newest-code).
 
 ```frugl
 fn smaller(x: f32[8, 16, 32, 32]) -> f32[8, 16, 16, 16] {
@@ -830,7 +839,8 @@ when the left side does not decide.
 
 One side can be a compile-time condition such as the number of the layer:
 `where(l > 0 and x > 0.0, x, y)` picks `y` everywhere for `l = 0`. A
-compile-time condition alone, as in `where(l > 0, x, y)`, works too.
+compile-time condition alone, as in `where(l > 0, x, y)`, works too. This and
+`and`, `or` and `not` on tensors need [the newest code](install.md#the-newest-code).
 
 ```frugl
 fn inside(x: f32[2, 4]) -> f32[2, 4] {
@@ -854,7 +864,7 @@ This is the full list, taken from `BUILTINS` in
 | `sum(x, axes, keep)` `mean(x, axes, keep)` | Reductions. The axes and `keep` are optional. One axis may be written `axis = n`. Several axes are written `sum(x, 0, 1)`. |
 | `max(x, axis = n, keep)` `min(x, axis = n, keep)` | Reductions, with `axis` and `keep` optional. They take one axis. |
 | `max(a, b)` `min(a, b)` | Elementwise, where `b` is a float or a tensor. Both broadcast. |
-| `softmax(x)` `softmax(x, axis)` | Softmax over `axis`. Without `axis` it is the last axis. `softmax(x, -1)` means the same. The axis may be negative. |
+| `softmax(x)` `softmax(x, axis)` | Softmax over `axis`. Without `axis` it is the last axis. `softmax(x, -1)` means the same. The axis may be negative. Another axis than the last needs [the newest code](install.md#the-newest-code). |
 | `topk(x, k).values` `topk(x, k).indices` | The `k` largest values of the last axis of a float `x`, largest first, and their places as `i32`, see [below](#picking-the-largest-with-topk). |
 | `causal_mask(x, window = W)` | For `x` of shape `[.., T, T]`: sets every entry whose column is greater than its row to negative infinity. Use it on attention scores before `softmax`. Without it your model sees the tokens it has to guess and `frugl train` and `frugl check` [warn you](#the-train-block). With `window = W`, a compile-time integer of at least 1, it also sets the entries `W` or more columns left of the diagonal, so each query sees only the last `W` keys up to its own: a sliding window. `window` is optional. A window of `T` or more changes nothing. |
 | `rand(d0, d1, ...)` `randn(d0, d1, ...)` | An `f32` tensor of that shape with random numbers: uniform from 0 to below 1, and normal with mean 0 and standard deviation 1. Each size is a compile-time integer. Each call and each step gives other numbers, as `dropout` does. Evaluation draws them as in the step it follows and sampling as in step 0. Not allowed in `step`. |
@@ -868,7 +878,7 @@ This is the full list, taken from `BUILTINS` in
 | `decay_mul(a, b, x, g)` `decay_solve(a, b, x, g)` | Sums over earlier steps with a decay, see [above](#recurrences-with-decay_mul-and-decay_solve). |
 | `conv2d(x, w, b, stride = S, padding = P, groups = G)` | 2D convolution of images `[N, C, H, W]` with filters `[O, C, KH, KW]`, see [below](#convolutions-with-conv2d). `b`, `stride`, `padding` and `groups` are optional. With `groups = G` the filters are `[O, C/G, KH, KW]`. Not allowed in `step`. |
 | `max_pool2d(x, K, stride = S, padding = P)` `avg_pool2d(x, K, stride = S, padding = P)` | The largest value or the mean of each window of `K` by `K` on images `[N, C, H, W]`, see [below](#pooling-with-max_pool2d-and-avg_pool2d). `stride` and `padding` are optional. Not allowed in `step`. |
-| `reshape(x, d0, d1, ...)` | Same elements, new shape. One dim may be `-1`: that size is the number of elements divided by the other dims. |
+| `reshape(x, d0, d1, ...)` | Same elements, new shape. One dim may be `-1`: that size is the number of elements divided by the other dims. The `-1` needs [the newest code](install.md#the-newest-code). |
 | `permute(x, a0, a1, ...)` | Reorders the axes, as `permute` does in PyTorch. |
 | `arange(n)` | `f32[n]` holding `0, 1, ..., n - 1`. |
 | `zeros(d0, d1, ...)` `ones(d0, d1, ...)` | An `f32` tensor of that shape full of 0 or 1. Each size is a compile-time integer. To give a tensor the shape of another, multiply it by `ones(...)`, as in `sink.reshape(1, H, 1, 1) * ones(B, H, T, 1)`. |
