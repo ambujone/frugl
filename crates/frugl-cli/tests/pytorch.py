@@ -1,8 +1,13 @@
 """Trains small PyTorch models with frugl and without. See pytorch.rs."""
 
 import copy
+import gc
+import importlib
+import os
 import sys
+import tempfile
 import warnings
+from unittest import mock
 
 import frugl
 import torch
@@ -235,16 +240,18 @@ def close(a, b):
 
 
 def fails(kind, *words):
-    """Checks that the block raises `kind` and says `words`."""
+    """Checks that the block raises `kind` and says `words`. Gives a list for the text."""
 
     class Check:
         def __enter__(self):
-            pass
+            self.said = []
+            return self.said
 
         def __exit__(self, got, e, _):
             assert got is not None, f"no error with {words}"
             assert issubclass(got, kind), repr(e)
             assert all(w in str(e) for w in words), str(e)
+            self.said.append(str(e))
             return True
 
     return Check()
@@ -313,6 +320,14 @@ def script():
         frugl.compile(Fn(lambda x, a: (x * 2).float() * a, 1))(torch.tensor([200], dtype=torch.uint8))
     with fails(Exception, "reduce='multiply'"):
         frugl.compile(Fn(lambda x, a: torch.scatter(x, 1, AT, x[:3, :4], reduce="multiply") * a, 6))(r(6, 6))
+    with fails(Exception, "the bits of one type as another"):
+        frugl.compile(Fn(lambda x, a: x.view(torch.uint8) * a, 1))(torch.tensor([-1], dtype=torch.int8))
+    g, n = frugl.ops.Builder(), 2**15
+    x = frugl.ops.Value("x", (2, 1, n, n), "f32")
+    half = [frugl.ops.Value("", (2, 1, n // 2, n // 2), kind) for kind in ("f32", "i32")]
+    two = dict(kernel_size=[2, 2], stride=[2, 2], padding=[0, 0], dilation=[1, 1], ceil_mode=False)
+    with fails(Exception, "2^31 elements"):
+        frugl.ops.LOWER["max_pool2d_with_indices"](g, frugl.ops.Args(self=x, **two), half)
     with fails(Exception, "the number 300"):
         frugl.compile(Fn(lambda x, a: torch.full((1,), 300).to(torch.uint8) * a * x, 1))(r(1))
     with fails(Exception, "_linalg_svd", "pytorch.py", "torch.linalg.svd(x @ a)"):
@@ -321,4 +336,118 @@ def script():
         frugl.compile(net())(X)
 
 
-{"operations": operations, "script": script}[sys.argv[1]]()
+class Lookahead(torch.optim.Optimizer):
+    """An optimizer that holds another one."""
+
+    def __init__(self, base):
+        self.base = base
+        super().__init__(base.param_groups, {})
+
+    def step(self, closure=None):
+        self.base.step(closure)
+
+
+class Average(nn.Module):
+    """Changes a large buffer whose old value the backward pass needs."""
+
+    def __init__(self):
+        super().__init__()
+        torch.manual_seed(0)
+        self.register_buffer("b", r(512, 1024))
+        self.a, self.c = nn.Parameter(torch.ones(1024)), nn.Parameter(torch.ones(1024))
+
+    def forward(self, x):
+        with torch.no_grad():
+            k = self.b.sin()
+            self.b.mul_(0.9).add_(x, alpha=0.1)
+        h = ((x * self.a * k).tanh() * self.c * k).tanh()
+        return (h * self.a * k.cos()).pow(2).mean()
+
+
+def promises():
+    """What the promise counts and what keeps it."""
+
+    # To count what an optimizer takes must not train the weights.
+    def ahead(wrap):
+        model = net()
+        given, opt = wrap(model), Lookahead(torch.optim.SGD(model.parameters(), lr=0.1, momentum=0.9))
+        for _ in range(3):
+            loss = F.cross_entropy(given(X), Y)
+            opt.zero_grad()
+            loss.backward()
+            opt.step()
+        return list(model.parameters())
+
+    assert close(ahead(lambda m: m), ahead(frugl.compile))
+
+    # The statistics of a batch norm are not what goes into the loss.
+    def dense(*norm):
+        model = frugl.compile(nn.Sequential(nn.Conv2d(3, 16, 3, padding=1), *norm, nn.Conv2d(16, 21, 1)))
+        F.cross_entropy(model(r(2, 3, 64, 64)), torch.randint(0, 21, (2, 64, 64))).backward()
+        return frugl.summary()[-1]["promised"]
+
+    # The batch norm itself keeps a few tensors of 16 channels.
+    plain, picture = dense(), 4 * 2 * 16 * 64 * 64
+    assert plain <= dense(nn.BatchNorm2d(16)) < plain + 4 * picture
+
+    # An optimizer after the first step counts with all that its step takes,
+    # and a script that goes on after the error gets it again.
+    def late(budget=None):
+        model = net()
+        given = frugl.compile(model, budget=budget)
+        given(X).sum().backward()
+        first = frugl.summary()[-1]["promised"]
+        opt = torch.optim.LBFGS(model.parameters(), history_size=1)
+        model.zero_grad()
+        for _ in range(3 if budget else 1):
+            if budget:
+                with fails(MemoryError, "the optimizer takes more"):
+                    given(X)
+            else:
+                given(X).sum().backward()
+        del opt
+        return first, frugl.summary()[-1]["promised"]
+
+    first, more = late()
+    size = sum(p.nbytes for p in net().parameters())
+    assert more >= (8 + 5) * size and more > first
+    late(first + 1000)
+
+    # The step wants the old value of a buffer after the model changed it.
+    x = r(512, 1024)
+    want = Average()
+    want(x).backward()
+    with fails(MemoryError) as said:
+        frugl.compile(Average(), budget=1)(x)
+    least = float(said[0].split("found is ")[1].split()[0])
+    for more in (0.1, 1, 2, 4):
+        model = Average()
+        frugl.compile(model, budget=int((least + more) * 2**20))(x).backward()
+        assert close([want.a.grad, want.c.grad, want.b], [model.a.grad, model.c.grad, model.b])
+
+    # A step goes with its model.
+    del model
+    torch._dynamo.reset()
+    gc.collect()
+    assert not any(type(o) is frugl.run.Compiled for o in gc.get_objects())
+
+
+def install():
+    """What a new user can meet."""
+    with tempfile.TemporaryDirectory() as folder:
+        own = os.path.join(folder, "frugl.exe")
+        open(own, "w").close()
+        # Only the folder of `pip install --user` has it, as on Windows.
+        scripts = lambda name, scheme=None: folder if scheme else os.path.join(folder, "none")
+        with (
+            mock.patch.dict(os.environ, {"PATH": ""}),
+            mock.patch("sysconfig.get_path", scripts),
+            mock.patch("sysconfig.get_config_var", lambda name: ".exe"),
+        ):
+            del os.environ["FRUGL"]
+            assert frugl.run.command() == own
+    with mock.patch("torch.__version__", "2.15.1+cpu"), fails(ImportError, "2.15.1", "torch==2.16.0"):
+        importlib.reload(frugl)
+
+
+{"operations": operations, "script": script, "promises": promises, "install": install}[sys.argv[1]]()

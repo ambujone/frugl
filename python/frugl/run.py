@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import weakref
 
@@ -19,15 +20,17 @@ TYPES = {"f32": torch.float32, "i32": torch.int32, "bool": torch.bool}
 # What the small tensors of a script take, such as the numbers that it logs.
 SMALL = 2**20
 
-# The steps with a plan and the forward passes that have working memory, by its address.
-steps = []
+# The plans of all steps and the forward passes that have working memory, by its address.
+plans = []
 calls = {}
 
 
 def command():
     """The `frugl` command that came with this package."""
-    own = os.path.join(os.path.dirname(sys.executable), "frugl")
-    found = os.environ.get("FRUGL") or (own if os.path.exists(own) else shutil.which("frugl"))
+    name = "frugl" + (sysconfig.get_config_var("EXE") or "")
+    user = sysconfig.get_path("scripts", sysconfig.get_preferred_scheme("user"))
+    own = [os.path.join(folder, name) for folder in (sysconfig.get_path("scripts"), user)]
+    found = os.environ.get("FRUGL") or next(filter(os.path.exists, own), shutil.which("frugl"))
     if not found:
         raise RuntimeError("the `frugl` command is not there. Run `pip install frugl`")
     return found
@@ -91,13 +94,14 @@ class Compiled:
         # If the model does not give its loss, a cross entropy outside of it
         # makes two more copies of what it gives and may compare it with a target
         # of that size. Of log probabilities it makes one.
-        given = [n for n in step.outputs[: len(step.tangents)] if isinstance(n, torch.fx.Node)]
-        loss = sum(self.size([n]) * (1 if "log_softmax" in str(n.target) else 3) for n in given)
-        if any(n.meta["val"].dim() == 0 for n in given):
+        loss = sum(self.size([n]) * (1 if "log_softmax" in str(n.target) else 3) for n in step.to_loss)
+        if any(n.meta["val"].dim() == 0 for n in step.to_loss):
             loss = 0
         # These go into the step as copies of another type or order.
         tensors = [(i, n) for i, n in enumerate(step.primals) if self.size([n])]
         copies = self.size(n for i, n in tensors if self.copies(f"in{i}", n.meta["val"]))
+        # The backward pass may want a buffer as it was before the model changed it.
+        copies += self.size(step.primals[i] for i in step.changed)
         # A script may load the next batch before it lets go of this one.
         both = state + self.size(self.batch) + SMALL + grads * self.options["accumulate"]
         later = self.size(step.primals) + self.size(step.outputs) + grads + scratch
@@ -124,8 +128,8 @@ class Compiled:
         if run.returncode:
             raise RuntimeError(f"frugl could not build the step: {run.stderr.strip()}")
         plan = json.loads(run.stdout.splitlines()[-1])
-        needs = max(plan.get("smallest", plan.get("total")) + beside, later)
-        self.steps, self.beside = 0, beside
+        self.inside, self.beside, self.later = plan.get("smallest", plan.get("total")), beside, later
+        self.steps, needs = 0, max(self.inside + beside, later)
         if budget is not None and needs > budget:
             raise MemoryError(
                 f"the step does not fit in {memory.show(budget)}. The least that frugl found is "
@@ -154,7 +158,7 @@ class Compiled:
         print(said, file=sys.stderr)
         if step.narrowed:
             print("frugl: what the model computes in float64 is in float32 here", file=sys.stderr)
-        steps.append(self)
+        plans.append(self.plan)
 
     def more(self, size, why, how):
         """The step takes `size` more bytes than it promised, because of `why`."""
@@ -245,14 +249,15 @@ class Compiled:
     def forward(self, *primals):
         if self.plan is None:
             self.build(primals)
-        self.steps += 1
-        if self.steps == 2:
+        if self.steps == 1:
             # A script may make its optimizer after the first step.
-            beside, _ = self.outside([p for p in primals if p.requires_grad])
-            if beside > self.beside:
-                more = beside - self.beside
-                self.beside = beside
-                self.more(more, "the optimizer keeps more than before", "Make it before the first step")
+            beside, later = self.outside([p for p in primals if p.requires_grad])
+            more = max(self.inside + beside, later) - max(self.inside + self.beside, self.later)
+            if more > 0:
+                self.more(more, "the optimizer takes more than before", "Make it before the first step")
+                self.beside, self.later = beside, later
+        # After an error the next call looks again.
+        self.steps += 1
         waiting = sum(c.bytes for c in calls.values() if not c.done)
         if waiting > self.waiting:
             self.more(
@@ -292,6 +297,11 @@ class Compiled:
                 outputs[i] = tensors[self.places[f"out{i}"]].to(n.meta["val"].dtype)
         # The rest may change or go before the backward pass.
         kept = [t if k in self.again else None for k, t in enumerate(tensors)]
+        for i in step.changed:
+            # PyTorch writes the new value of a buffer into it after this.
+            k = self.places.get(f"in{i}")
+            if k in self.again and kept[k].data_ptr() == primals[i].data_ptr():
+                kept[k] = kept[k].clone()
         at = arena.data_ptr()
         calls[at] = Call(arena.nbytes, kept, [p for p in primals if p.requires_grad])
         weakref.finalize(arena.untyped_storage(), calls.pop, at, None)

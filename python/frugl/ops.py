@@ -1235,6 +1235,8 @@ class Pool:
 @lower("max_pool2d_with_indices")
 def _max_pool(g, a, out):
     x = a.self
+    if x.size >= 2**31:
+        raise Unsupported("a max pool of 2^31 elements or more")
     p = Pool(g, a, x.shape, out[0].shape)
     *lead, h, w = x.shape
     flat = g.reshape(x, [math.prod(lead), h, w])
