@@ -105,7 +105,7 @@ pub fn chat(path: &str, args: &[String]) -> Result<(), String> {
     let weights = o.sampling_weights(&m.module);
     let t = o.trainer(&m.program, &m.src, &m.module, false)?;
     let template = match (&m.tokenizer, t.tokenizer()) {
-        (Some(p), Some(tk)) => Some(frugl_train::Template::find(p, tk)?),
+        (Some(p), Some(tk)) => Some(frugl_train::Told::find(p, tk)?),
         _ => None,
     };
     let params = open_params(&t, &m.load)?;

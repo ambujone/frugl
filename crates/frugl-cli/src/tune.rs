@@ -2,7 +2,7 @@
 //! on conversations, with rows as long as the examples need.
 
 use crate::hub;
-use frugl_train::{Conversation, Template, Tokenizer};
+use frugl_train::{Conversation, Tokenizer, Told};
 use std::path::Path;
 
 /// The examples that each step reads, in as many batches as it takes.
@@ -71,9 +71,9 @@ pub fn bring_model(from: &Path, dir: &Path) -> Result<(), String> {
 }
 
 /// The tokenizer at `path` and its chat template.
-pub fn template(path: &Path) -> Result<(Tokenizer, Template), String> {
+pub fn template(path: &Path) -> Result<(Tokenizer, Told), String> {
     let tk = Tokenizer::read(path)?;
-    let template = Template::find(path, &tk)?;
+    let template = Told::find(path, &tk)?;
     Ok((tk, template))
 }
 

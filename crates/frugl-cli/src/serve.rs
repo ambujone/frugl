@@ -40,8 +40,8 @@ use crate::{fit, hub};
 use frugl_train::json::{Json, quote};
 use frugl_train::{
     AgentRun, Choice, Context, Device, Draw, End, Feeds, Guide, Kv, Lead, Logits, Message, Picture,
-    Pieces, Placed, Read, Rng, Role, RowLogits, Shape, Template, Tokenizer, ToolCall, Utf8, Widths,
-    check_numbers, log_softmax, message_of, tools_of,
+    Pieces, Placed, Read, Rng, Role, RowLogits, Shape, Template, Tokenizer, Told, ToolCall, Utf8,
+    Widths, check_numbers, log_softmax, message_of, tools_of,
 };
 use room::{Held, Room};
 use std::cell::Cell;
@@ -59,7 +59,7 @@ pub struct Model<'a> {
     /// What `/v1/models` calls it.
     pub id: String,
     pub tk: &'a Tokenizer,
-    pub template: &'a Template,
+    pub template: &'a Told,
     /// The tokens that end a reply.
     pub stops: Vec<u32>,
     /// How to draw the tokens of a request that does not say.
@@ -2224,7 +2224,7 @@ fn prepare<'m>(
         lead: Lead::new(model.template.lead()),
         text: StopText {
             calls: (!r.tools.is_empty())
-                .then(|| (model.template.clone(), std::mem::take(&mut r.tools))),
+                .then(|| ((**model.template).clone(), std::mem::take(&mut r.tools))),
             ..StopText::new(std::mem::take(&mut r.stop))
         },
         shown: StopText::of_line(calls_start),
@@ -2735,7 +2735,8 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     t.set_kv(&m.module, fits.chunk, o.device().kv_cache())?;
     (t.experts, t.sampling_memory) = (fits.experts, None);
     let tk = t.tokenizer().unwrap();
-    let template = frugl_train::Template::find(tokenizer, tk)?;
+    let mut template = frugl_train::Told::find(tokenizer, tk)?;
+    template.learn(tk, &crate::folder::learned_with(path));
     let stops = template.stops(tk)?;
     frugl_train::trim_heap();
     eprintln!("{}", fits.notes);
@@ -2888,33 +2889,22 @@ fn keep_chats(
     Ok(())
 }
 
-/// A command that asks `program` if `frugl new` wrote it, and what to send
-/// with each request if there is a system.txt next to it. A client that
-/// sends other words gets wrong answers and no error.
+/// A command that asks `program` if `frugl new` wrote it.
 fn job_lines(program: &Path, port: u16) -> Option<String> {
-    let file = job_system(program);
-    let (mut note, mut system) = (String::new(), String::new());
-    if let Some(file) = &file {
-        let text = std::fs::read_to_string(file).ok()?;
-        note = format!(
-            "note: the model learned with the system message in {}, so send that text as the \
-             system message of each request\n",
+    let note = job_system(program).map_or(String::new(), |file| {
+        format!(
+            "a request without a system message gets the one in {}, as the model learned with \
+             it\n",
             file.display()
-        );
-        system = format!(
-            "{{\"role\": \"system\", \"content\": {}}}, ",
-            quote(text.trim_end())
-        );
-    }
-    let body = format!(
-        "{{\"messages\": [{system}{{\"role\": \"user\", \"content\": \"YOUR TEXT\"}}], \
-         \"temperature\": 0}}"
-    );
+        )
+    });
+    let body = "{\"messages\": [{\"role\": \"user\", \"content\": \"YOUR TEXT\"}], \
+                \"temperature\": 0}";
     program.ends_with("job.frugl").then(|| {
         format!(
             "{note}try it from another terminal:\n  curl \
              http://127.0.0.1:{port}/v1/chat/completions -d {}",
-            crate::shell_arg(&body)
+            crate::shell_arg(body)
         )
     })
 }
@@ -4083,6 +4073,7 @@ mod tests {
             },
         ] {
             let end = tk.added("<|im_end|>").unwrap();
+            let template = Told::from(template);
             let model = Model {
                 id: "m".into(),
                 tk: &tk,
@@ -4231,8 +4222,7 @@ mod tests {
         let line = job_lines(&program, 81).unwrap();
         let file = dir.join("system.txt").display().to_string();
         assert!(line.contains(&file), "{line}");
-        // The command is whole for the shell and for JSON.
-        let command = r#"curl http://127.0.0.1:81/v1/chat/completions -d '{"messages": [{"role": "system", "content": "Sort \"it\" as '\''a'\''."}, {"role": "user", "content": "YOUR TEXT"}], "temperature": 0}'"#;
+        let command = r#"curl http://127.0.0.1:81/v1/chat/completions -d '{"messages": [{"role": "user", "content": "YOUR TEXT"}], "temperature": 0}'"#;
         assert!(line.ends_with(command), "{line}");
         // Someone else's program or a folder may have nothing to do with it.
         assert_eq!(job_lines(&dir.join("other.frugl"), 80), None);
@@ -4247,7 +4237,7 @@ mod tests {
         let weights = format!("frugl-serve-eyes-{}.safetensors", std::process::id());
         let weights = std::env::temp_dir().join(weights);
         let tk = byte_tokenizer();
-        let template = Template::Qwen3_5 { json: false };
+        let template = Told::from(Template::Qwen3_5 { json: false });
         let model = Model {
             id: "m".into(),
             tk: &tk,
@@ -4325,7 +4315,7 @@ mod tests {
     fn special_tokens_in_a_message_are_text() {
         let tk = byte_tokenizer();
         let mut context = Context::new(1000, 1000, tk.len(), frugl_train::Device::Cpu);
-        let template = Template::Qwen3;
+        let template = Told::from(Template::Qwen3);
         let model = Model {
             id: "m".into(),
             tk: &tk,
@@ -4372,7 +4362,7 @@ mod tests {
     #[test]
     fn leaves_the_space_before_mistral_replies_out() {
         let tk = byte_tokenizer();
-        let template = Template::Mistral;
+        let template = Told::from(Template::Mistral);
         let mut model = Model {
             id: "m".into(),
             tk: &tk,
@@ -4435,7 +4425,7 @@ mod tests {
     #[test]
     fn a_long_tool_call_is_too_long() {
         let tk = byte_tokenizer();
-        let template = Template::Qwen3;
+        let template = Told::from(Template::Qwen3);
         let model = Model {
             id: "m".into(),
             tk: &tk,
@@ -4470,7 +4460,7 @@ mod tests {
     #[test]
     fn a_huge_max_tokens_ends_with_the_context() {
         let tk = byte_tokenizer();
-        let template = Template::Qwen3;
+        let template = Told::from(Template::Qwen3);
         let model = Model {
             id: "m".into(),
             tk: &tk,
@@ -4496,7 +4486,7 @@ mod tests {
     #[test]
     fn answers_with_tool_calls() {
         let tk = byte_tokenizer();
-        let template = Template::Qwen3;
+        let template = Told::from(Template::Qwen3);
         let model = Model {
             id: "m".into(),
             tk: &tk,
@@ -4622,7 +4612,7 @@ mod tests {
     #[test]
     fn answers_anthropics_clients() {
         let tk = byte_tokenizer();
-        let template = Template::Qwen3;
+        let template = Told::from(Template::Qwen3);
         let model = Model {
             id: "m".into(),
             tk: &tk,
@@ -4907,7 +4897,7 @@ mod tests {
     #[test]
     fn answers_with_json_of_a_schema() {
         let tk = byte_tokenizer();
-        let template = Template::Qwen3;
+        let template = Told::from(Template::Qwen3);
         let model = Model {
             id: "m".into(),
             tk: &tk,
@@ -5007,6 +4997,7 @@ mod tests {
                 tags,
             ),
         ] {
+            let template = Told::from(template);
             let model = Model {
                 id: "m".into(),
                 tk: &tk,
@@ -5090,7 +5081,7 @@ mod tests {
     #[test]
     fn answers_with_logprobs() {
         let tk = byte_tokenizer();
-        let template = Template::Qwen3;
+        let template = Told::from(Template::Qwen3);
         let model = Model {
             id: "m".into(),
             tk: &tk,
@@ -5461,7 +5452,7 @@ mod tests {
         // The server runs until the test's process ends.
         std::thread::spawn(move || {
             let tk = byte_tokenizer();
-            let template = Template::Qwen3;
+            let template = Told::from(Template::Qwen3);
             let model = Model {
                 id: "m".into(),
                 tk: &tk,
@@ -5531,7 +5522,7 @@ mod tests {
         const SERVER: &str = "FRUGL_TEST_PANICS";
         if std::env::var_os(SERVER).is_some() {
             let tk = byte_tokenizer();
-            let template = Template::Qwen3;
+            let template = Told::from(Template::Qwen3);
             let model = Model {
                 id: "m".into(),
                 tk: &tk,
@@ -5621,7 +5612,7 @@ mod tests {
         fails: Option<usize>,
     ) -> Vec<Vec<(usize, usize)>> {
         let tk = byte_tokenizer();
-        let template = Template::Qwen3;
+        let template = Told::from(Template::Qwen3);
         let model = Model {
             id: "m".into(),
             tk: &tk,
@@ -5720,7 +5711,7 @@ mod tests {
         const SLOTS: usize = KEYS + 256 + 66;
         const ROWS: usize = 2;
         let tk = byte_tokenizer();
-        let template = Template::Qwen3;
+        let template = Told::from(Template::Qwen3);
         let model = Model {
             id: "m".into(),
             tk: &tk,
@@ -5829,7 +5820,7 @@ mod tests {
     #[test]
     fn rows_keep_to_their_own_schemas() {
         let tk = byte_tokenizer();
-        let template = Template::Qwen3;
+        let template = Told::from(Template::Qwen3);
         let model = Model {
             id: "m".into(),
             tk: &tk,
@@ -5958,7 +5949,7 @@ mod tests {
     #[test]
     fn a_client_that_stops_reading_holds_up_no_other() {
         let tk = byte_tokenizer();
-        let template = Template::Qwen3;
+        let template = Told::from(Template::Qwen3);
         let model = Model {
             id: "m".into(),
             tk: &tk,
@@ -6015,7 +6006,7 @@ mod tests {
     #[test]
     fn a_client_that_hangs_up_ends_its_reply() {
         let tk = byte_tokenizer();
-        let template = Template::Qwen3;
+        let template = Told::from(Template::Qwen3);
         let model = Model {
             id: "m".into(),
             tk: &tk,
@@ -6149,7 +6140,7 @@ mod tests {
     #[test]
     fn a_fast_reply_arrives_and_a_client_that_left_takes_no_row() {
         let tk = byte_tokenizer();
-        let template = Template::Qwen3;
+        let template = Told::from(Template::Qwen3);
         let model = Model {
             id: "m".into(),
             tk: &tk,
@@ -6214,7 +6205,7 @@ mod tests {
     #[test]
     fn answers_waiting_requests_in_rows() {
         let tk = byte_tokenizer();
-        let template = Template::Qwen3;
+        let template = Told::from(Template::Qwen3);
         let model = Model {
             id: "m".into(),
             tk: &tk,
@@ -6375,7 +6366,7 @@ mod tests {
         // The server runs until the test's process ends.
         std::thread::spawn(move || {
             let tk = byte_tokenizer();
-            let template = Template::Qwen3;
+            let template = Told::from(Template::Qwen3);
             let stops = template.stops(&tk).unwrap();
             let end = stops[0] as usize;
             let model = Model {

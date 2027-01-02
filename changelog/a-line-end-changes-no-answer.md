@@ -1,0 +1,1 @@
+- A model that learned from a table gives a text the same answer with a line end or spaces around it, in `frugl serve`, `frugl sample --prompts` and every export: transformers and llama.cpp get the same tokens.

@@ -7,7 +7,7 @@ use crate::small::{dir, portable};
 use crate::tools::{have_cc, have_metal};
 use frugl_train::{
     COptions, Device, End, Feed, Log, Message, NewOptions, Role, RunOptions, Source, Template,
-    Tokenizer, Trainer, Weights, hf_program,
+    Tokenizer, Told, Trainer, Weights, hf_program,
 };
 
 const MERGES: [(&str, &str); 3] = [("h", "i"), ("Ġ", "t"), ("e", "r")];
@@ -68,7 +68,8 @@ fn trainer_of(name: &str, module: &frugl_front::Module) -> Trainer {
     assert!(e.contains("holds conversations"), "{e}");
     tr.set_tokenizer(Tokenizer::parse_json(tokenizer_json(&MERGES).as_bytes()).unwrap())
         .unwrap();
-    tr.set_template(&Template::ChatMl { system: None }).unwrap();
+    tr.set_template(&Template::ChatMl { system: None }.into())
+        .unwrap();
     tr
 }
 
@@ -324,9 +325,9 @@ fn the_loss_reads_the_weights_of_the_batch() {
 #[test]
 fn a_dialog_keeps_the_cache_between_turns() {
     let t = trainer("dialog", 64);
-    let template = Template::ChatMl {
+    let template = Told::from(Template::ChatMl {
         system: Some("Be brief.".into()),
-    };
+    });
     let env = t.start_env::<f64>(RunOptions::new(0, 5)).unwrap();
     let say = ["hi", "who are you?", "the end", "more"];
     let talk = |cache: bool| {
@@ -422,9 +423,8 @@ fn a_dialog_runs_steps_ahead_on_metal() {
         sampler.overlap = overlap;
         t.with_sampler(&sampler, Vec::new(), 5, |logits, cache| {
             assert!(cache);
-            let mut d = t
-                .dialog(&template, None, 0.0, 0, max, Device::Metal)
-                .unwrap();
+            let told = Told::from(template.clone());
+            let mut d = t.dialog(&told, None, 0.0, 0, max, Device::Metal).unwrap();
             let mut replies = Vec::new();
             for s in ["hi", "who are you?", "the end", "more", "and more"] {
                 let mut streamed = String::new();

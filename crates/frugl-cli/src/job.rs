@@ -1807,10 +1807,7 @@ fn report(o: &Options, next: &Next) {
     println!("  frugl serve {folder}{pictures}");
     print!("Give the program the base URL http://127.0.0.1:8080/v1 and any API key.");
     if next.system {
-        print!(
-            " Send the text of {} as the system message, as the model learned with it.",
-            at("system.txt")
-        );
+        print!(" It gets the system message of {}.", at("system.txt"));
     }
     if next.picture.is_some() {
         print!(

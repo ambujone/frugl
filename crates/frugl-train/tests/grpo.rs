@@ -68,7 +68,8 @@ fn trainer(name: &str, m: &Module, cut: bool) -> (Trainer, Vec<usize>, PathBuf) 
     let mut t = Trainer::new(m, &dir, None).unwrap();
     t.set_tokenizer(Tokenizer::parse_json(tokenizer_json(&[]).as_bytes()).unwrap())
         .unwrap();
-    t.set_template(&Template::ChatMl { system: None }).unwrap();
+    t.set_template(&Template::ChatMl { system: None }.into())
+        .unwrap();
     let fit = t.fit(None).unwrap();
     let lengths = match cut {
         true => t.add_short_steps(m, &fit, u64::MAX).unwrap(),

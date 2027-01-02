@@ -7,7 +7,7 @@ use crate::train::missing_line;
 use crate::{file_error, from_disk};
 use frugl_front::Module;
 use frugl_interp::Env;
-use frugl_train::{Message, Replies, Role};
+use frugl_train::Replies;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -30,6 +30,11 @@ pub fn sample(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
             _ => return Err(unknown_option("sample", a)),
         }
     }
+    // What a model of `frugl new` learned with.
+    let mut usual = crate::folder::learned_with(path);
+    if let Some(s) = system {
+        usual.system = Some(s.to_string());
+    }
     let file = match file {
         Some(_) if !prompts.is_empty() => {
             return Err("--prompts reads the prompts from a file, so it takes no --prompt".into());
@@ -37,7 +42,7 @@ pub fn sample(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
         Some(path) => Some(PromptFile {
             path,
             samples: samples.unwrap_or(1),
-            system,
+            usual,
             out,
         }),
         None if samples.is_some() || system.is_some() || out.is_some() => {
@@ -328,8 +333,8 @@ pub fn reply_to_pictures<'a>(
 struct PromptFile<'a> {
     path: &'a Path,
     samples: usize,
-    /// The system message of the prompts that have none.
-    system: Option<&'a str>,
+    /// What the model learned with.
+    usual: frugl_train::Usual,
     /// `-o FILE`, or else stdout.
     out: Option<&'a Path>,
 }
@@ -355,16 +360,10 @@ fn sample_prompts(
             "--prompts needs --tokenizer with the tokenizer.json of an instruct model".into(),
         );
     };
-    let template = frugl_train::Template::find(tk_path, tk)?;
+    let mut template = frugl_train::Told::find(tk_path, tk)?;
+    template.learn(tk, &file.usual);
     let stops = template.stops(tk)?;
-    let mut prompts = frugl_train::read_prompts(file.path)?;
-    if let Some(text) = file.system {
-        for p in &mut prompts {
-            if p.messages[0].role != Role::System {
-                p.messages.insert(0, Message::new(Role::System, text));
-            }
-        }
-    }
+    let prompts = frugl_train::read_prompts(file.path)?;
     let context = t.shape[1];
     let mut all = Vec::new();
     // The lines of the prompts that leave no room for a reply.

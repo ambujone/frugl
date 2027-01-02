@@ -30,7 +30,7 @@ use frugl_front::{Eval, Module};
 use frugl_train::json::Json;
 use frugl_train::{
     Chats, Conversation, End, Message, Params, Picture, Placed, Role, RunOptions, Sampled, Source,
-    Stop, Template, TokenSampling, Trainer, Weights, last_learned, question_and_answer,
+    Stop, TokenSampling, Told, Trainer, Weights, last_learned, question_and_answer,
 };
 use page::{Facts, Measured, Page};
 use report::{Report, Row};
@@ -641,7 +641,7 @@ struct Questions {
     /// The pictures of each of these, or none if no question has one.
     pictures: Vec<Vec<Placed>>,
     /// The chat template, to read tool calls from a reply.
-    template: Template,
+    template: Told,
 }
 
 impl Questions {
@@ -651,7 +651,7 @@ impl Questions {
     fn new(
         t: &Trainer,
         mut see: impl FnMut(&Path) -> Result<(Arc<Picture>, bool), String>,
-        template: &Template,
+        template: &Told,
         path: &Path,
         chats: Vec<Conversation>,
         sure: bool,
@@ -849,7 +849,7 @@ impl Labels {
         asked: &[Pair],
         files: &Files,
         tk: &frugl_train::Tokenizer,
-        template: &Template,
+        template: &Told,
     ) -> Result<Labels, String> {
         let file = files.train.display();
         if files.test.is_none() {
@@ -978,7 +978,7 @@ fn same_words(learned: &[Pair], asked: &[Pair], new: &Texts) -> Result<(), Strin
 /// person has to look at.
 fn new_prompt(
     tk: &frugl_train::Tokenizer,
-    template: &Template,
+    template: &Told,
     system: Option<&str>,
     text: &str,
 ) -> Vec<u32> {
@@ -1029,7 +1029,7 @@ fn score_chats(
     };
     let t = o.trainer(files.program, src, m, false)?;
     let tk = t.tokenizer().ok_or("the model has no tokenizer")?;
-    let template = Template::find(tk_path, tk)?;
+    let template = Told::find(tk_path, tk)?;
     let asked = files.asked();
     let train_chats = frugl_train::read_chats(&files.train)?;
     let system = shared_system(train_chats.iter().map(|c| &c.messages[..]));
@@ -1293,7 +1293,7 @@ fn by_last(
     old.tokenizer = Some(&beside);
     old.temperature = 0.0;
     let t = old.trainer(&program, &src, &m, false)?;
-    let template = Template::find(&beside, t.tokenizer().ok_or("the model has no tokenizer")?)?;
+    let template = Told::find(&beside, t.tokenizer().ok_or("the model has no tokenizer")?)?;
     let mut asked = as_learned(&learned, chats);
     let new: Vec<bool> = asked
         .iter()
@@ -1357,7 +1357,7 @@ pub fn exported(
     }
     let t = o.trainer(path, src, m, false)?;
     let tk = t.tokenizer().ok_or("the model has no tokenizer")?;
-    let template = Template::find(&beside, tk)?;
+    let template = Told::find(&beside, tk)?;
     // One line that the score cannot use does not take it from the others.
     let mut left = chats.len();
     chats.retain(|c| pairs_of(std::slice::from_ref(c), asked).is_ok());

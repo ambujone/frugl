@@ -42,8 +42,9 @@ r = client.chat.completions.create(
 print(r.choices[0].message.content)
 ```
 
-If the folder of your model has a `system.txt`, send its text as the first message with the role `system`. Your
-model learned with it.
+Send only the question. With [the newest code](install.md#the-newest-code) `frugl serve FOLDER` adds the system message
+that your model learned with, unless your app sends one of its own. Before that send the text of `system.txt` in the folder
+as the first message with the role `system`.
 
 <a id="get-json-that-always-fits-your-schema"></a>
 ## Get structured output as JSON of your schema

@@ -12,7 +12,9 @@ use super::llama::{self, Answer, Server};
 use crate::options::Common;
 use crate::sample::{SAMPLE_ROWS, reply_rows};
 use frugl_train::json::{Json, quote};
-use frugl_train::{Params, Prompt, Stop, Template, TokenSampling, Tokenizer, Trainer, Weights};
+use frugl_train::{
+    Params, Prompt, Stop, Template, TokenSampling, Tokenizer, Told, Trainer, Weights,
+};
 use std::path::Path;
 
 /// The most tokens of a reply that are compared.
@@ -70,7 +72,7 @@ pub struct Check {
     /// What to call the file of the prompts.
     file: String,
     tk: Tokenizer,
-    template: Template,
+    template: Told,
     prompts: Vec<Prompt>,
     /// The prompts as frugl writes them.
     all: Vec<TokenSampling>,
@@ -84,7 +86,7 @@ impl Check {
         llama::find()?;
         let path = model.join("tokenizer.json");
         let tk = Tokenizer::read(&path)?;
-        let template = Template::find(&path, &tk)?;
+        let template = Told::find(&path, &tk)?;
         let stops = template.stops(&tk)?;
         let context = t.shape[1];
         let write = |p: &Prompt| Ok(template.tokens(&tk, &p.messages, &[], true)?.0);
@@ -171,7 +173,7 @@ impl Check {
         // A template of another kind may write a longer prompt.
         let server = Server::start(gguf, 2 * longest + 512)?;
         let penalties = server.penalties()?;
-        let date = match &self.template {
+        let date = match &*self.template {
             Template::Llama3 { date } => date.as_deref(),
             _ => None,
         };

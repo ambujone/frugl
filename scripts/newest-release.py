@@ -22,7 +22,9 @@ CLONE = "git clone --depth 1 https://github.com/ambujone/frugl && cd frugl"
 # Commands whose options and files the release has and that still need newer code: the page, words of the command
 # and why.
 NEWER = [
+    ("docs/chat.md", "frugl sample tickets", "the system message of the folder for each prompt"),
     ("docs/did-it-learn.md", "frugl new DATA --last FOLDER", "the line that says Better, Not better or Cannot tell yet"),
+    ("docs/export.md", "frugl export FOLDER", "the system message in the chat template"),
     ("docs/fine-tune-on-your-chats.md", "frugl score my-tool-ai", "a score for tool calls"),
     ("docs/keep-your-ai-up-to-date.md", "frugl score mail2 --last mail", "the line that says Better, Not better or Cannot tell yet"),
     ("docs/language.md", "scale(x, add = 3.0)", "named arguments and defaults"),
@@ -36,6 +38,7 @@ NEWER = [
     ("docs/openai-fine-tuning-file.md", "frugl score my-tool-ai", "a score for tool calls"),
     ("docs/teach-your-data.md", "frugl new calls.jsonl", "live call logs"),
     ("docs/train-on-your-spreadsheet.md", "Better on the whole test", "the line that says Better, Not better or Cannot tell yet"),
+    ("docs/use-your-llm-in-your-app.md", "frugl serve FOLDER", "the system message of the folder for each chat"),
     ("examples/newer-model/README.md", "frugl score papers2 --last papers", "the line that says Better, Not better or Cannot tell yet"),
 ]
 

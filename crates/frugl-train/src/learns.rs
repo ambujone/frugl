@@ -10,9 +10,9 @@
 //! - TRL learns what the template writes in its `{% generation %}` blocks.
 //! - Unsloth learns from the line that starts a reply to the next question.
 //! - mlx-lm learns the last message.
-//! - frugl writes the format itself, see [`Template::row_tokens`].
+//! - frugl writes the format itself, see [`Told::row_tokens`].
 
-use crate::chat::{Template, message_of, template_text, tools_of};
+use crate::chat::{Told, message_of, template_text, tools_of};
 use crate::jinja::{Jinja, Written};
 use crate::json::Json;
 use crate::{Message, Role, Tokenizer};
@@ -59,7 +59,7 @@ pub struct ChatModel {
     /// The tokens that the tokenizer puts before a text.
     before: Vec<u32>,
     /// The format that frugl writes, or why it does not know it.
-    template: Result<Template, String>,
+    template: Result<Told, String>,
     /// The chat template.
     text: String,
 }
@@ -307,7 +307,7 @@ impl ChatModel {
             (Some(Json::Bool(false)), _) => Vec::new(),
             _ => tk.around().map(|a| a.0.clone()).unwrap_or_default(),
         };
-        let template = Template::parse(text, &tk);
+        let template = Told::parse(text, &tk);
         Ok(ChatModel {
             tk,
             jinja,

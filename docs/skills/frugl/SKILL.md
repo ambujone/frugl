@@ -130,7 +130,7 @@ also if somebody else taught it.
 | many texts, with a new column `predicted` | `frugl predict tickets new.csv -o answers.csv`, or a folder of files in place of `new.csv` |
 | only the sure answers, the rest to a person | `frugl score tickets --wrong 5 --sort new.csv -o sorted.csv`, 5 of 100 may be wrong |
 | one text | `echo 'The app does not open' \| frugl chat tickets` |
-| an app that calls OpenAI's API | `frugl serve tickets`, base URL `http://127.0.0.1:8080/v1`, any key and `system.txt` as the system message. It runs until you stop it |
+| an app that calls OpenAI's API | `frugl serve tickets`, base URL `http://127.0.0.1:8080/v1`, any key and only the text as the user message (frugl 0.5.18 also needs `system.txt` as the system message). It runs until you stop it |
 | Ollama or llama.cpp | `frugl export tickets --merge-lora --ollama -o tickets.gguf`. It writes a Modelfile and prints the line that loads it |
 | an open model without training | `frugl chat HuggingFaceTB/SmolLM2-135M-Instruct` |
 | a page to convince somebody | `frugl score tickets --page report.html`, with `--other FILE` for the answers of the tool they use today |

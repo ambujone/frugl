@@ -610,7 +610,15 @@ pub(super) mod tests {
             })
             .collect();
         let file = dir.join("model.gguf");
-        write_gguf(&file, &dir, &hf_tensors(&list), Weights::F16, None).unwrap();
+        write_gguf(
+            &file,
+            &dir,
+            &hf_tensors(&list),
+            Weights::F16,
+            None,
+            &crate::Usual::default(),
+        )
+        .unwrap();
         let back = dir.join("back");
         std::fs::create_dir(&back).unwrap();
         import_gguf(&file, &back).unwrap();

@@ -5,7 +5,7 @@ use crate::app::new_token;
 use crate::interrupt;
 use crate::serve::{Job, Kept, Model, Running, Runs, accept_runs};
 use frugl_train::{
-    AgentCalls, AgentEnd, AgentProcess, AgentRun, Choice, Draw, Rng, RowLogits, Shape, Template,
+    AgentCalls, AgentEnd, AgentProcess, AgentRun, Choice, Draw, Rng, RowLogits, Shape, Told,
     Trainer,
 };
 use std::cell::Cell;
@@ -114,7 +114,7 @@ impl<'a> AgentServer<'a> {
     /// file `tokenizer`.
     pub fn new(
         t: &'a Trainer,
-        template: &'a Template,
+        template: &'a Told,
         name: String,
     ) -> Result<AgentServer<'a>, String> {
         if t.one_row() {
@@ -294,9 +294,9 @@ fn short(text: &str) -> String {
 }
 
 /// The chat template of the tokenizer at `path`.
-pub fn template(t: &Trainer, path: Option<&Path>) -> Result<Template, String> {
+pub fn template(t: &Trainer, path: Option<&Path>) -> Result<Told, String> {
     match (path, t.tokenizer()) {
-        (Some(path), Some(tk)) => Template::find(path, tk),
+        (Some(path), Some(tk)) => Told::find(path, tk),
         _ => Err("an `agent` clause needs --tokenizer with the tokenizer.json of the model".into()),
     }
 }

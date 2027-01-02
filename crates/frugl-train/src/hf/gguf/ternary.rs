@@ -269,7 +269,15 @@ mod tests {
             })
             .collect();
         let file = dir.join("model.gguf");
-        write_gguf(&file, &dir, &hf_tensors(&list), Weights::F32, None).unwrap();
+        write_gguf(
+            &file,
+            &dir,
+            &hf_tensors(&list),
+            Weights::F32,
+            None,
+            &crate::Usual::default(),
+        )
+        .unwrap();
         let plain = parse(&std::fs::read(&file).unwrap());
         for (n, kind) in [Stored::Q2_0, Stored::Pq2_0, Stored::Ptq1_0]
             .into_iter()

@@ -1082,8 +1082,15 @@ fn a_gguf_file_keeps_its_bytes() {
                 true => t.open_from(&saved).unwrap(),
                 false => p.clone().into(),
             };
-            t.write_gguf(&mut from, true, &dir, &path, weights, Weights::Q4)
-                .unwrap();
+            t.write_gguf(
+                &mut from,
+                true,
+                (&dir, &frugl_train::Usual::default()),
+                &path,
+                weights,
+                Weights::Q4,
+            )
+            .unwrap();
             std::fs::read(&path).unwrap()
         });
         assert!(memory == file);
@@ -1125,7 +1132,7 @@ fn a_small_gguf_file_keeps_what_lora_learned() {
         .write_gguf(
             &mut p.clone().into(),
             true,
-            &dir,
+            (&dir, &frugl_train::Usual::default()),
             &path,
             Weights::Q4,
             Weights::Q4,

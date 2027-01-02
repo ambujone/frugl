@@ -1,6 +1,6 @@
 //! Training data, read as characters or as llm.c token files, and batches.
 
-use crate::chat::{Chats, Conversation, Prompt, Template, read_conversations, read_prompts};
+use crate::chat::{Chats, Conversation, Prompt, Told, read_conversations, read_prompts};
 use crate::columns::Columns;
 use crate::pictures::Placed;
 use crate::tokenizer::Tokenizer;
@@ -302,7 +302,7 @@ impl Prompts {
     pub(crate) fn tokenize(
         &mut self,
         tk: &Tokenizer,
-        template: &Template,
+        template: &Told,
         t: usize,
     ) -> Result<(), String> {
         let mut tokens = Vec::with_capacity(self.prompts.len());

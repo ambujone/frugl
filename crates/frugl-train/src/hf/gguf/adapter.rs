@@ -236,7 +236,15 @@ mod tests {
             })
             .collect();
         let path = |name: &str| dir.join(name);
-        write_gguf(&path("base"), &dir, &hf_tensors(&list), Weights::F32, None).unwrap();
+        write_gguf(
+            &path("base"),
+            &dir,
+            &hf_tensors(&list),
+            Weights::F32,
+            None,
+            &crate::Usual::default(),
+        )
+        .unwrap();
         let mut updates = Vec::new();
         for &(name, rank, scale) in on {
             let name = format!("model.layers.{name}.weight");
@@ -252,7 +260,15 @@ mod tests {
                 scale,
             });
         }
-        write_gguf(&path("whole"), &dir, &hf_tensors(&list), Weights::F32, None).unwrap();
+        write_gguf(
+            &path("whole"),
+            &dir,
+            &hf_tensors(&list),
+            Weights::F32,
+            None,
+            &crate::Usual::default(),
+        )
+        .unwrap();
         let read = |name: &str| parse(&std::fs::read(path(name)).unwrap());
         // As files from before November 2026.
         let two = |from: &str, to: &str| {
@@ -377,7 +393,15 @@ mod tests {
             })
             .collect();
         let base = dir.join("base");
-        write_gguf(&base, &dir, &hf_tensors(&list), Weights::F16, None).unwrap();
+        write_gguf(
+            &base,
+            &dir,
+            &hf_tensors(&list),
+            Weights::F16,
+            None,
+            &crate::Usual::default(),
+        )
+        .unwrap();
         let err_at = |depth: usize, name: &str, out: usize| {
             let u = Added {
                 name: format!("model.layers.0.{name}.weight"),

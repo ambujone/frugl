@@ -213,9 +213,8 @@ You get one JSON line for each reply, in order:
 - **Cut replies** are counted at the end on stderr.
 - **A prompt that is too long** to leave room for a reply is an error before the first one is asked. The error names its
   line.
-- **Your model learned with an instruction?** If the folder that `frugl new --job` wrote has a `system.txt`, add `--system
-  "$(cat tickets/system.txt)"`. It goes to every prompt that has no system message, so the lines need only `{"prompt":
-  "..."}`.
+- **Your model learned with an instruction?** With [the newest code](install.md#the-newest-code) `frugl sample tickets` gives
+  every prompt without a system message the one that `frugl new --job` wrote, so the lines need only `{"prompt": "..."}`.
 
 <a id="where-the-files-go"></a>
 ## Where frugl stores the models

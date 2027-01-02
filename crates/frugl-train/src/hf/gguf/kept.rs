@@ -17,7 +17,7 @@
 
 use super::import::{Head, placed};
 use super::*;
-use crate::chat::{Message, Role, Template, template_text};
+use crate::chat::{Message, Role, Told, template_text};
 use crate::json::quote;
 use crate::learned::{PEFT_CONFIG, PEFT_FILE, PEFT_PREFIX};
 use crate::safetensors::{SafeTensors, TensorInfo};
@@ -950,7 +950,7 @@ impl Report {
         if bare(&ours) == bare(theirs) {
             return Ok(());
         }
-        let known = (Template::known(&ours), Template::known(theirs));
+        let known = (Told::known(&ours), Told::known(theirs));
         let (Ok(a), Ok(b)) = known else {
             let (a, b) = (markers(&ours), markers(theirs));
             if let (Some(first), Some(other), false) =
@@ -970,11 +970,12 @@ impl Report {
             );
             return Ok(());
         };
-        if a == b {
+        // `frugl export` writes what the model learned with into the file.
+        if a == b || a.learned == crate::Usual::default() && *a == *b {
             return Ok(());
         }
         let hi = [Message::new(Role::User, "Hi")];
-        let write = |t: &Template| -> Result<String, String> {
+        let write = |t: &Told| -> Result<String, String> {
             let text: String = (t.render(&hi, &[], true)?.into_iter())
                 .map(|p| p.0)
                 .collect();
@@ -1273,7 +1274,15 @@ mod tests {
                 base: hf_tensors(&self.base),
                 reads: Vec::new(),
             };
-            write_gguf(&path, &self.dir, &tensors, weights, Some(&small)).unwrap();
+            write_gguf(
+                &path,
+                &self.dir,
+                &tensors,
+                weights,
+                Some(&small),
+                &crate::Usual::default(),
+            )
+            .unwrap();
             kept(&path, &self.adapter, &self.dir)
         }
 

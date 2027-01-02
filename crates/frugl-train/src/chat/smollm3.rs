@@ -13,7 +13,7 @@ const HEAD: [&str; 3] = [
     "Knowledge Cutoff Date: June 2025\n",
     "Today Date: ",
 ];
-const DATE: &str = "08 July 2025";
+pub(super) const DATE: &str = "08 July 2025";
 const INSTRUCTIONS: &str = "## Custom Instructions\n\n";
 const DEFAULT: &str = "You are a helpful AI assistant named SmolLM, trained by Hugging Face.\n\n";
 /// What a system message holds to stand alone, without what the template

@@ -272,7 +272,7 @@ impl<'a> Common<'a> {
             }
             let template = t
                 .has_chats()
-                .then(|| frugl_train::Template::find(p, &tk))
+                .then(|| frugl_train::Told::find(p, &tk))
                 .transpose()
                 .map_err(|e| match t.grpo.is_some() {
                     // A `reward` clause makes the .jsonl files prompts, and it

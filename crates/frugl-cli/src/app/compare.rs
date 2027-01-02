@@ -5,7 +5,7 @@
 use crate::right::{are_labels, most_common, plain, question, reply_tokens, shown};
 use crate::tune::BATCH_TOKENS;
 use frugl_train::json::{Json, quote};
-use frugl_train::{Message, Role, Template, Tokenizer, Trainer, last_learned};
+use frugl_train::{Message, Role, Tokenizer, Told, Trainer, last_learned};
 use std::path::Path;
 
 /// The questions to ask, with the right answer of each, and the answers.
@@ -74,7 +74,7 @@ fn answer(messages: &[Message]) -> &str {
 pub fn write_questions(dir: &Path) -> Result<Option<usize>, String> {
     let tk_path = dir.join("tokenizer.json");
     let tk = Tokenizer::read(&tk_path)?;
-    let template = Template::find(&tk_path, &tk)?;
+    let template = Told::find(&tk_path, &tk)?;
     let (train, kept) = (chats(dir, "train.jsonl")?, chats(dir, "val.jsonl")?);
     let answers: Vec<&str> = train.iter().chain(&kept).map(|c| answer(&c.1)).collect();
     let labels = are_labels(&answers);
