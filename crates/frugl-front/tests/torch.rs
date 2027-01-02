@@ -437,14 +437,16 @@ fn conditions_of_tensors_are_joined_with_operators() {
          y = where(not (y > 0.0 or y < 2.0) and l < 1, y, 1.0);\n    \
          y = where(true and l < 1 or y > 3.0, y, 2.0);\n    \
          y = where(l > 0, y, 3.0);\n    \
-         y = where(l > 5 and y > 0.0, y, 4.0);\n  }",
+         y = where(l > 5 and y > 0.0, y, 4.0);\n    \
+         y = where(l < 1 and y > m.wte[l] and y < 5.0, y, 5.0);\n  }",
     ));
     for line in [
-        "torch.where((l > 0) & (y > 0.0), y, 0.0)",
+        "torch.where(torch.as_tensor(l > 0 and y > 0.0), y, 0.0)",
         "torch.where(~((y > 0.0) | (y < 2.0)) & (l < 1), y, 1.0)",
-        "torch.where((True and l < 1) | (y > 3.0), y, 2.0)",
+        "torch.where(torch.as_tensor(True and l < 1 or y > 3.0), y, 2.0)",
         "torch.where(torch.as_tensor(l > 0), y, 3.0)",
         "torch.where(torch.as_tensor(l > 5 and y > 0.0), y, 4.0)",
+        "l < 1 and ((y > self.wte[l]) & (y < 5.0))",
     ] {
         assert!(text.contains(line), "{line}: {text}");
     }
