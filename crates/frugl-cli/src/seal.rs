@@ -268,6 +268,16 @@ impl Seal {
         let o = a.common;
         let train = m.train.as_ref().ok_or("the program has no train block")?;
         let files = "a file the rules do not list";
+        if !m.one_graph() {
+            use frugl_front::ClauseKind::{State, Step};
+            let at = crate::train::clause_place(path, src, |k| matches!(k, State(_) | Step(_)));
+            return Err(refuse(
+                "more than one graph in a step",
+                format!(
+                    "{at}: take out `state` and `step` blocks, the rules count the compute of one"
+                ),
+            ));
+        }
         if let Some(p) = o.data.or(o.load).or(o.tokenizer) {
             return Err(refuse(
                 files,

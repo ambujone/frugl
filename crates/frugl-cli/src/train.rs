@@ -2896,15 +2896,20 @@ pub fn on_devices(
     Ok(scaled)
 }
 
-/// Fails if `m` has a `reward` clause or more than one graph, which trains on
-/// `one` only.
+/// Fails if `m` has a `reward` clause, a `log` line or more than one graph, which
+/// trains on `one` only.
 fn no_reward(path: &str, src: &str, m: &Module, one: &str) -> Result<(), String> {
-    use frugl_front::ClauseKind::{State, Step};
+    use frugl_front::ClauseKind::{Log, State, Step};
     if !m.one_graph() {
         let at = clause_place(path, src, |k| matches!(k, State(_) | Step(_)));
         return Err(format!(
             "{at}: a program with `state` or several `step` blocks trains on {one}"
         ));
+    }
+    let logs = |o: &frugl_ir::Output| o.name.starts_with(frugl_front::LOG);
+    if m.graph.outputs.iter().any(logs) || m.train.as_ref().is_some_and(|t| t.grad_norm.is_some()) {
+        let at = clause_place(path, src, |k| matches!(k, Log(_)));
+        return Err(format!("{at}: a program with a `log` line trains on {one}"));
     }
     if m.train.as_ref().is_none_or(|t| t.grpo.is_none()) {
         return Ok(());
@@ -3044,7 +3049,11 @@ fn tested_on_training(
 
 /// `path:line:col` of the first clause of the train block for which `is`
 /// is true, or `path`.
-fn clause_place(path: &str, src: &str, is: impl Fn(&frugl_front::ClauseKind) -> bool) -> String {
+pub fn clause_place(
+    path: &str,
+    src: &str,
+    is: impl Fn(&frugl_front::ClauseKind) -> bool,
+) -> String {
     let clause = frugl_front::parse(src).ok().and_then(|p| {
         p.items.into_iter().find_map(|i| match i {
             frugl_front::Item::Train(t) => t.clauses.into_iter().find(|c| is(&c.kind)),
@@ -3071,6 +3080,33 @@ fn time_left(done: u64, left: u64, time: Duration) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A program for one GPU says so with the line of what it has.
+    #[test]
+    fn what_trains_on_one_gpu_is_refused_with_its_line() {
+        let src = include_str!("../../../examples/tiny/tiny.frugl");
+        let more = "  state usual: f32[C] = zeros;\n  let x = mean(model.wte[batch.idx], 0, 1);\n  \
+                    update usual = 0.9 * usual + 0.1 * x;\n  steps ";
+        for (to, says) in [
+            (
+                more,
+                "a program with `state` or several `step` blocks trains on one GPU",
+            ),
+            (
+                "  log grad_norm;\n  steps ",
+                "a program with a `log` line trains on one GPU",
+            ),
+        ] {
+            let src = src
+                .replacen("  steps ", to, 1)
+                .replace(", store int8 for optimizer", "");
+            let m = frugl_front::compile(&src).unwrap();
+            let e = on_devices("a.frugl", &src, &m, 2, true)
+                .map(|_| ())
+                .unwrap_err();
+            assert!(e.starts_with("a.frugl:") && e.contains(says), "{e}");
+        }
+    }
 
     /// The command that goes on names the budget that frugl chose, so that it
     /// makes the same plan, and nothing if frugl chose none.
