@@ -342,7 +342,7 @@ impl Seal {
         // The step that the run would train, with the weights the trainer
         // stores its frozen params in. Every input holds a batch of the first
         // source.
-        let (step, ..) = training_step(path, m.clone(), o.step_weights(m))?;
+        let (step, ..) = training_step(path, m.clone(), o.step_weights(m), None)?;
         let (first, file) = &sources[0];
         if *file == rules.val.path {
             return Err(refuse(

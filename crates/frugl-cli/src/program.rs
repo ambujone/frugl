@@ -90,21 +90,24 @@ pub fn step_weights(
 }
 
 /// The training step of program `m` at `path`, its train block and its
-/// optimizer. The step stores frozen params as `weights`.
+/// optimizer. The step stores frozen params as `weights`. `part` names a further
+/// graph of the step, which comes in its place.
 pub fn training_step(
     path: &str,
     m: Module,
     weights: frugl_train::Weights,
+    part: Option<&str>,
 ) -> Result<(Graph, frugl_front::Train, frugl_front::Step), String> {
-    let t = m
-        .train
-        .ok_or_else(|| format!("`{path}` has no train block"))?;
-    let s = m
-        .step
-        .ok_or_else(|| format!("`{path}` selects no optimizer"))?;
-    let o = frugl_train::step_options(&t);
-    let step = frugl_train::build_step(&m.graph, "loss", &s, &o, weights)
-        .map_err(|e| format!("{path}: {e}"))?;
+    if m.train.is_none() {
+        return Err(format!("`{path}` has no train block"));
+    }
+    if m.step.is_none() {
+        return Err(format!("`{path}` selects no optimizer"));
+    }
+    let step = frugl_train::graph(&m, weights, part).map_err(|e| format!("{path}: {e}"))?;
+    let (Some(t), Some(s)) = (m.train, m.step) else {
+        unreachable!("both are there")
+    };
     Ok((step, t, s))
 }
 

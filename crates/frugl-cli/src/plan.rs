@@ -21,7 +21,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     let (mut device, mut matmul, mut devices) = (None, None, None);
     let (mut memory, mut on_disk) = (None, None);
     let mut rest = args.iter();
-    let mut all = false;
+    let (mut all, mut part) = (false, None);
     while let Some(a) = rest.next() {
         match a.as_str() {
             "--budget" => budget = Some(parse_budget(a, rest.next())?),
@@ -30,6 +30,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
             "--disk" => on_disk = Some(parse_host_memory(a, rest.next())?),
             "--matmul" => matmul = Some(parse_matmul(rest.next())?),
             "--sample" => sample = true,
+            "--part" => part = Some(rest.next().ok_or("--part needs a name")?.as_str()),
             "--weights" => weights = Some(parse_weights(rest.next())?),
             "--rows" => rows = Some(count(a, rest.next())?),
             "--devices" => devices = Some(count(a, rest.next())?),
@@ -125,8 +126,11 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         let at = budget_place(path, &src, &m);
         kinds::check_lines(&m, program_dir(path), None, None)?;
         let weights = weights(&m);
-        let (g, t, s) = training_step(path, m, weights)?;
-        println!("{path}: training step with {}", s.optimizer);
+        let (g, t, s) = training_step(path, m, weights, part)?;
+        match part {
+            Some(part) => println!("{path}: `{part}` of the training step"),
+            None => println!("{path}: training step with {}", s.optimizer),
+        }
         (g, t.budget, t.allow, at)
     } else {
         (
@@ -146,7 +150,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     let target = device.step_target(f16);
     // The trainer counts the memory that a run takes besides the step's arena.
     // A program that it cannot train has only the step.
-    let trainer = match frugl {
+    let trainer = match frugl && part.is_none() {
         true => {
             let m = program::compile(path)?;
             match Trainer::for_plan(&m, weights(&m)) {
@@ -156,6 +160,8 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
                     (t.host_memory, t.disk) = (memory, on_disk);
                     leave_out_text(&mut t, &m);
                     t.halve_cache(target).map_err(|e| format!("{path}: {e}"))?;
+                    t.fit_parts(budget, target)
+                        .map_err(|e| format!("{at}: {e}"))?;
                     Some(t)
                 }
                 Err(e) if device == Device::Cuda || rows.is_some() => {
@@ -239,6 +245,13 @@ fn leave_out_text(t: &mut Trainer, m: &Module) {
 fn print_run(at: &str, budget: Option<u64>, t: &Trainer, fit: &Fit) -> Result<(u64, u64), String> {
     let run = fit_run(at, budget, t, fit, false)?;
     let total = run.plan.total_bytes();
+    let parts: Vec<&str> = t.parts().iter().map(|p| &*p.name).collect();
+    if !parts.is_empty() {
+        println!(
+            "these graphs run in the same memory: {}. `--part NAME` plans one alone",
+            parts.join(", ")
+        );
+    }
     if let Some(what) = run.most() {
         println!(
             "a training run takes {} in all, for {what}",
@@ -518,6 +531,8 @@ pub struct Run {
     pub rows: Option<Replies>,
     /// False if it writes no text so that it fits.
     pub text: bool,
+    /// The further graph of the step that takes the most memory.
+    pub part: String,
     /// What it does to fit, besides what the step does.
     pub note: Option<String>,
 }
@@ -528,6 +543,7 @@ impl Run {
         let p = &self.plan;
         let work = [
             (p.eval_bytes, "evaluation".to_string()),
+            (p.part_bytes.0, self.part.clone()),
             (p.text_bytes, "writing text".to_string()),
             (
                 p.rows_bytes,
@@ -597,6 +613,10 @@ pub fn fit_run(
         }
     };
     let run = Run {
+        part: match t.parts().get(p.part_bytes.1) {
+            Some(part) => format!("`{}` of the step", part.name),
+            None => String::new(),
+        },
         plan: p,
         rows,
         text,

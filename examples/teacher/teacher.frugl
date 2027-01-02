@@ -1,0 +1,46 @@
+// A tiny GPT that learns nursery rhymes and keeps the average of its weights,
+// which guessed better than the last ones in 4 of 5 runs. Papers call it an EMA.
+// Attention, norms and AdamW come with frugl, `frugl parts` lists them.
+const V = 30;  const Vp = 32;  const B = 8;   const T = 16;
+const C = 32;  const L = 2;    const NH = 4;  const HS = C / NH;
+
+model GPT {
+  param wte:    f32[Vp, C]     = normal(0.02);
+  param wpe:    f32[T, C]      = normal(0.02);
+  param ln1_w:  f32[L, C]      = ones;
+  param ln1_b:  f32[L, C]      = zeros;
+  param qkv_w:  f32[L, 3*C, C] = normal(0.02);
+  param out_w:  f32[L, C, C]   = zeros;
+  param ln2_w:  f32[L, C]      = ones;
+  param ln2_b:  f32[L, C]      = zeros;
+  param up_w:   f32[L, 4*C, C] = normal(0.02);
+  param down_w: f32[L, C, 4*C] = zeros;
+}
+
+fn forward(m: GPT, idx: i32[B, T]) -> f32[B, T, Vp] {
+  var x = m.wte[idx] + m.wpe;
+  for l in 0..L {
+    let qkv = layernorm(x, m.ln1_w[l], m.ln1_b[l]) @ m.qkv_w[l].T;
+    let h = qkv.reshape(B, T, 3, NH, HS).permute(2, 0, 3, 1, 4);      // [3,B,NH,T,HS]
+    let p = softmax(causal_mask(h[0] @ h[1].T / sqrt(HS)), -1);
+    x = x + (p @ h[2]).permute(0, 2, 1, 3).reshape(B, T, C) @ m.out_w[l].T;
+    x = x + gelu(layernorm(x, m.ln2_w[l], m.ln2_b[l]) @ m.up_w[l].T) @ m.down_w[l].T;
+  }
+  return x @ m.wte.T;
+}
+
+train teacher {
+  model     GPT;
+  data      train = tokens("../tiny/rhymes.txt", B, T),
+            val   = tokens("../tiny/rhymes_val.txt", B, T);
+  state     average = model;
+  let       z = forward(model, batch.idx);
+  let       right = mean((topk(z, 1).indices[:, :, 0] == batch.tgt) as f32);
+  loss      mean(cross_entropy(z, batch.tgt, classes = V));
+  optimizer AdamW(lr = 1e-2 * min(batch.step / 20, 1.0), wd = 0.1);
+  clip_grad_norm 1.0;
+  log       right, grad_norm;
+  update    average = where(batch.step > 20, 0.98 * average + 0.02 * model, model);
+  steps     300;
+  eval      every 100 on val batches 4;
+}

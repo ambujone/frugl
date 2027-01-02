@@ -70,6 +70,30 @@ pub fn check(path: &str, args: &[String]) -> Result<(), String> {
                 };
                 println!("  group {}{other}: {}", k + 1, gr.params.join(", "));
             }
+            // The params that each `step` block trains, for the same reason.
+            let mine = |kept: &[String]| {
+                let own = g.params.iter().map(|p| &*p.name);
+                own.filter(|p| !t.frozen.iter().chain(kept).any(|k| k == p))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            if !t.when.name.is_empty() {
+                let named = step.as_ref().map_or("no optimizer", |s| &s.optimizer);
+                println!("  step {}: {named} for {}", t.when.name, mine(&t.kept));
+            }
+            for p in &m.more {
+                match &p.step {
+                    Some(s) => {
+                        println!(
+                            "  step {}: {} for {}",
+                            p.when.name,
+                            s.optimizer,
+                            mine(&p.kept)
+                        )
+                    }
+                    None => println!("  step {}: only updates", p.when.name),
+                }
+            }
             if !t.frozen.is_empty() {
                 let own = g.params.iter().filter(|p| t.frozen.contains(&p.name));
                 let values: u128 = own.map(|p| p.ty.elems() as u128).sum();
@@ -159,6 +183,7 @@ pub fn print(path: &str) -> Result<(), String> {
 
 /// `frugl grad`: a graph with its gradients and its optimizer.
 pub fn grad(path: &str, args: &[String]) -> Result<(), String> {
+    let (part, args) = crate::build::part_of(args)?;
     let frugl = path.ends_with(".frugl");
     let (mut loss, mut opt) = ("loss", None);
     let mut rest = args.iter();
@@ -180,15 +205,12 @@ pub fn grad(path: &str, args: &[String]) -> Result<(), String> {
             return Err("a .frugl program uses its own optimizer, --opt is for .fgir".into());
         }
         let m = program::compile(path)?;
-        let s = m
-            .step
-            .ok_or_else(|| format!("`{path}` selects no optimizer"))?;
-        let o = m
-            .train
-            .as_ref()
-            .map(frugl_train::step_options)
-            .unwrap_or_default();
-        frugl_train::build_step(&m.graph, loss, &s, &o, Default::default())
+        crate::build::tell_parts(path, &m, part.as_deref())?;
+        if loss != "loss" {
+            return Err("--loss is for .fgir, a program has its `loss` clause".into());
+        }
+        let weights = Default::default();
+        Ok(program::training_step(path, m, weights, part.as_deref())?.0)
     } else {
         build_step(
             &program::load("grad", path)?,

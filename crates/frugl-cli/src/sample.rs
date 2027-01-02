@@ -181,7 +181,8 @@ pub fn interp_env(
     params: frugl_train::Params,
     weights: frugl_train::Weights,
 ) -> Result<Env<f32>, String> {
-    let mut params = params.read()?;
+    t.check_states(&params)?;
+    let mut params = params.read_all()?;
     t.store_weights(&mut params, weights)?;
     t.start_env::<f32>(frugl_train::RunOptions {
         from: Some(params),

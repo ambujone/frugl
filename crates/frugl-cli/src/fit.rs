@@ -489,7 +489,7 @@ impl Planner {
     /// The graph of step `s` and what its program allows.
     fn graph(&self, s: Step) -> Result<(Graph, Allow), String> {
         let m = self.module(s)?;
-        let (g, train, _) = crate::program::training_step(&self.name, m, s.weights)?;
+        let (g, train, _) = crate::program::training_step(&self.name, m, s.weights, None)?;
         Ok((g, Allow::of(&train.allow).0))
     }
 

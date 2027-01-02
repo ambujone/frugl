@@ -636,3 +636,44 @@ fn the_page_for_agents_has_commands_that_exist() {
     }
     assert!(seen > 20, "{seen}");
 }
+
+/// The logits read a state that the file of the start does not hold, so only the
+/// trained model is asked.
+#[test]
+fn a_score_without_the_state_of_the_start_is_not_compared() {
+    let dir = frugl_codegen_c::new_temp_dir("frugl-score-state").unwrap();
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/questions");
+    let src = std::fs::read_to_string(format!("{root}/questions.frugl")).unwrap();
+    std::fs::copy(format!("{root}/questions.txt"), dir.join("questions.txt")).unwrap();
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let text = [out.stdout, out.stderr].map(|t| String::from_utf8(t).unwrap());
+        assert!(out.status.success(), "{args:?}: {}", text.concat());
+        text.concat()
+    };
+    std::fs::write(dir.join("a.frugl"), &src).unwrap();
+    run(&[
+        "train", "a.frugl", "--steps", "1", "--sample", "0", "--save", "a.ck",
+    ]);
+    run(&["export", "a.frugl", "--load", "a.ck", "-o", "a.safetensors"]);
+    let logits = "forward(model, batch.idx)";
+    assert!(src.contains(logits) && src.contains("  model     Answers;"));
+    let src = src.replace(logits, &format!("{logits} + 0.0 * seen")).replace(
+        "  model     Answers;",
+        "  model     Answers from \"a.safetensors\";\n  state     seen: f32 = ones;\n  update    seen = seen + 1.0;",
+    );
+    std::fs::write(dir.join("b.frugl"), src).unwrap();
+    run(&[
+        "train", "b.frugl", "--steps", "2", "--sample", "0", "--save", "b.ck",
+    ]);
+    let few: String = ["ping", "what"].map(|q| format!("{q} > pong\n")).concat();
+    std::fs::write(path("few.txt"), few).unwrap();
+    let out = run(&["score", "b.frugl", "--load", "b.ck", "--test", "few.txt"]);
+    let note = "the model before training is not asked";
+    assert!(out.contains(" of 2 right") && out.contains(note), "{out}");
+}

@@ -194,7 +194,7 @@ impl Model {
                 if let Some(line) = crate::train::missing_line(t, &params) {
                     println!("{line}");
                 }
-                Some(params.read()?)
+                Some(params.read_all()?)
             }
             None => None,
         };
@@ -209,6 +209,9 @@ impl Model {
             .map(|b| {
                 let table = self.tables.iter().find(|t| t.0 == b.name).map(|t| &t.1);
                 let values = table.or_else(|| {
+                    if let Some(i) = t.step.states.iter().position(|s| s.name == b.name) {
+                        return Some(&env.states[i].data);
+                    }
                     let i = t.step.params.iter().position(|p| p.name == b.name)?;
                     Some(&env.params[i].as_ref()?.data)
                 });
