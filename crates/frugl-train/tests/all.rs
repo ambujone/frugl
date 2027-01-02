@@ -35,6 +35,8 @@ mod adapter;
 mod adapters;
 mod autoresearch;
 mod blocks;
+#[cfg(unix)]
+mod bound;
 mod broke;
 mod chat;
 mod cifar;

@@ -14,7 +14,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 /// Bytes before the persistent arena. The first `int` is the step status.
-const HEADER_BYTES: u64 = 64;
+pub const HEADER_BYTES: u64 = 64;
 
 /// Outer loops with fewer element iterations than this stay serial.
 const PARALLEL_MIN_WORK: usize = 1 << 15;
@@ -153,6 +153,10 @@ pub struct Model<'a> {
     /// Split every kernel over the thread pool that can be split, however
     /// little work it has.
     pub threads: bool,
+    /// The kernel that the second part of a step starts with whose persistent
+    /// tensors stay where its caller has them (see
+    /// [`emit_bound`](crate::emit_bound)).
+    pub bound: Option<usize>,
 }
 
 fn dtype_enum(d: DType) -> &'static str {
@@ -212,6 +216,7 @@ impl<'a> Model<'a> {
             transient_base,
             on_chip: None,
             threads: false,
+            bound: None,
         }
     }
 
@@ -606,21 +611,44 @@ impl<'a> Model<'a> {
         }
         define(w, &parts[0]);
         if !kernels.is_empty() {
+            let (at, own): (Vec<_>, Vec<_>) = match self.bound {
+                Some(_) => (kernels.iter())
+                    .map(|(i, _, at)| {
+                        let (at, own): (Vec<u64>, Vec<u32>) =
+                            at.iter().map(|&a| self.owner(a)).unzip();
+                        ((*i, at), (*i, own))
+                    })
+                    .unzip(),
+                None => (
+                    kernels.iter().map(|(i, _, at)| (*i, at.clone())).collect(),
+                    Vec::new(),
+                ),
+            };
+            if self.bound.is_some() {
+                writeln!(w, "/* The tensor that each place of `at_` is in, from 1 on, or 0 for the arena. */\nstatic const unsigned in_[] = {{").unwrap();
+                for (i, own) in &own {
+                    let own: Vec<String> = own.iter().map(u32::to_string).collect();
+                    writeln!(w, "    /* k{i} */ {},", own.join(", ")).unwrap();
+                }
+                writeln!(w, "}};\n").unwrap();
+            }
             writeln!(
                 w,
                 "/* Where the buffers of each kernel are in the arena. */\nstatic const ptrdiff_t at_[] = {{"
             )
             .unwrap();
-            for (i, _, at) in &kernels {
+            for (i, at) in &at {
                 let at: Vec<String> = at.iter().map(|a| a.to_string()).collect();
                 writeln!(w, "    /* k{i} */ {},", at.join(", ")).unwrap();
             }
             writeln!(w, "}};\n").unwrap();
         }
-        self.tables(w);
-        match shared {
-            None => self.create(w),
-            Some(_) => self.create_uninit(w),
+        if self.bound.is_none() {
+            self.tables(w);
+            match shared {
+                None => self.create(w),
+                Some(_) => self.create_uninit(w),
+            }
         }
         for name in &others {
             writeln!(w, "{kind} void {name}(uint8_t *A_, const ptrdiff_t *o_);").unwrap();
@@ -629,11 +657,16 @@ impl<'a> Model<'a> {
         // cards passes values between kernels, so they need the calls.
         let table =
             shared.is_some() && !calls.is_empty() && !self.watched && self.p.crossings().is_empty();
-        self.step_v(w, &calls, parts.len() > 1, table);
+        match self.bound {
+            Some(second) => self.step_bound(w, &calls, second, offsets),
+            None => self.step_v(w, &calls, parts.len() > 1, table),
+        }
         if shared.is_none() {
             self.step_typed(w);
         }
-        self.accessors(w);
+        if self.bound.is_none() {
+            self.accessors(w);
+        }
         if shared.is_none() {
             self.files(w);
         }
@@ -1955,6 +1988,50 @@ static int {n}_fetch(uint8_t *A_, int i, int at)
         }
         .unwrap();
         writeln!(w, "}}\n").unwrap();
+    }
+
+    /// The byte `at` of the arena as a byte of the persistent tensor that it
+    /// is in and the number of that one from 1 on, or else as a byte of the
+    /// arena without them and 0.
+    fn owner(&self, at: u64) -> (u64, u32) {
+        if at >= self.transient_base {
+            return (at - self.transient_base + HEADER_BYTES, 0);
+        }
+        let own = self.p.persistent.iter().zip(1..).find_map(|(&b, i)| {
+            let start = self.addr(b);
+            let end = start + self.p.buffer(b).bytes();
+            (start..end).contains(&at).then(|| (at - start, i))
+        });
+        own.expect("a kernel reaches only bytes of its buffers")
+    }
+
+    /// `<name>_part` of [`emit_bound`](crate::emit_bound), whose second part
+    /// starts with kernel `second`. `at_` has `offsets` places.
+    fn step_bound(&self, w: &mut String, calls: &[(String, usize)], second: usize, offsets: usize) {
+        let n = self.name;
+        writeln!(w, "static const struct {{\n    void (*run)(uint8_t *A_, const ptrdiff_t *o_);\n    int at;\n}} step_[] = {{").unwrap();
+        for (f, at) in calls {
+            writeln!(w, "    {{{f}, {at}}},").unwrap();
+        }
+        writeln!(w, "}};\n").unwrap();
+        let end = calls.len();
+        write!(
+            w,
+            "/* Runs the kernels of part 0 or 1 and returns FRUGL_OK or an error. */
+int {n}_part(uint8_t *A_, uint8_t *const *tensors, int part)
+{{
+    static __thread ptrdiff_t o_[{offsets}];
+    int i, end = part ? {end} : {second};
+    for (i = 0; i < {offsets}; i++)
+        o_[i] = in_[i] ? tensors[in_[i] - 1] - A_ + at_[i] : at_[i];
+    *(int *)A_ = FRUGL_OK;
+    for (i = part ? {second} : 0; i < end && *(int *)A_ == FRUGL_OK; i++)
+        step_[i].run(A_, o_ + step_[i].at);
+    return *(int *)A_;
+}}
+"
+        )
+        .unwrap();
     }
 
     /// `<name>_step`, which passes its typed arguments to `<name>_step_v`.

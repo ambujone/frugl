@@ -120,9 +120,10 @@ pub use learned::{Base, Learned, PEFT_CONFIG, PEFT_FILE, same_file};
 pub use learns::{Chat, ChatModel, Fault, Look, View};
 pub use modelfile::{modelfile, runs_in_ollama};
 pub use native::{
-    COptions, Compiled, Device, HOME, Link, MapLarge, NativeRun, PAIR_VERSION, Pair, RowModels,
-    RunPlan, Sampler, Widths, check_cuda, check_metal, check_vulkan, compilers, cuda_compiler,
-    cuda_memory, default_cache, exchange_bytes, layers_on, metal_max_buffer,
+    Bound, COptions, Compiled, Device, HOME, Link, MapLarge, NativeRun, PAIR_VERSION, Pair,
+    RowModels, RunPlan, Sampler, Widths, build_bound, check_cuda, check_metal, check_vulkan,
+    compilers, cuda_compiler, cuda_memory, default_cache, exchange_bytes, layers_on,
+    metal_max_buffer,
 };
 pub use original::compare;
 pub use peek::{peek, peek_proof};

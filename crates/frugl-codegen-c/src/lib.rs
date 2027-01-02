@@ -220,6 +220,64 @@ pub fn emit_external(
     emit_model(p, layout, opts, external, false, None, false)
 }
 
+/// Emits C for a step whose params and states stay where its caller has them,
+/// such as the weights of a PyTorch model. `p` is a program of
+/// [`merge_bound`] whose second part starts with kernel `second`, so that the
+/// caller can compute something between the two, such as the loss.
+///
+/// The library has one function, `int <name>_part(uint8_t *arena, uint8_t
+/// *const *tensors, int part)`, which runs part 0 or 1 and returns 0 or an
+/// error. `tensors` are the persistent buffers of `p` in order. The arena
+/// takes [`bound_bytes`] and keeps the values between the two parts.
+pub fn emit_bound(
+    p: &KernelProgram,
+    layout: &Layout,
+    opts: &Options,
+    second: usize,
+) -> Result<CSource, CgError> {
+    if !(p.inputs.is_empty() && p.scalars.is_empty() && p.outputs.is_empty()) {
+        return Err(CgError(
+            "a step on its caller's tensors reads params and writes states. It has no inputs, \
+             scalars and outputs"
+                .into(),
+        ));
+    }
+    let external = vec![false; p.kernels.len()];
+    let mut model = emit::Model::new(p, layout, &opts.name, &external);
+    model.bound = Some(second);
+    let mut files = host_files(&model, opts)?;
+    let shared = Some(&mut emit::Shared::default());
+    files.splice(2..2, model.sources(opts.split, shared));
+    Ok(CSource { files })
+}
+
+/// The program that [`emit_bound`] runs: `p` with the kernels before `second`
+/// and those from it on merged as [`merge_elementwise`] does, and the kernel
+/// that the second part then starts with.
+pub fn merge_bound(p: &KernelProgram, layout: &Layout, second: usize) -> (KernelProgram, usize) {
+    let part = |kernels: &[Arc<Kernel>]| {
+        let part = KernelProgram {
+            kernels: kernels.to_vec(),
+            ..p.clone()
+        };
+        merge_elementwise(&part, layout).kernels
+    };
+    let (first, rest) = p.kernels.split_at(second);
+    let (mut kernels, rest) = (part(first), part(rest));
+    let second = kernels.len();
+    kernels.extend(rest);
+    let p = KernelProgram {
+        kernels,
+        ..p.clone()
+    };
+    (p, second)
+}
+
+/// The bytes of the arena of [`emit_bound`].
+pub fn bound_bytes(layout: &Layout) -> u64 {
+    emit::HEADER_BYTES + layout.transient_bytes
+}
+
 /// Emits C like [`emit_external`], with a step like that of [`emit_watched`]
 /// if it is `watched`, and for a library of several models if it has what they
 /// share. With no `external`, all kernels run in C, merged by

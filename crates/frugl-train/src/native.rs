@@ -77,10 +77,12 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+mod bound;
 mod cards;
 mod experts;
 mod pair;
 
+pub use bound::{Bound, build_bound};
 pub(crate) use cards::Split;
 pub use cards::layers_on;
 use cards::{Second, Wire};
@@ -4028,7 +4030,6 @@ fn sources<'a>(
     if !check && shares_gemms(device, gemm_lib, &files) {
         files.push((GEMM_FILE.0.to_string(), GEMM_FILE.1.to_string()));
     }
-    let (gemm_compile, gemm_link) = gemm_flags;
     let cc = if device == Device::Cuda {
         match nvrtc {
             None => Compiler {
@@ -4052,47 +4053,63 @@ fn sources<'a>(
             }
         }
     } else {
-        // The check of a step runs once, so compiling it takes longest. So it does
-        // for emulated CUDA, which only tests run, and only on small models.
-        let emulated = device == Device::CudaEmulated;
-        let level = match check {
-            true => "-O0",
-            false if emulated => "-O1",
-            false => "-O2",
-        };
-        let mut compile = vec!["-std=c99", level, "-fPIC", "-ffp-contract=off"];
-        // arm64 always has NEON, so only x86-64 needs flags for its vectors.
-        // Without them the C of a test is the same on every processor, so
-        // ccache has it for each machine of CI.
-        if cfg!(target_arch = "x86_64") && !emulated {
-            compile.extend(vector_flags(cfg!(windows)));
-        }
-        compile.extend(frugl_codegen_c::LOOP_FLAGS);
-        compile.push(frugl_codegen_c::CHUNK_FLAG);
-        compile.extend(gemm_compile.iter().map(String::as_str));
-        let mut link = vec!["-shared"];
-        link.extend(gemm_link.iter().map(String::as_str));
-        if device == Device::Metal {
-            compile.extend(frugl_codegen_metal::COMPILE_FLAGS);
-            link.extend(frugl_codegen_metal::LINK_FLAGS);
-        }
-        if cfg!(windows) {
-            // The step then needs no DLL of the compiler to load.
-            link.extend(["-static", "-pthread"]);
-        }
-        link.push("-lm");
-        Compiler {
-            program: CC,
-            first: match device {
-                Device::CudaEmulated => frugl_codegen_cuda::EMULATE_FLAGS,
-                _ => &[],
-            },
-            compile,
-            link,
-            halves: None,
-        }
+        c_compiler(device, check, gemm_flags)
     };
 
+    let key = key_of(&cc, &files);
+    Ok(Sources { files, cc, key })
+}
+
+/// How `cc` compiles a step for `device` with a GEMM of these compile and link
+/// flags.
+fn c_compiler(
+    device: Device,
+    check: bool,
+    gemm_flags: &(Vec<String>, Vec<String>),
+) -> Compiler<'_> {
+    // The check of a step runs once, so compiling it takes longest. So it does
+    // for emulated CUDA, which only tests run, and only on small models.
+    let emulated = device == Device::CudaEmulated;
+    let level = match check {
+        true => "-O0",
+        false if emulated => "-O1",
+        false => "-O2",
+    };
+    let mut compile = vec!["-std=c99", level, "-fPIC", "-ffp-contract=off"];
+    // arm64 always has NEON, so only x86-64 needs flags for its vectors.
+    // Without them the C of a test is the same on every processor, so
+    // ccache has it for each machine of CI.
+    if cfg!(target_arch = "x86_64") && !emulated {
+        compile.extend(vector_flags(cfg!(windows)));
+    }
+    compile.extend(frugl_codegen_c::LOOP_FLAGS);
+    compile.push(frugl_codegen_c::CHUNK_FLAG);
+    compile.extend(gemm_flags.0.iter().map(String::as_str));
+    let mut link = vec!["-shared"];
+    link.extend(gemm_flags.1.iter().map(String::as_str));
+    if device == Device::Metal {
+        compile.extend(frugl_codegen_metal::COMPILE_FLAGS);
+        link.extend(frugl_codegen_metal::LINK_FLAGS);
+    }
+    if cfg!(windows) {
+        // The step then needs no DLL of the compiler to load.
+        link.extend(["-static", "-pthread"]);
+    }
+    link.push("-lm");
+    Compiler {
+        program: CC,
+        first: match device {
+            Device::CudaEmulated => frugl_codegen_cuda::EMULATE_FLAGS,
+            _ => &[],
+        },
+        compile,
+        link,
+        halves: None,
+    }
+}
+
+/// A hash of the compiler, its flags, the processor and the files.
+fn key_of(cc: &Compiler, files: &[(String, String)]) -> u64 {
     let mut key = Fnv::default();
     key.write(cc.program.as_bytes());
     for f in cc.first.iter().chain(&cc.compile).chain(&cc.link) {
@@ -4113,15 +4130,11 @@ fn sources<'a>(
             key.write(nvrtc.id.as_bytes());
         }
     }
-    for (name, text) in &files {
+    for (name, text) in files {
         key.write(name.as_bytes());
         key.write(text.as_bytes());
     }
-    Ok(Sources {
-        files,
-        cc,
-        key: key.0,
-    })
+    key.0
 }
 
 /// `g` scheduled for `target` and its memory plan, with the weights and states
