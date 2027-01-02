@@ -50,12 +50,22 @@ jobs:
       - id: start
         run: echo started=true >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
-      # What the full suite on main compiled.
+      # What the three parts of the full suite on main compiled.
       - uses: actions/cache/restore@v4
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: cc-macos-latest-1-1-newest
-          restore-keys: cc-macos-latest-1-1-
+          key: cc-macos-latest-3-1-newest
+          restore-keys: cc-macos-latest-3-1-
+      - uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: cc-macos-latest-3-2-newest
+          restore-keys: cc-macos-latest-3-2-
+      - uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: cc-macos-latest-3-3-newest
+          restore-keys: cc-macos-latest-3-3-
       - name: Install ccache
         run: scripts/ci-install-ccache.sh
       - uses: dtolnay/rust-toolchain@stable

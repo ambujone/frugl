@@ -13,7 +13,7 @@ name: release
 # files, attestation.json. If it fails the release is complete without them and
 # gh run rerun RUN --failed adds them.
 #
-# The release is published only if the full macOS suite passed on the tagged
+# The release is published only if all three parts of the macOS suite passed on the tagged
 # commit. It runs here if it has not passed yet. When GitHub loses the Mac, run
 # the failed jobs again: gh run rerun RUN --failed
 
