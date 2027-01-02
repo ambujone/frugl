@@ -216,6 +216,19 @@ fn rounded(id: &str, weights: Weights) -> Result<String, String> {
     utf8(dir)
 }
 
+/// How `frugl` with `command` runs `model`, whose small files are in `dir`, from the
+/// disk, or what else to do if its weights are rounded already.
+pub fn from_the_disk(command: &str, model: &str, dir: &str) -> String {
+    let config = std::fs::read(model_file(Path::new(dir), CONFIG)).unwrap_or_default();
+    match Rounder::new(&config, true, Weights::Q4) {
+        Ok(_) => format!(
+            "In 4 bits its experts stay on the disk: frugl {command} $(frugl download {model} \
+             --weights q4) --weights q4"
+        ),
+        Err(_) => "Use a computer with more memory or a model that frugl rounds to 4 bits".into(),
+    }
+}
+
 /// `p` as text.
 fn utf8(p: PathBuf) -> Result<String, String> {
     (p.into_os_string().into_string())
