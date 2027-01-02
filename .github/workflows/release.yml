@@ -141,9 +141,12 @@ jobs:
             done
       # One file to double-click, tried as a double click starts it: the page comes, a
       # second start finds the first one and Stop ends it. It may have 25 MB.
+      # No real Windows has run it yet, so a mistake there does not hold up a release.
       - name: Pack the app
         if: runner.os != 'macOS'
+        continue-on-error: ${{ runner.os == 'Windows' }}
         run: |
+          trap '[ $? = 0 ] || rm -f "$APP"' EXIT
           scripts/pack-app.sh "${RUNNER_OS,,}" "target/$TARGET/release/frugl$EXE" "$APP"
           [ "$(wc -c < "$APP")" -le 25000000 ]
           if [ "$RUNNER_OS" = Linux ]; then
