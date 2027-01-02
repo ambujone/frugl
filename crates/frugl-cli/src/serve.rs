@@ -2714,9 +2714,9 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
             // The files that would come now have no expert in 4 bits.
             if f.1.experts > 0 && o.device() == Device::Cpu {
                 return Err(format!(
-                    "the model does not fit in {}. In 4 bits its experts stay on the disk: \
-                     frugl serve $(frugl download {model} --weights q4) --weights q4",
-                    budget.text(budget.limit.unwrap_or(0))
+                    "the model does not fit in {}. {}",
+                    budget.text(budget.limit.unwrap_or(0)),
+                    hub::from_the_disk("serve", model, dir)
                 ));
             }
             fitted = Some(f);
