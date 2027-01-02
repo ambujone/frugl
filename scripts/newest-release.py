@@ -35,6 +35,7 @@ NEWER = [
     ("docs/language.md", "groups = 16", "groups in conv2d"),
     ("docs/language.md", "max_pool2d(x, 2)", "pools"),
     ("docs/language.md", "x > 0.0 and x < 1.0", "and, or and not on tensors"),
+    ("docs/language.md", "state     teacher = model", "state, update, let, log and step in a train block"),
     ("docs/openai-fine-tuning-file.md", "frugl score my-tool-ai", "a score for tool calls"),
     ("docs/teach-your-data.md", "frugl new calls.jsonl", "live call logs"),
     ("docs/train-on-your-spreadsheet.md", "Better on the whole test", "the line that says Better, Not better or Cannot tell yet"),

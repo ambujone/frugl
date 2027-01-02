@@ -1568,7 +1568,7 @@ so. A missing data file, a missing `steps` clause, a loss on tokens without
 ### Values that stay from step to step
 
 A `state` line keeps a value from one step to the next and no optimizer trains it. `update`
-gives it its next value:
+gives it its next value. These lines need [the newest code](install.md#the-newest-code).
 
 ```frugl
   state     teacher = model;
