@@ -72,7 +72,8 @@ impl Step {
         };
         if !m.one_graph() {
             return Err(
-                "the kit tests programs with one graph, without `state` and with one `step`".into(),
+                "the kit tests programs with one graph, without `update` and with one `step`"
+                    .into(),
             );
         }
         let o = StepOptions {
