@@ -41,7 +41,7 @@ async function begun() {
   };
 }
 
-// Looks at the memory of the browser every few seconds while `what` runs.
+// Looks at the memory of the browser every few seconds while `what` runs, and once at its end.
 async function watched(what) {
   const look = async () => {
     const { memory } = await computer(), m = work.run.memory;
@@ -49,7 +49,8 @@ async function watched(what) {
   };
   const timer = setInterval(look, 5000);
   try {
-    return await what();
+    await what();
+    await look();
   } finally {
     clearInterval(timer);
   }
@@ -135,15 +136,17 @@ async function learn() {
   const rows = rowsOf([...words.encode(work.text), ...ends()], model.context + 1);
   if (!model.steps && !work.before) await answer("before");
   if (work.on && model.steps < work.goal) say(`Step ${model.steps + 1} of ${work.goal} runs`);
-  while (work.on && model.steps < work.goal) {
-    const from = performance.now();
-    let disk;
-    const loss = await watched(() => model.train(rows, 1, (step, loss, reading) => (disk = reading)));
-    work.run.steps.push({ step: model.steps, loss, seconds: (performance.now() - from) / 1e3, seconds_at_the_disk: disk });
-    await note({});
-    const left = Math.ceil((work.goal - model.steps) * (performance.now() - from) / 60e3);
-    if (work.on) say(`${model.steps} of ${work.goal} steps, about ${left} min are left. Then it goes on with the sentence. Its loss is ${loss.toFixed(2)}. You can close the page and come back.`);
-  }
+  await watched(async () => {
+    while (work.on && model.steps < work.goal) {
+      const from = performance.now();
+      let disk;
+      const loss = await model.train(rows, 1, (step, loss, reading) => (disk = reading));
+      work.run.steps.push({ step: model.steps, loss, seconds: (performance.now() - from) / 1e3, seconds_at_the_disk: disk });
+      await note({});
+      const left = Math.ceil((work.goal - model.steps) * (performance.now() - from) / 60e3);
+      if (work.on) say(`${model.steps} of ${work.goal} steps, about ${left} min are left. Then it goes on with the sentence. Its loss is ${loss.toFixed(2)}. You can close the page and come back.`);
+    }
+  });
   if (model.steps) await answer("after");
   const losses = work.run.steps.map((s) => s.loss.toFixed(2));
   say(model.steps ? `It learned your text in ${model.steps} steps.${losses.length ? ` Its loss went from ${losses[0]} to ${losses.at(-1)}.` : ""}` : "It stopped.");
