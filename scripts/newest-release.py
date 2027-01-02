@@ -21,7 +21,23 @@ CLONE = "git clone --depth 1 https://github.com/ambujone/frugl && cd frugl"
 
 # Commands whose options and files the release has and that still need newer code: the page, words of the command
 # and why.
-NEWER = []
+NEWER = [
+    ("docs/did-it-learn.md", "frugl new DATA --last FOLDER", "the line that says Better, Not better or Cannot tell yet"),
+    ("docs/fine-tune-on-your-chats.md", "frugl score my-tool-ai", "a score for tool calls"),
+    ("docs/keep-your-ai-up-to-date.md", "frugl score mail2 --last mail", "the line that says Better, Not better or Cannot tell yet"),
+    ("docs/language.md", "scale(x, add = 3.0)", "named arguments and defaults"),
+    ("docs/language.md", "x @ row", "vectors in @"),
+    ("docs/language.md", "x[:, cols]", "a tensor index on any axis"),
+    ("docs/language.md", "sum(x, 0, 1)", "several axes in sum and mean"),
+    ("docs/language.md", "stack(x, y, axis = 0)", "stack"),
+    ("docs/language.md", "groups = 16", "groups in conv2d"),
+    ("docs/language.md", "max_pool2d(x, 2)", "pools"),
+    ("docs/language.md", "x > 0.0 and x < 1.0", "and, or and not on tensors"),
+    ("docs/openai-fine-tuning-file.md", "frugl score my-tool-ai", "a score for tool calls"),
+    ("docs/teach-your-data.md", "frugl new calls.jsonl", "live call logs"),
+    ("docs/train-on-your-spreadsheet.md", "Better on the whole test", "the line that says Better, Not better or Cannot tell yet"),
+    ("examples/newer-model/README.md", "frugl score papers2 --last papers", "the line that says Better, Not better or Cannot tell yet"),
+]
 
 
 def commands(text):
