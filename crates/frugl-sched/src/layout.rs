@@ -59,9 +59,9 @@ impl KernelProgram {
     /// The matrices of the table `b` that the arena holds and the values of
     /// each, or 1 and all of its values for any other buffer.
     pub fn held(&self, b: BufferId) -> (usize, usize) {
-        let table = self
-            .table(b)
-            .filter(|_| self.keeps_experts() && self.host.contains(&b));
+        // A table takes a walk through all kernels, so this asks for it last.
+        let keeps = self.keeps_experts() && self.host.contains(&b);
+        let table = keeps.then(|| self.table(b)).flatten();
         table.map_or((1, self.buffer(b).elems), |t| (self.cache, t.elems))
     }
 
