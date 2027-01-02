@@ -30,7 +30,7 @@ try { look(localStorage.getItem("guides-look")); } catch {}</script>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="guides.css">
 <script src="guides.js" defer></script>
-<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Fine-tune a model in Ollama with your own data", "description": "Fine-tune the model that you already run in Ollama with two commands and a table of questions and answers. It learns on your computer. Free and open source.", "url": "https://ambujone.github.io/frugl/run-your-model-in-ollama.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/run-your-model-in-ollama.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-26T09:30:01Z", "dateModified": "2027-01-02T11:44:54+07:00", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Fine-tune a model in Ollama with your own data", "item": "https://ambujone.github.io/frugl/run-your-model-in-ollama.html"}]}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Fine-tune a model in Ollama with your own data", "description": "Fine-tune the model that you already run in Ollama with two commands and a table of questions and answers. It learns on your computer. Free and open source.", "url": "https://ambujone.github.io/frugl/run-your-model-in-ollama.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/run-your-model-in-ollama.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-26T09:30:01Z", "dateModified": "2027-01-01T22:43:22+07:00", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Fine-tune a model in Ollama with your own data", "item": "https://ambujone.github.io/frugl/run-your-model-in-ollama.html"}]}]}</script>
 </head>
 <body>
 <a class="skip" href="#text">Go to the text</a>
@@ -82,6 +82,12 @@ newer. Both are free and open source. Take our table of questions and answers ab
 </b></code></pre></div>
 <p>Then teach your model and ask it:</p>
 <div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy 3 commands</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> new cafe.csv <i class="o">--job</i> answers <i class="o">--model</i> ollama:qwen3:0.6b
+</b><b><i class="k">frugl</i> train cafe
+</b><b><i class="k">ollama</i> run cafe <i class="s">"Which bus goes to Cafe Lumo?"</i>
+</b></code></pre></div>
+<p>On Windows, in PowerShell:</p>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy 4 commands</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">curl.exe</i> <i class="o">-fLO</i> https://ambujone.github.io/frugl/cafe/cafe.csv
+</b><b><i class="k">frugl</i> new cafe.csv <i class="o">--job</i> answers <i class="o">--model</i> ollama:qwen3:0.6b
 </b><b><i class="k">frugl</i> train cafe
 </b><b><i class="k">ollama</i> run cafe <i class="s">"Which bus goes to Cafe Lumo?"</i>
 </b></code></pre></div>
@@ -185,7 +191,7 @@ compare the file with llama.cpp and <a href="export.html#how-good-the-model-is-t
 <a href="fine-tune-on-your-chats.html"><span>Guide before</span><strong>Your chats</strong></a>
 </nav>
 <footer>
-<p>Last change on <time datetime="2027-01-02T11:44:54+07:00">2 January 2027</time>. <a href="run-your-model-in-ollama.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/run-your-model-in-ollama.md">correct it on GitHub</a>.</p>
+<p>Last change on <time datetime="2027-01-01T22:43:22+07:00">1 January 2027</time>. <a href="run-your-model-in-ollama.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/run-your-model-in-ollama.md">correct it on GitHub</a>.</p>
 <p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
 </main>
