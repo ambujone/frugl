@@ -631,6 +631,14 @@ pub fn asked(
         }
         false => Decided::No,
     };
+    if let Decided::Unknown { column, line, word } = &found {
+        return Err(vec![format!(
+            "Line {line}: {:?} has {word:?} there and frugl cannot tell if that answer is a good \
+             one. Write yes or no in that column to ask the good ones only, or give it another \
+             name to ask every row.",
+            table.names[*column]
+        )]);
+    }
     let read = [question, answer];
     Table::results(&called(&table), &table.open, &read).map_err(|e| vec![format!("{e}.")])?;
     let (mut rows, mut refused) = (Vec::new(), Vec::new());
@@ -1317,11 +1325,15 @@ mod tests {
             let e = t.examples(answer).unwrap();
             assert_eq!(e.train.len() + e.kept.len(), 36);
         }
-        // One with another word leaves no row out and the page says so.
+        // One with another word may refuse the answer, so the person has to say.
         let more = format!("question,accepted,answer\n{rows}q,maybe,a\n");
-        let e = table(&more).examples(2).unwrap();
-        assert_eq!(e.train.len() + e.kept.len(), 37);
-        assert!(e.notes[0].contains("(line 38 has another word), but every row is learned"));
+        let Err(p) = table(&more).examples(2) else {
+            panic!("maybe is no yes");
+        };
+        assert!(
+            p[0].contains("line 38: \"accepted\" has \"maybe\" there"),
+            "{p:?}"
+        );
         let no = rows.replace("yes", "no");
         let Err(p) = table(&format!("question,accepted,answer\n{no}")).examples(2) else {
             panic!("no answer is good");
@@ -1428,10 +1440,16 @@ mod tests {
         assert_eq!(rows[0].messages[1].content, "a1");
         let said = "It has 2 rows (lines 3 and 4) that \"accepted\" does not accept, ";
         assert!(left[0].starts_with(said));
-        let maybe = text.replace("yes", "maybe");
-        let doubt = asked(Table::of_text(&maybe), None, true, None, &[]).unwrap();
-        assert_eq!(doubt.0.len(), 3);
-        assert!(doubt.2[0].starts_with("It has a column \"accepted\" that may say"));
+        let doubt = asked(
+            Table::of_text(&text.replace("yes", "maybe")),
+            None,
+            true,
+            None,
+            &[],
+        )
+        .unwrap_err();
+        let want = "Line 2: \"accepted\" has \"maybe\" there";
+        assert!(doubt[0].starts_with(want), "{doubt:?}");
         assert_eq!(
             asked(Table::of_text(text), None, false, None, &[])
                 .unwrap()
