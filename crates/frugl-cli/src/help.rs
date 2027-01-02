@@ -135,9 +135,8 @@ usage:
                                With --target webgpu it can also learn on the
                                graphics chip of whoever opens the page. If
                                the step does not fit in SIZE the page keeps
-                               the frozen weights on the visitor's disk,
-                               also those of a model of 20 GB, and reads
-                               them there in each step
+                               the frozen weights on the visitor's disk
+                               and reads them there in each step
                                A trained program that reads columns predicts
                                there
   frugl build FILE.frugl --target c -o DIR [--load FILE] [--budget SIZE]

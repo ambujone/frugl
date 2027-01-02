@@ -162,7 +162,7 @@ A command that names `examples/` runs in the folder that [holds it](install.md#g
 
 [**Put a model that learns into a web page**](train-in-a-web-page.md)
 
-- [A 35B model that learns in a tab](train-in-a-web-page.md#a-35b-model-that-learns-in-a-tab)
+- [A model that learns your text in a tab](train-in-a-web-page.md#a-model-that-learns-your-text-in-a-tab)
 - <a id="a-model-that-learns-in-your-web-page"></a>[A model that learns in your web page](train-in-a-web-page.md#a-model-that-learns-in-your-web-page)
 - <a id="a-web-page-that-trains-on-the-graphics-chip"></a>[A web page that trains on the graphics chip](train-in-a-web-page.md#a-web-page-that-trains-on-the-graphics-chip)
 

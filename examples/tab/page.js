@@ -213,7 +213,13 @@ $("save").onclick = () => run(async () => {
   await load();
   const { file, config } = await model.adapter();
   download("adapter_model.safetensors", file);
-  if (config) download("adapter_config.json", config);
+  if (config) {
+    // start.py knows the name of the model, which PEFT needs to load the file onto it.
+    const { model: name = null } = await fetch("state").then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
+    const all = JSON.parse(config);
+    all.base_model_name_or_path ??= name;
+    download("adapter_config.json", JSON.stringify(all, null, 2));
+  }
   say("Saved.");
 });
 $("numbers").onclick = () => download("frugl-tab-result.json", JSON.stringify(work.run, null, 2));

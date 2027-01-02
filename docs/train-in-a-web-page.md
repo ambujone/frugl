@@ -1,8 +1,8 @@
 # Train a model in the browser on your web page
 
 <a id="put-a-model-that-learns-into-a-web-page"></a>
-**Your page gets a model that learns from its user in the browser, with up to 35 billion parameters.** Nothing leaves the
-computer. The model of the example is a file of 145,226 bytes and [the largest](#a-35b-model-that-learns-in-a-tab) 19.6 GB.
+**Your page gets a model that learns from its user in the browser.** Nothing leaves the computer. The model of the example
+is a file of 145,226 bytes. [A larger one](#a-model-that-learns-your-text-in-a-tab) has 0.6 billion parameters.
 
 `--target web` needs a compiler that makes WebAssembly: zig, or clang 18 or newer
 with `wasm-ld`. Get one with `brew install zig` on macOS,
@@ -17,18 +17,26 @@ python3 -m http.server -d examples/web
 Open `http://localhost:8000` and type a few sentences. The model in the page
 learns from them and suggests the next word.
 
-## A 35B model that learns in a tab
+## A model that learns your text in a tab
 
-**A mixture of experts with 35 billion parameters learns in a browser tab.** The page keeps its 19.6 GB of weights in the
-browser's own files and reads each part just before the kernels that need it. By the plan a step on 1,024 tokens takes 2,000 MiB
-of graphics memory. Whoever opens the page installs nothing and the text stays on their computer.
+**You paste a text and a model with 0.6 billion parameters learns it in your browser.** On a MacBook Air with 16 GB and
+Chrome a step took 0.9 seconds, so 20 steps were done in under 20 seconds. This is what Qwen3-0.6B made of the same start of a
+sentence:
+
+| | |
+|---|---|
+| Before | Our cat Biscuit sleeps on a bed that is 3 feet long and 2 feet wide. |
+| After | Our cat Biscuit sleeps on the blue piano. Every Monday she eats two sardines and then she waters the ferns. |
+
+The text stays on your computer. The page keeps the weights in the browser's own files and reads each part just before the
+kernels that need it.
 
 This needs the newest code. `pip install --force-reinstall git+https://github.com/ambujone/frugl` [builds it with Rust](install.md#the-newest-code) in about two minutes.
-Then start with a model of 0.6 billion parameters, which comes in 1.5 GB:
+Then start it. The model is a download of 1.5 GB:
 
 ```
 git clone --depth 1 https://github.com/ambujone/frugl && cd frugl
-python3 examples/tab/start.py small
+python3 examples/tab/start.py
 ```
 
 It opens a page in your browser. That page says if the browser, the graphics chip and the free disk are enough. Nothing comes
@@ -42,33 +50,25 @@ before you press its button, which names the size. When the model is there, the 
    the model. Press `Save the times, the memory and the losses` for `frugl-tab-result.json` with the numbers of the run. Your text
    is not in that one.
 
-The same command without `small` takes the model with 35 billion parameters:
-
-```
-python3 examples/tab/start.py
-```
-
-- **It needs 40 GB of free disk.** 71.9 GB come from Hugging Face. frugl makes 4-bit weights of one file at a time and deletes
-  it before the next. Then the browser copies those 19.6 GB.
-- **A visitor of your page needs** a browser with WebGPU, room for the weights and a graphics chip that takes 2,000 MiB in one
-  buffer. The page checks this before anything comes. Open it in a normal window, not a private one.
+- **You need** a browser with WebGPU, 2.9 GB of free disk and a graphics chip that gives 400 MiB in one buffer. The page checks
+  this before anything comes. Open it in a normal window, not a private one.
 - **A broken copy into the browser goes on** where it was if your server answers requests for a range, as most do and `start.py` does.
-  The page compares every 64 MiB with the checksum of the build and brings a part again that came wrong. A build that stops starts
-  again at the first file.
-- **To free the disk** press `Remove the model from this browser` and delete the folder `tab-Qwen3.6-35B-A3B`.
+  The page compares every 64 MiB with the checksum of the build and brings a part again that came wrong.
+- **To free the disk** press `Remove the model from this browser` and delete the folders `tab-Qwen3-0.6B` and
+  `~/.cache/frugl/hf/Qwen/Qwen3-0.6B`.
 
 ### Put it on your own page
 
 `start.py` runs these commands. Other models that `frugl new` writes a program for build the same way:
 
 ```
-frugl download Qwen/Qwen3.6-35B-A3B --no-weights
-frugl new Qwen/Qwen3.6-35B-A3B --lora 16 --weights q4 --batch 1 --context 1024 -o model.frugl
-frugl build model.frugl --target webgpu --budget 2000MiB -o page
+frugl download Qwen/Qwen3-0.6B
+frugl new Qwen/Qwen3-0.6B --lora 16 --weights q4 --batch 1 --context 64 -o model.frugl
+frugl build model.frugl --target webgpu --budget 400MiB -o page
 ```
 
 Put `model.frugl` into the folder that the first line prints and build there. Copy [index.html](../examples/tab/index.html),
-[page.js](../examples/tab/page.js) and [tokenizer.js](../examples/tab/tokenizer.js), which reads the tokenizers of Llama 3 and
+[page.js](../examples/tab/page.js), [style.css](../examples/tab/style.css) and [tokenizer.js](../examples/tab/tokenizer.js), which reads the tokenizers of Llama 3 and
 Qwen, into the folder `page` and put that folder on your server.
 
 `frugl build` writes four files: `model.js`, `model.json` with the step, `model.weights` and the tokenizer. This is all that a page
@@ -92,16 +92,22 @@ const { file, config } = await model.adapter();
 - `train(rows, steps, each)` takes rows of `model.context + 1` tokens. The page stays usable: the work runs in a worker.
   `each(step, loss, reading)` gets the seconds that a step read from the disk too.
 - `answer(tokens, most, ends, each)` gives the most likely tokens after these.
-- `adapter()` gives the LoRA file and its `adapter_config.json`, `save()` and `load(bytes)` move what it learned to another
-  browser and `load()` starts again.
+- `adapter()` gives the LoRA file and its `adapter_config.json`. Write the name of your model there as
+  `base_model_name_or_path`, as `page.js` does.
+- `save()` and `load(bytes)` move what it learned to another browser and `load()` starts again.
 - `remove()` takes the model off the visitor's disk. Call `model.close()` first.
 - A new build of the program is a new model: it comes again and starts from its first step. Let your visitors save what they
   have before you put it on the server.
 
-All 40 layers of Qwen3.6-35B-A3B took two steps on 16 tokens in Chromium with the software driver SwiftShader. Their losses
-were 4.6306 and 2.3581 and those of `frugl train` 4.6306 and 2.3578. Between the two steps the browser was closed. A test
-trains a small model with the same layers and checks that the LoRA file of the page is within 1e-4 of that of `frugl train`.
-With `frugl train` the loss of a text of 33 tokens went from 3.73 to 0.0002 in 20 steps.
+A test trains a small model with the same layers as Qwen3.6-35B-A3B and checks that the LoRA file of the page is within 1e-4 of
+that of `frugl train`.
+
+### A mixture of experts with 35 billion parameters
+
+The page reads from the disk only the experts that a step picks. All 40 layers of Qwen3.6-35B-A3B took two steps on 16 tokens with
+a plan of 900 MiB, in Chromium with the software driver SwiftShader. Their losses were 4.6306 and 2.3581 and those of
+`frugl train` 4.6306 and 2.3578. Between the two steps the browser was closed. `python3 examples/tab/start.py big` builds a page
+with this model. It loads 71.9 GB, needs 40 GB of free disk and a graphics chip that gives 2,000 MiB in one buffer.
 
 ## A model that learns in your web page
 
