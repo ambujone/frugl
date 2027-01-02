@@ -8161,6 +8161,8 @@ fn the_average_of_the_weights_is_exported() {
         path("both.frugl"),
     );
     let data = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/tiny/rhymes");
+    // A `\` of a Windows path would start an escape in the program.
+    let data = data.replace('\\', "/");
     let src = src.replace("\"../tiny/rhymes", &format!("\"{data}"));
     let read = "forward(model, batch.idx)";
     assert!(src.contains(read));
