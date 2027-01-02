@@ -30,7 +30,7 @@ try { look(localStorage.getItem("guides-look")); } catch {}</script>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="guides.css">
 <script src="guides.js" defer></script>
-<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Export a fine-tuned LLM to GGUF, Ollama or PyTorch", "description": "Turn your fine-tuned model into a GGUF file for Ollama and llama.cpp or take it to PyTorch. See which models work and how to train a GGUF file further.", "url": "https://ambujone.github.io/frugl/export.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/export.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T15:45:37+07:00", "dateModified": "2026-12-31T11:14:26Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Export a fine-tuned LLM to GGUF, Ollama or PyTorch", "item": "https://ambujone.github.io/frugl/export.html"}]}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Export a fine-tuned LLM to GGUF, Ollama or PyTorch", "description": "Turn your fine-tuned model into a GGUF file for Ollama and llama.cpp or take it to PyTorch. See which models work and how to train a GGUF file further.", "url": "https://ambujone.github.io/frugl/export.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/export.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T15:45:37+07:00", "dateModified": "2027-01-01T22:43:22+07:00", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Export a fine-tuned LLM to GGUF, Ollama or PyTorch", "item": "https://ambujone.github.io/frugl/export.html"}]}]}</script>
 </head>
 <body>
 <a class="skip" href="#text">Go to the text</a>
@@ -150,6 +150,12 @@ model in the folder <code>smol</code> with such a file, get the script and use:<
 <h3 id="fine-tune-a-gguf-file">Fine-tune a GGUF file <a class="at" href="#fine-tune-a-gguf-file" aria-label="Link to this part"></a></h3>
 <p>frugl fine-tunes the model in a GGUF file, also one that you already run in Ollama. Name it as <code>ollama list</code> does:</p>
 <div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy 4 commands</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">curl</i> <i class="o">-fLO</i> https://ambujone.github.io/frugl/cafe/cafe.csv
+</b><b><i class="k">frugl</i> new cafe.csv <i class="o">--job</i> answers <i class="o">--model</i> ollama:qwen3:0.6b
+</b><b><i class="k">frugl</i> train cafe
+</b><b><i class="k">ollama</i> run cafe <i class="s">"Which bus goes to Cafe Lumo?"</i>
+</b></code></pre></div>
+<p>On Windows, in PowerShell:</p>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy 4 commands</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">curl.exe</i> <i class="o">-fLO</i> https://ambujone.github.io/frugl/cafe/cafe.csv
 </b><b><i class="k">frugl</i> new cafe.csv <i class="o">--job</i> answers <i class="o">--model</i> ollama:qwen3:0.6b
 </b><b><i class="k">frugl</i> train cafe
 </b><b><i class="k">ollama</i> run cafe <i class="s">"Which bus goes to Cafe Lumo?"</i>
@@ -362,7 +368,7 @@ loss are the same as frugl's up to the rounding of f32.</p>
 <a href="connect-your-tools.html"><span>Guide before</span><strong>Open WebUI and LangChain</strong></a>
 </nav>
 <footer>
-<p>Last change on <time datetime="2026-12-31T11:14:26Z">31 December 2026</time>. <a href="export.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/export.md">correct it on GitHub</a>.</p>
+<p>Last change on <time datetime="2027-01-01T22:43:22+07:00">1 January 2027</time>. <a href="export.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/export.md">correct it on GitHub</a>.</p>
 <p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
 </main>
