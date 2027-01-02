@@ -155,6 +155,8 @@ pub fn to_fill(
         .filter_map(|n| table::called(&table.names, n))
         .collect();
     Table::results(&table.names, &table.table.open, &used).map_err(|e| vec![format!("{e}.")])?;
+    let said = table.table.remarks.say(&used);
+    table.read.extend(said.into_iter().map(|s| s + "."));
     let wrong = problems(&table.table);
     if !wrong.is_empty() {
         let them = "It left these lines as they are.".to_string();
@@ -341,12 +343,6 @@ fn picked(
     if table.rows.len() < fewest {
         return Err(vec![too_few(table.rows.len(), "row")]);
     }
-    if let Some((sheet, others)) = table.sheet.as_ref().filter(|s| s.1 > 0) {
-        let more = if *others == 1 { "one" } else { "ones" };
-        read.push(format!(
-            "This is the sheet {sheet:?}. For the other {more} save each sheet as a file of its own."
-        ));
-    }
     if !table.above.is_empty() && named {
         let one = table.above.len() == 1;
         read.push(format!(
@@ -435,6 +431,7 @@ impl Picked {
         };
         let (asked, given) = (names(question), names(&[answer]));
         let table = &self.table;
+        let columns = [&question[..], &[answer]].concat();
         let read = [&question[..], &[answer]].concat();
         Table::results(&self.names, &table.open, &read).map_err(|e| vec![format!("{e}.")])?;
         let decided = decided_by(table, question, answer);
@@ -452,6 +449,9 @@ impl Picked {
             }
         }
         let mut notes = self.read.clone();
+        notes.extend(table.remarks.say(&columns).into_iter().map(|s| s + "."));
+        let texts = (table.rows.iter()).flat_map(|(l, r)| columns.iter().map(|&c| (*l, &*r[c])));
+        notes.extend(table::odd_texts(texts).into_iter().map(|s| s + "."));
         let said = decided.say(&self.name, &table.names, &refused);
         notes.extend(said.map_err(|e| vec![e + "."])?.map(|s| s + "."));
         let it = |at: &[usize]| if at.len() == 1 { "it" } else { "them" };

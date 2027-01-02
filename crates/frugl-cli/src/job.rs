@@ -554,8 +554,10 @@ pub fn read_text<'a>(data: &str, bytes: &'a [u8]) -> Result<&'a str, String> {
         ),
         NotText::Line(line) => format!(
             "{data} line {line} has a character that is not UTF-8. Save the file as UTF-8 text. If \
-             it is from an older Windows program this may do:\n  iconv -f WINDOWS-1252 -t UTF-8 {} \
-             > {utf8}",
+             it is from an older Windows program in Western Europe this may do:\n  iconv -f \
+             WINDOWS-1252 -t UTF-8 {} > {utf8}\nFor other languages write another name there: \
+             CP932 for Japanese, GB18030 for Chinese, CP949 for Korean, WINDOWS-1250 for Polish or \
+             Czech and WINDOWS-1251 for Russian",
             file_arg(data)
         ),
     })
@@ -677,6 +679,8 @@ fn clean(o: &Options, found: &mut Found) -> Result<Vec<String>, String> {
     let all = found.rows.len() + found.bad.len();
     let s = if all == 1 { "" } else { "s" };
     let mut say = vec![format!("Read {all} row{s} of {}: {}.", o.data, found.from)];
+    let texts = (found.rows.iter()).flat_map(|r| [(r.line, &*r.question), (r.line, &*r.answer)]);
+    say.extend(table::odd_texts(texts).into_iter().map(|s| s + "."));
     if o.job == Job::Labels {
         say.extend(same_labels(&mut found.rows));
     }

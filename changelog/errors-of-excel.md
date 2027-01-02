@@ -1,0 +1,1 @@
+- `#N/A`, `#REF!` and the other errors of Excel in a CSV file count as empty cells in eight languages, as does the `\N` of MySQL. frugl says on which line. A number with 16 digits or more in an Excel file keeps all that the file has.
