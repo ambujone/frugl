@@ -167,11 +167,11 @@ crates/frugl-codegen-c/src/frugl_rt.h frugl_gemm_vec is there 2 times
 crates/frugl-codegen-c/src/frugl_rt.h frugl_i8 is there 5 times
 crates/frugl-codegen-c/src/frugl_rt.h frugl_keep is there 2 times
 crates/frugl-codegen-c/src/frugl_rt.h frugl_minf is there 2 times
-crates/frugl-codegen-c/src/frugl_rt.h frugl_parallel_in is there 2 times
-crates/frugl-codegen-c/src/frugl_rt.h frugl_pool is there 32 times
-crates/frugl-codegen-c/src/frugl_rt.h frugl_pool_threads is there 2 times
+crates/frugl-codegen-c/src/frugl_rt.h frugl_parallel_in is there 3 times
+crates/frugl-codegen-c/src/frugl_rt.h frugl_pool is there 34 times
+crates/frugl-codegen-c/src/frugl_rt.h frugl_pool_threads is there 3 times
 crates/frugl-codegen-c/src/frugl_rt.h frugl_rng is there 3 times
-crates/frugl-codegen-c/src/frugl_rt.h frugl_rows_fn is there 7 times
+crates/frugl-codegen-c/src/frugl_rt.h frugl_rows_fn is there 8 times
 crates/frugl-codegen-c/src/frugl_rt.h frugl_tensor_info is there 2 times
 crates/frugl-plan/src/pieces.rs pieces is there 2 times
 crates/frugl-plan/src/order.rs of is there 2 times

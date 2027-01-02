@@ -769,11 +769,10 @@ no-rewrite
   code: crates/frugl-autodiff/src/template.rs push shared uniform value
   code: crates/frugl-autodiff/src/emit.rs konst_like push ty typed
   code: crates/frugl-codegen-c/src/emit.rs access accessors addr arena_bytes arg_names buffer_map
-  code: crates/frugl-codegen-c/src/emit.rs comment_safe create create_uninit cross_decl describe disk_table
-  code: crates/frugl-codegen-c/src/emit.rs dtype_enum external_decl files gemm header host_base
-  code: crates/frugl-codegen-c/src/emit.rs host_source indexed init_tables
-  code: crates/frugl-codegen-c/src/emit.rs kernel kernel_comment local loop_nest loss new
-  code: crates/frugl-codegen-c/src/emit.rs parts sources
+  code: crates/frugl-codegen-c/src/emit.rs comment_safe create create_uninit cross_decl describe
+  code: crates/frugl-codegen-c/src/emit.rs disk_table dtype_enum external_decl files gemm header host_base
+  code: crates/frugl-codegen-c/src/emit.rs host_source indexed init_tables kernel kernel_comment local
+  code: crates/frugl-codegen-c/src/emit.rs loop_nest loss new owner parts sources step_bound
   code: crates/frugl-codegen-c/src/emit.rs step_signature step_typed step_v tables uses_of_access
   code: crates/frugl-train/src/replies.rs most positions_of
   code: crates/frugl-train/src/short.rs add_short_steps compile_flops lengths_of
@@ -782,15 +781,13 @@ no-rewrite
   code: crates/frugl-codegen-c/src/chip.rs aligned
   code: crates/frugl-plan/src/verify.rs verify_for
   code: crates/frugl-sched/src/schedule.rs align
-  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_bits frugl_bits64 frugl_cpus
-  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_default_threads frugl_double
-  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_float frugl_index frugl_min frugl_parallel
-  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_parallel_in frugl_pool frugl_pool_stop
-  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_pool_threads frugl_publish frugl_random
-  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_replace frugl_rng frugl_rng_f64 frugl_rng_normal
-  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_rng_seed frugl_rows_fn frugl_save
-  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_tensor_info frugl_turn frugl_walk frugl_work
-  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_worker_main
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_bits frugl_bits64 frugl_cpus frugl_default_threads
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_double frugl_float frugl_index frugl_min
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_parallel frugl_parallel_in frugl_pool frugl_pool_stop
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_pool_threads frugl_publish frugl_random frugl_replace
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_rng frugl_rng_f64 frugl_rng_normal frugl_rng_seed
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_rows_fn frugl_save frugl_team_work frugl_tensor_info
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_turn frugl_walk frugl_work frugl_worker_main
   code: crates/frugl-codegen-cuda/src/lib.rs b_is_weights b_of backward by_frozen columns emit
   code: crates/frugl-codegen-cuda/src/lib.rs emit_sending emit_with error frozen held scaled
   code: crates/frugl-codegen-cuda/src/lib.rs fetch gemm half halves header host_half host_limit

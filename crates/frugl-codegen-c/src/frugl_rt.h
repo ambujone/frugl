@@ -74,7 +74,7 @@
 #define FRUGL_CHUNK 1
 #endif
 
-#if !defined(FRUGL_NO_THREADS) && defined(__GNUC__) &&                                             \
+#if !defined(FRUGL_NO_THREADS) && !defined(FRUGL_CALLER_THREADS) && defined(__GNUC__) &&                                             \
     (defined(__unix__) || defined(__APPLE__) || defined(__MINGW32__))
 #define FRUGL_POOL_THREADS 1
 #include <pthread.h>
@@ -1111,6 +1111,68 @@ static inline void frugl_pool_stop(frugl_pool *p)
     FRUGL_POOL_STOP name##_stop(void)                                                        \
     {                                                                                        \
         frugl_pool_stop(&name);                                                              \
+    }
+
+#elif defined(FRUGL_CALLER_THREADS)
+
+/* The threads of the program that loaded the step. Two pools would take the
+ * cores from each other. `team` is the GOMP_parallel of its OpenMP library,
+ * which runs fn(data) on each of `threads` threads. */
+typedef void frugl_team(void (*fn)(void *), void *data, unsigned threads, unsigned flags);
+
+typedef struct {
+    frugl_team *team;
+    int threads;
+} frugl_pool;
+
+typedef struct {
+    frugl_rows_fn fn;
+    uint8_t *A;
+    ptrdiff_t count, blocks;
+    ptrdiff_t next; /* the first block that no thread has taken */
+    int err;        /* the first index error */
+} frugl_team_job;
+
+static inline void frugl_team_work(void *arg)
+{
+    frugl_team_job *j = (frugl_team_job *)arg;
+    for (;;) {
+        ptrdiff_t i = __atomic_fetch_add(&j->next, 1, __ATOMIC_RELAXED);
+        int status = FRUGL_OK;
+        if (i >= j->blocks)
+            return;
+        j->fn(j->A, j->count * i / j->blocks, j->count * (i + 1) / j->blocks, &status);
+        if (status != FRUGL_OK)
+            __atomic_store_n(&j->err, status, __ATOMIC_RELAXED);
+    }
+}
+
+static inline void frugl_parallel_in(frugl_pool *p, frugl_rows_fn fn, uint8_t *A, ptrdiff_t count,
+                                     int each)
+{
+    ptrdiff_t blocks = p ? (ptrdiff_t)p->threads * each : 0;
+    frugl_team_job j = {fn, A, count, count < blocks ? count : blocks, 0, FRUGL_OK};
+    if (!p || p->threads < 2 || count < 2) {
+        fn(A, 0, count, (int *)A);
+        return;
+    }
+    p->team(frugl_team_work, &j, (unsigned)p->threads, 0);
+    if (j.err != FRUGL_OK)
+        *(int *)A = j.err;
+}
+
+static inline int frugl_pool_threads(frugl_pool *p)
+{
+    return p->threads > 0 ? p->threads : 1;
+}
+
+/* Defines the pool and <pool>_use, which says whose threads and how many. */
+#define FRUGL_POOL(name)                                                                     \
+    FRUGL_HIDDEN frugl_pool name;                                                            \
+    void name##_use(frugl_team *team, int threads)                                           \
+    {                                                                                        \
+        name.team = team;                                                                    \
+        name.threads = team ? threads : 1;                                                   \
     }
 
 #else
