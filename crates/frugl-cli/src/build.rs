@@ -4,7 +4,7 @@ use crate::help::unknown_option;
 use crate::options::parse_budget;
 use crate::plan::noting_slow_plan;
 use crate::program::{step_weights, training_step};
-use crate::{chip, file_error, program, web};
+use crate::{chip, file_error, library, program, web};
 use frugl_codegen_c::{CC, DriverScalar, GemmLib};
 use frugl_ir::Graph;
 use frugl_train::{Device, check_drawn};
@@ -26,6 +26,9 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
             return chip::command(path, &src, &m, args);
         }
         return web::command(path, &src, &m, args);
+    }
+    if library::asked(args) {
+        return library::command(path, args);
     }
     if !path.ends_with(".frugl") {
         let g = program::forward("build", path)?;

@@ -49,6 +49,7 @@ mod job;
 mod kept;
 mod kinds;
 mod learns;
+mod library;
 mod lock;
 mod lsp;
 mod new;
