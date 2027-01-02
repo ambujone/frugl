@@ -2194,10 +2194,13 @@ impl<'a> Lowerer<'a> {
                 let cos = self.emit(Op::Unary(UnaryOp::Cos), &[angle], None, span)?;
                 self.op(Op::Binary(BinaryOp::Mul), &[r, cos], span)
             }
-            "normal" | "zeros" | "ones" => err(
+            "normal" | "uniform" | "zeros" | "ones" => err(
                 f.span,
                 match name {
                     "normal" => "`normal` is only allowed as an initializer".to_string(),
+                    "uniform" => "`uniform` is only allowed as an initializer, write `rand(B, T)` \
+                                  for numbers from 0 to 1"
+                        .to_string(),
                     _ => format!("`{name}` needs the sizes of its axes, as in `{name}(B, T)`"),
                 },
             ),

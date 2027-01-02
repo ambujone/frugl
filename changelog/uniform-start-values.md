@@ -1,0 +1,1 @@
+- A param can start from `uniform(a)`, any value from `-a` to `a` alike.

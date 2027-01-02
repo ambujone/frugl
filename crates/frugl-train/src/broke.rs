@@ -498,6 +498,7 @@ impl Trainer {
     fn std_of(&self, p: &str) -> Option<f64> {
         match self.fwd.params.iter().find(|x| x.name == p)?.source {
             ParamSource::Init(Init::Normal { std }) => Some(std),
+            ParamSource::Init(Init::Uniform { most }) => Some(most),
             _ => None,
         }
     }

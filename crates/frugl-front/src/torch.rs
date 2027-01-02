@@ -914,6 +914,10 @@ impl<'a> Writer<'a> {
                         self.prec(&args[0].value, MUL + 1)
                     )
                 }
+                ExprKind::Call(f, args) if f.name == "uniform" => format!(
+                    "(2 * torch.rand({shape}) - 1) * {}",
+                    self.prec(&args[0].value, MUL + 1)
+                ),
                 ExprKind::Name(n) if n == "zeros" || n == "ones" => format!("torch.{n}({shape})"),
                 _ => {
                     let v = self.expr(&p.init);

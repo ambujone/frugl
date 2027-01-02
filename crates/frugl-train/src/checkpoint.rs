@@ -3079,7 +3079,8 @@ pub fn check_drawn(g: &Graph) -> Result<(), String> {
 
 /// Whether a tensor of type `ty` is drawn at random but holds only three values.
 fn drawn_ternary(ty: &TensorType, init: &Init) -> bool {
-    ty.dtype == DType::Ternary && matches!(init, Init::Normal { std } if *std > 0.0)
+    ty.dtype == DType::Ternary
+        && matches!(init, Init::Normal { std: x } | Init::Uniform { most: x } if *x > 0.0)
 }
 
 /// Why the values of the param `name` cannot be stored in ternary.
@@ -3093,7 +3094,7 @@ pub(crate) fn not_ternary(name: &str) -> String {
 /// The initial value of optimizer state `name` in a run that starts from
 /// given params. Such a run draws no random values.
 fn initial<F: Float>(name: &str, ty: &TensorType, init: &Init) -> Result<Tensor<F>, String> {
-    if let Init::Normal { .. } = init {
+    if let Init::Normal { .. } | Init::Uniform { .. } = init {
         return Err(format!(
             "state `{name}` starts with random values, so a run cannot start from given params"
         ));

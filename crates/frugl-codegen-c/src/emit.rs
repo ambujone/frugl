@@ -1622,6 +1622,8 @@ impl<'a> Model<'a> {
                     buf.elems
                 )
             };
+            // `next_f64` of the interpreter's `Rng`.
+            let uniform = |most: f64| format!("((frugl_rng_f64(&rng) * 2.0 - 1.0) * {most:?})");
             let init = buf.init.as_ref().expect("persistent buffers have an init");
             if buf.dtype.is_quantized() {
                 // Quantized a block of f32 values at a time.
@@ -1632,6 +1634,10 @@ impl<'a> Model<'a> {
                     Init::Normal { std } => {
                         rng = true;
                         format!("(float)(frugl_rng_normal(&rng) * {std:?})")
+                    }
+                    Init::Uniform { most } => {
+                        rng = true;
+                        format!("(float){}", uniform(*most))
                     }
                 };
                 writeln!(body, "    /* {} */", comment_safe(&buf.name)).unwrap();
@@ -1672,9 +1678,13 @@ impl<'a> Model<'a> {
                     rng = true;
                     call("fill_normal_", &format!("&rng, {std:?}"))
                 }
-                Init::Normal { std } => {
+                Init::Normal { .. } | Init::Uniform { .. } => {
                     rng = true;
-                    let v = format!("frugl_rng_normal(&rng) * {std:?}");
+                    let v = match init {
+                        Init::Uniform { most } => uniform(*most),
+                        Init::Normal { std } => format!("frugl_rng_normal(&rng) * {std:?}"),
+                        _ => unreachable!("matched above"),
+                    };
                     fill(&match buf.dtype {
                         DType::F32 => format!("(float)({v})"),
                         DType::BF16 => format!("frugl_bf16_store((float)({v}))"),

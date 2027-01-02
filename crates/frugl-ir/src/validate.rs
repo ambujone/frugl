@@ -596,6 +596,9 @@ impl Graph {
             Init::Normal { std } if !std.is_finite() => Some(format!(
                 "`{name}` starts from normal({std}), use a finite number"
             )),
+            Init::Uniform { most } if !most.is_finite() => Some(format!(
+                "`{name}` starts from uniform({most}), use a finite number"
+            )),
             _ => None,
         };
         for p in &self.params {
