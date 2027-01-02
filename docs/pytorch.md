@@ -57,7 +57,11 @@ step(x, y).backward()
 ## What real scripts took
 
 These are public training scripts with the model sizes of their authors. Each got two new lines, a budget of 0.6 of the
-memory that PyTorch took and made-up data. The first loss of each was that of PyTorch to five digits.
+memory that PyTorch took and made-up data. The first loss of each was that of PyTorch to five digits. In the three image
+models later losses move apart as rounding adds up. PyTorch alone does that too when a weight changes in its last bit.
+
+Less memory can cost time. Most of these took at most 1.5 times as long for a step and the Transformer took 3 times as
+long.
 
 | Script | What it trains | PyTorch | With frugl |
 |---|---|---|---|
@@ -92,7 +96,7 @@ so you load a saved file with and without frugl.
 
 ## When frugl stops with an error
 
-frugl stops where it cannot give you the numbers of PyTorch. The error names the operation and the line of your script:
+frugl stops at an operation that it does not have. The error names it and the line of your script:
 
 ```
 NotImplementedError: frugl cannot run `aten._linalg_svd.default` yet: frugl has no such operation
