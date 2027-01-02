@@ -20,7 +20,7 @@ struct Text {
     /// Its `model_type` alone where that is another one. The text
     /// models of Qwen2-VL, Qwen2.5-VL and Qwen3-VL are a Qwen2 and a Qwen3:
     /// RoPE turns by a time, a height and a width, which are all the position
-    /// of a token of text.
+    /// of a token of text. That of Agnes 3.1 is a Qwen 4 under other names.
     alone: Option<&'static str>,
 }
 
@@ -40,7 +40,7 @@ const fn turned(kind: &'static str, arch: &'static str, alone: &'static str) -> 
     }
 }
 
-const TEXTS: [Text; 18] = [
+const TEXTS: [Text; 19] = [
     turned("qwen2_vl_text", "Qwen2ForCausalLM", "qwen2"),
     turned("qwen2_5_vl_text", "Qwen2ForCausalLM", "qwen2"),
     turned("qwen3_vl_text", "Qwen3ForCausalLM", "qwen3"),
@@ -50,6 +50,7 @@ const TEXTS: [Text; 18] = [
     same("qwen3_5_text", "Qwen3_5ForCausalLM"),
     same("qwen3_5_moe_text", "Qwen3_5MoeForCausalLM"),
     same("qwen4_moe_text", "Qwen4MoeForCausalLM"),
+    turned("agnes_moe_text", "Qwen4MoeForCausalLM", "qwen4_moe_text"),
     same("lfm3", "Lfm3ForCausalLM"),
     same("llama", "LlamaForCausalLM"),
     same("mistral", "MistralForCausalLM"),
