@@ -107,6 +107,19 @@ fn place[N, C, H, W](x: f32[N, C, H, W], i: int, j: int, s: int, h: int, w: int)
   return x[:, :, i:i + h * s, j:j + w * s].reshape(N, C, h, s, w, s)[:, :, :, 0, :, 0];
 }
 ";
+const MAX_POOL: &str = "
+// The largest number of each window of `k` by `k`.
+fn max_pool[N, C, H, W](x: f32[N, C, H, W], k: int, s: int, h: int, w: int) -> f32[N, C, h, w] {
+  var y = place(x, 0, 0, s, h, w);
+  for i in 0..k {
+    for j in 0..k {
+      let z = place(x, i, j, s, h, w);
+      y = where(z > y, z, y);
+    }
+  }
+  return y;
+}
+";
 const DEPTHWISE: &str = "
 // A convolution with one filter of its own for each channel.
 fn depthwise[N, C, H, W, K](
@@ -2335,6 +2348,25 @@ impl<'j> Writer<'j> {
                 let (s, p) = (pair("stride", k)?, pair("padding", 0)?);
                 if pair("dilation", 1)? != 1 {
                     return Err("frugl has no dilation".into());
+                }
+                let (h2, w2) = (shape[2], shape[3]);
+                let windows = |n: usize| {
+                    let left = n.saturating_add(p.saturating_mul(2)).checked_sub(k)?;
+                    Some(left.checked_div(s)? + 1)
+                };
+                // `max_pool2d` of frugl has no `ceil_mode`, whose last window
+                // ends after the image, and no window above 32.
+                if k > 32 || (windows(h), windows(w)) != (Some(h2), Some(w2)) {
+                    let after = (h2 * s + k).max(w2 * s + k) - 1;
+                    let after = after.saturating_sub(h.min(w) + p);
+                    let y = pad(self, &x.expr, p, after, f32::MIN as f64);
+                    self.call(PLACE);
+                    self.call(MAX_POOL);
+                    return Ok(join(
+                        ATOM,
+                        &format!("max_pool({{}}, {k}, {s}, {h2}, {w2})"),
+                        &[(&y, SUM)],
+                    ));
                 }
                 let mut form = format!("max_pool2d({{}}, {k}");
                 if s != k {
