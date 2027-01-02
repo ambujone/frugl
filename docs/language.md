@@ -1563,6 +1563,10 @@ gpt.frugl:47:11: warning: your model can see the letters it has to guess, so the
 It is not an error and training goes on. A model that is too large for this
 run gets no warning.
 
+They also warn of a loss that compares every guess with every answer, has a
+softmax too many or skips a token.
+This [needs the newest code](install.md#the-newest-code).
+
 `frugl check` reads no files and does not fit the budget. Its last line says
 so. A missing data file, a missing `steps` clause, a loss on tokens without
 `cross_entropy` and a budget that is too small are reported by `frugl train`.

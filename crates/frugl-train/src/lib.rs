@@ -32,6 +32,7 @@ mod checkpoint;
 mod choices;
 mod columns;
 mod data;
+mod doubt;
 mod draw;
 mod encoder;
 mod generate;
@@ -101,6 +102,7 @@ pub use data::{
     Batch, Data, Ids, Lines, Prompts, Rng, Rows, Scored, Source, Tokens, Vocab, batch,
     question_and_answer, read_data, write_tokens,
 };
+pub use doubt::doubts;
 pub use frugl_codegen_c::{BLAS_VAR, GemmLib};
 pub use frugl_codegen_cuda::RESERVED as CUDA_RESERVED;
 pub use frugl_codegen_metal::GemmKernel;

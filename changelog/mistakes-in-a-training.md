@@ -1,0 +1,1 @@
+- See it before you train when your loss compares every guess with every answer, has a softmax too many or skips a token: `frugl check` names the line.
