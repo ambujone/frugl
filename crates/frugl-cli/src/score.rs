@@ -587,9 +587,21 @@ fn ask_both(
     // One model is in memory at a time.
     let given = ask(open_params(t, opts.load)?, TRAINED)?;
     let memory = machine::peak_memory();
-    let untrained = match opts.untrained {
-        true => Some(ask(start_params(t, m, files)?, BEFORE)?.texts),
+    let start = match opts.untrained {
+        true => Some(start_params(t, m, files)?),
         false => None,
+    };
+    // A file of weights may lack a state that the logits read.
+    let start = start.filter(|start| {
+        let whole = t.check_states(start).is_ok();
+        if !whole {
+            eprintln!("note: {BEFORE} is not asked, as it has no value for a state that it reads");
+        }
+        whole
+    });
+    let untrained = match start {
+        Some(start) => Some(ask(start, BEFORE)?.texts),
+        None => None,
     };
     Ok(Both {
         given,
@@ -2058,7 +2070,7 @@ fn score_text(
         match &compiled {
             Some(c) => drop(t.train_from(c, params, run, log)?),
             None => {
-                run.from = Some(params.read()?);
+                run.from = Some(params.read_all()?);
                 drop(t.run::<f32>(run, log)?);
             }
         }

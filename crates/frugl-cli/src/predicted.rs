@@ -2,7 +2,7 @@
 //! compares with a column, and the graph that gives only that.
 
 use frugl_front::{ClauseKind, Item, line_col};
-use frugl_ir::{BinaryOp, Graph, Node, NodeId, Op};
+use frugl_ir::{BinaryOp, Graph, Node, NodeId, Op, ParamInfo, ParamSource};
 
 /// The value that the loss of `g`, the graph of the program `src`, compares
 /// with a column: the logits of a `cross_entropy` or what the model gives before
@@ -191,8 +191,25 @@ fn call(scope: &str) -> &str {
 }
 
 /// Removes the nodes, params, inputs and scalars that no output and no update
-/// of `g` needs.
+/// of `g` needs. A state of the train block stays as it is then, so it becomes a
+/// param.
 pub fn prune(g: &mut Graph) {
+    if g.updates.is_empty() {
+        let first = g.params.len() as u32;
+        for s in std::mem::take(&mut g.states) {
+            g.params.push(ParamInfo {
+                name: s.name,
+                ty: s.ty,
+                source: ParamSource::Init(s.init),
+                stored: None,
+            });
+        }
+        for n in &mut g.nodes {
+            if let Op::State(i) = n.op {
+                n.op = Op::Param(first + i);
+            }
+        }
+    }
     let mut needed = vec![false; g.nodes.len()];
     let roots = g.outputs.iter().map(|o| o.node);
     for n in roots.chain(g.updates.iter().map(|u| u.value)) {

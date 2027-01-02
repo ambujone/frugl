@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), String> {
     let mut o = Common::new();
     let (mut out, mut hf, mut merge, mut gguf) = (None, false, false, false);
-    let mut ollama = false;
+    let (mut ollama, mut copy) = (false, None);
     let (mut weights, mut modelfile, mut system) = (None, None, None);
     let (mut check, mut torch, mut base) = (None, None, None);
     let mut rest = args.iter();
@@ -28,6 +28,7 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
             }
             "-o" => out = Some(Path::new(rest.next().ok_or("-o needs a file")?)),
             "--hf-gpt2" => hf = true,
+            "--state" => copy = Some(rest.next().ok_or("--state needs a name")?.as_str()),
             "--merge-lora" => merge = true,
             "--ollama" => ollama = true,
             "--modelfile" => {
@@ -60,6 +61,13 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
         keep_files(path, m, o.data, &dir.join("model.safetensors"))?;
         let t = o.trainer(path, src, m, false)?;
         return write_torch(path, src, &t, &t.load_from(load)?, dir);
+    }
+    if copy.is_some() && (merge || gguf || ollama || torch.is_some()) {
+        return Err(
+            "--state writes a safetensors file, so leave out the other formats. Load that file \
+             with --load to write them"
+                .into(),
+        );
     }
     let out = out.ok_or("export needs -o FILE, or --torch DIR for PyTorch")?;
     // The file that the user names can be a link.
@@ -382,7 +390,7 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
     }
     // No folder of a model holds a pipe.
     let model = model.filter(|_| !stream);
-    let params = t.load_from(load)?;
+    let params = t.load_states(load, copy)?;
     let mut looped = None;
     // Its other files are not those of a model either.
     let other = model.as_deref().is_some_and(other_config);

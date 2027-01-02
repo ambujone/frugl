@@ -77,7 +77,10 @@ usage:
   frugl print FILE.fgir        print the graph in canonical form
   frugl grad FILE [options]    derive the training step (backward pass and
                                optimizer update) and print it. A .frugl
-                               program uses its own optimizer
+                               program uses its own optimizer. --part NAME
+                               prints a further graph of the step, such as
+                               critic for a block `step critic`. frugl plan
+                               and frugl build take it too
   frugl run FILE [options]     run one step of a graph, or of a program's
                                forward graph, in the interpreter, print
                                outputs and updated values
@@ -215,7 +218,7 @@ usage:
                                other OpenAI clients can use it. With
                                --rows it answers several requests at once
   frugl export FILE.frugl --load FILE -o OUT.safetensors
-                [--hf-gpt2 | [--merge-lora] [--gguf | --ollama]]
+                [--hf-gpt2 | [--merge-lora] [--gguf | --ollama]] [--state NAME]
                 [--weights W] [--modelfile FILE]
                 [--base MODEL.gguf] [--check [PROMPTS.jsonl]]
                                write a program's params to a safetensors
@@ -997,6 +1000,8 @@ options for export:
                                cause. The prompts are those of a file, as
                                frugl sample --prompts reads it, or frugl's
                                own
+  --state NAME                 write the params of the copy `state NAME = model`
+                               of the program in place of the trained ones
   --hf-gpt2                    name and lay out the params as Hugging
                                Face's GPT-2 does, for a program whose
                                params are GPT-2's in llm.c's order

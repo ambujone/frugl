@@ -34,7 +34,10 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     }
     let m = program::compile(path)?;
     let weights = step_weights(None, &m, Device::Cpu);
-    let (g, t, s) = training_step(path, m, weights)?;
+    let (part, args) = part_of(args)?;
+    let args = &args[..];
+    let (g, t, s) = training_step(path, m.clone(), weights, part.as_deref())?;
+    tell_parts(path, &m, part.as_deref())?;
     // Whoever calls the C gives it the weights of a file. It draws others itself,
     // and its own driver draws all.
     let driver = args.iter().any(|a| a == "--emit-main");
@@ -51,6 +54,12 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         .iter()
         .map(|(n, v)| (n.clone(), DriverScalar::Value(*v)));
     let scalars = [step, seed].into_iter().chain(values).collect();
+    if driver && !m.one_graph() {
+        return Err(format!(
+            "{path}: --emit-main runs one graph in each step and this program has more. Build each \
+             one with --part and run them in this order from your own code"
+        ));
+    }
     if t.accumulate > 1 && driver {
         return Err(format!(
             "{path}: --emit-main does not support `accumulate` yet: its driver runs \
@@ -61,6 +70,42 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         ));
     }
     build(path, &g, t.budget, &t.allow, scalars, args)
+}
+
+/// The further graph of the step that `--part` names and the other arguments.
+pub fn part_of(args: &[String]) -> Result<(Option<String>, Vec<String>), String> {
+    let mut args = args.to_vec();
+    let Some(i) = args.iter().position(|a| a == "--part") else {
+        return Ok((None, args));
+    };
+    if i + 1 == args.len() {
+        return Err("--part needs a name, such as `critic` for `step critic { }`".into());
+    }
+    let name = args.remove(i + 1);
+    args.remove(i);
+    Ok((Some(name), args))
+}
+
+/// The names of the graphs of a training step of `m` after the first one.
+fn other_parts(m: &frugl_front::Module) -> Result<Vec<String>, String> {
+    if m.one_graph() {
+        return Ok(Vec::new());
+    }
+    let (_, parts) = frugl_train::graphs(m, frugl_train::Weights::F32)?;
+    Ok(parts.into_iter().map(|p| p.name).collect())
+}
+
+/// Says which graphs a training step of `m` has beside the one that is shown.
+pub fn tell_parts(path: &str, m: &frugl_front::Module, part: Option<&str>) -> Result<(), String> {
+    let all = other_parts(m)?;
+    if part.is_none() && !all.is_empty() {
+        eprintln!(
+            "note: this is the first graph of a step of {path}. Those after it: {}. `--part NAME` \
+             gives one of them",
+            all.join(", ")
+        );
+    }
+    Ok(())
 }
 
 /// Compiles step `g` to C. `budget` and `allow` are the program's, which

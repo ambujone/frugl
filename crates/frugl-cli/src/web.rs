@@ -184,7 +184,7 @@ fn start(t: &mut Trainer, m: &Module, dir: &Path) -> Result<Vec<(String, Vec<u8>
     }
     let missing = t.missing_params(&params);
     let env = t.start_env::<f32>(RunOptions {
-        from: Some(params.read()?),
+        from: Some(params.read_all()?),
         ..Default::default()
     })?;
     let mut sections = Vec::new();
@@ -217,6 +217,8 @@ fn sources(m: &Module, dir: &Path, gpu: Option<&str>) -> Result<Web, String> {
         "`lines`, use `tokens`"
     } else if train.grpo.is_some() {
         "`reward`"
+    } else if !m.one_graph() {
+        "`state` and several `step` blocks"
     } else {
         ""
     };
@@ -421,7 +423,7 @@ fn reader(src: &str, m: &Module, dir: &Path) -> Result<Web, String> {
         return Err(format!("{file} has no `{}`, which the model reads", p.name));
     }
     let env = t.start_env::<f32>(RunOptions {
-        from: Some(params.read()?),
+        from: Some(params.read_all()?),
         ..Default::default()
     })?;
     let fit = frugl_plan::fit(&g, None, Default::default()).map_err(|e| e.to_string())?;
@@ -438,6 +440,8 @@ fn reader(src: &str, m: &Module, dir: &Path) -> Result<Web, String> {
         }
         let at = t.step.params.iter().position(|p| p.name == b.name);
         let x = at.and_then(|at| env.params[at].as_ref());
+        let state = || t.step.states.iter().position(|s| s.name == b.name);
+        let x = x.or_else(|| Some(&env.states[state()?]));
         let x = x.ok_or_else(|| format!("no weights for `{}`", b.name))?;
         sections.push((format!("param{i}"), stored(b.dtype, &x.data)?));
     }

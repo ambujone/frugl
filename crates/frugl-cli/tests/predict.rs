@@ -242,3 +242,69 @@ fn wrong_rows_say_what_to_write() {
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// A prediction reads the states that the run left, from a checkpoint and from
+/// an export of it.
+#[test]
+fn predicts_with_the_states() {
+    if !have_cc() {
+        return;
+    }
+    let dir = new_temp_dir("frugl-predict-states").unwrap();
+    let program = "
+const B = 8;
+model Net { param w: f32[2, 3] = normal(0.5); }
+train net {
+  model Net;
+  data train = columns(\"train.safetensors\");
+  batch x: f32[B, 3], y: f32[B, 2];
+  state size: f32[2] = ones;
+  state old = model;
+  loss mean((batch.x @ model.w.T * size + 0 * batch.x @ old.w.T - batch.y) ** 2);
+  optimizer AdamW(lr = 0.0);
+  update size = 2 * size;
+  steps 3;
+}
+";
+    std::fs::write(dir.join("p.frugl"), program).unwrap();
+    let rows = Rows::new(13);
+    rows.write(&dir.join("train.safetensors"), &["x", "y"]);
+    works(&dir, &["train", "p.frugl", "--save", "p.ck"]);
+    let read = |file: &str, name: &str| {
+        let file = std::fs::File::open(dir.join(file)).unwrap();
+        let len = file.metadata().unwrap().len();
+        let mut st = SafeTensors::new(file, len).unwrap();
+        let t = st.get(name).unwrap().clone();
+        st.read(&t).unwrap()
+    };
+    works(
+        &dir,
+        &["export", "p.frugl", "--load", "p.ck", "-o", "p.safetensors"],
+    );
+    let w = read("p.safetensors", "w");
+    for backend in ["c", "interp"] {
+        let args = ["predict", "p.frugl", "--backend", backend, "--load", "p.ck"];
+        works(
+            &dir,
+            &[&args[..], &["train.safetensors", "-o", "o.safetensors"]].concat(),
+        );
+        for (i, p) in read("o.safetensors", "predicted").iter().enumerate() {
+            let x = &rows.x[i / 2 * 3..][..3];
+            let want: f32 = x
+                .iter()
+                .zip(&w[i % 2 * 3..])
+                .map(|(x, w)| x * w * 8.0)
+                .sum();
+            assert!((p - want).abs() < 1e-5, "{backend}: {p} against {want}");
+        }
+    }
+    let args = [
+        "predict",
+        "p.frugl",
+        "--load",
+        "p.safetensors",
+        "train.safetensors",
+    ];
+    let (ok, e) = frugl(&dir, &[&args[..], &["-o", "o.safetensors"]].concat());
+    assert!(!ok && e.contains("has no param `old.w`"), "{e}");
+}

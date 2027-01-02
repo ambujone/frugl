@@ -1422,7 +1422,7 @@ struct Report<'a> {
 impl Report<'_> {
     /// Writes the line of a step that ended after `time`. A log that
     /// cannot be written does not end the run.
-    fn log(&self, l: &frugl_train::Log, time: Duration) {
+    fn log(&self, l: &frugl_train::Log, ran: bool, time: Duration) {
         use std::io::Write;
         if let Some(v) = l.val {
             self.last_val.set(Some((l.step, v)));
@@ -1445,10 +1445,17 @@ impl Report<'_> {
                 g.scoring.as_secs_f64()
             )
         });
+        let named: Vec<String> = (l.named.iter())
+            .map(|(n, v)| format!("\"{n}\":{}", num(Some(*v))))
+            .collect();
+        let named = match named.is_empty() {
+            true => String::new(),
+            false => format!(",\"named\":{{{}}}", named.join(",")),
+        };
         let line = format!(
-            "{{\"step\":{},\"loss\":{},\"val\":{},\"seconds\":{:.3}{replies}}}\n",
+            "{{\"step\":{},\"loss\":{},\"val\":{},\"seconds\":{:.3}{replies}{named}}}\n",
             l.step,
-            num(Some(l.loss)),
+            num(ran.then_some(l.loss)),
             num(l.val),
             time.as_secs_f64()
         );
@@ -1901,7 +1908,7 @@ fn train_with(
     let (from, resume) = match engine {
         Engine::Native(..) => (from, resume),
         _ => {
-            o.from = from.map(|p| p.read()).transpose()?;
+            o.from = from.map(|p| p.read_all()).transpose()?;
             o.resume = resume.map(|r| r.read()).transpose()?;
             (None, None)
         }
@@ -1993,7 +2000,7 @@ fn train_with(
     let first = Cell::new(None);
     let untold = Cell::new(true);
     let log = |l: &frugl_train::Log| {
-        report.log(l, wall.elapsed());
+        report.log(l, t.grpo.is_some() || t.has_loss(l.step), wall.elapsed());
         status::step(l.step, l.loss);
         if l.step > 0 {
             tokens.borrow_mut().push(l.tokens);
@@ -2013,7 +2020,8 @@ fn train_with(
             Some(_) => l.val.map(|v| format!("  val reward {v:.4}")),
             None => l.val.map(|v| format!("  val {v:.4}")),
         };
-        let val = val.unwrap_or_default();
+        let named = l.named.iter().map(|(n, v)| format!("  {n} {v:.4}"));
+        let val = val.into_iter().chain(named).collect::<String>();
         if l.step == 0 {
             say!("{:4}        {val}", 0);
         } else if k == 1
@@ -2037,7 +2045,8 @@ fn train_with(
                         "reply"
                     }
                 ),
-                None => say!("{:4}  {:.4}{val}", l.step, l.loss),
+                None if t.has_loss(l.step) => say!("{:4}  {:.4}{val}", l.step, l.loss),
+                None => say!("{:4}  -{val}", l.step),
             }
         }
         if let Some(text) = &l.sample {
@@ -2296,7 +2305,7 @@ fn started(
     mut o: frugl_train::RunOptions<'_>,
     (from, resume): Start,
 ) -> Result<frugl_train::RunOptions<'_>, String> {
-    o.from = from.map(|p| p.read()).transpose()?;
+    o.from = from.map(|p| p.read_all()).transpose()?;
     o.resume = resume.map(|r| r.read()).transpose()?;
     Ok(o)
 }
@@ -2565,6 +2574,12 @@ fn says_stuck<'a, F: frugl_interp::Float>(
     }
     let small = "Make the numbers that reach its gradient smaller";
     let says = |when: String, why: &str| {
+        if t.has_update(state) {
+            let state = state.split('.').next().unwrap_or(state);
+            return Some(format!(
+                "warning: the state `{state}` is NaN or infinite {when}. Look at its `update`"
+            ));
+        }
         Some(format!(
             "warning: the optimizer state `{state}` is NaN or infinite {when}, so its param may \
              learn no more. {why}"
@@ -2881,8 +2896,16 @@ pub fn on_devices(
     Ok(scaled)
 }
 
-/// Fails if `m` has a `reward` clause, which trains on `one` only.
+/// Fails if `m` has a `reward` clause or more than one graph, which trains on
+/// `one` only.
 fn no_reward(path: &str, src: &str, m: &Module, one: &str) -> Result<(), String> {
+    use frugl_front::ClauseKind::{State, Step};
+    if !m.one_graph() {
+        let at = clause_place(path, src, |k| matches!(k, State(_) | Step(_)));
+        return Err(format!(
+            "{at}: a program with `state` or several `step` blocks trains on {one}"
+        ));
+    }
     if m.train.as_ref().is_none_or(|t| t.grpo.is_none()) {
         return Ok(());
     }

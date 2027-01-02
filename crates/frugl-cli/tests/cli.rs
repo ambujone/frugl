@@ -8121,6 +8121,70 @@ fn an_export_has_the_loops_of_the_program() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The average of the weights that examples/teacher keeps is a model of its own.
+#[test]
+fn the_average_of_the_weights_is_exported() {
+    let dir = folder("cli-average");
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let program = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/teacher/teacher.frugl"
+    );
+    let (ck, last, average) = (path("a.ck"), path("last"), path("average"));
+    let out = stdout(frugl(&[
+        "train", program, "--steps", "22", "--sample", "0", "--save", &ck,
+    ]));
+    assert!(
+        out.contains("  right 0.") && out.contains("  grad_norm "),
+        "{out}"
+    );
+    let export = |out: &str, more: &[&str]| {
+        let args = ["export", program, "--load", &ck, "-o", out];
+        frugl(&[&args[..], more].concat())
+    };
+    stdout(export(&last, &[]));
+    stdout(export(&average, &["--state", "average"]));
+    let (a, b) = (
+        std::fs::read(&last).unwrap(),
+        std::fs::read(&average).unwrap(),
+    );
+    assert!(a.len() == b.len() && a != b);
+    let e = export(&average, &["--state", "teacher"]);
+    let e = String::from_utf8(e.stderr).unwrap();
+    assert!(
+        e.contains("the program has no copy of its params `teacher`"),
+        "{e}"
+    );
+    // A score of a loss that reads the copy reads it from the checkpoint.
+    let (src, both) = (
+        std::fs::read_to_string(program).unwrap(),
+        path("both.frugl"),
+    );
+    let data = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/tiny/rhymes");
+    let src = src.replace("\"../tiny/rhymes", &format!("\"{data}"));
+    let read = "forward(model, batch.idx)";
+    assert!(src.contains(read));
+    let more = format!("{read} + 0.5 * forward(average, batch.idx)");
+    let src = src
+        .replacen(read, &more, 1)
+        .replace("every 100", "every 30");
+    std::fs::write(&both, src).unwrap();
+    let ck = path("both.ck");
+    let out = stdout(frugl(&[
+        "train", &both, "--steps", "30", "--sample", "0", "--save", &ck,
+    ]));
+    let val = out.split("val ").nth(1).unwrap().split(' ').next().unwrap();
+    for backend in ["c", "interp"] {
+        let args = ["score", &both, "--load", &ck, "--backend", backend];
+        let score = stdout(frugl(&args));
+        assert!(score.contains(&format!("loss {val} ")), "{val}: {score}");
+    }
+    let plan = stdout(frugl(&["plan", program]));
+    let parts = "these graphs run in the same memory: updates, start";
+    assert!(plan.contains(parts), "{plan}");
+    assert_ne!(stdout(frugl(&["plan", program, "--part", "updates"])), plan);
+}
+
 /// Without `--merge-lora` a GGUF file has the LoRA alone, for `--lora` of llama.cpp.
 #[test]
 fn export_writes_a_lora_as_a_gguf_file() {
