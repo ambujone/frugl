@@ -51,6 +51,8 @@ pub struct Dispatch {
     pub workgroups: usize,
     /// About how many numbers the card could compute meanwhile.
     pub work: u64,
+    /// The turns of its loops that one invocation takes, one after another.
+    pub turns: u64,
     /// Where each of its buffers starts, in elements, or for a GEMM on
     /// vectors in vectors.
     pub at: Vec<u64>,
@@ -97,6 +99,24 @@ impl Launch {
             // All but one invocation wait.
             Launch::Serial => l.work() * GROUP * GROUP,
             _ => l.work(),
+        }
+    }
+
+    /// The turns of the loops of `l` that one invocation takes.
+    fn turns(self, l: &LoopNest) -> usize {
+        let passes = || l.passes.iter().map(inner);
+        let rows = l.outer.iter().product::<usize>();
+        match self {
+            Launch::Each => 1,
+            Launch::Rows => passes().map(|n| n.div_ceil(GROUP)).sum(),
+            Launch::Threads | Launch::Scatter => passes().sum(),
+            Launch::Scan => {
+                let steps = l.outer[l.outer.len() - l.ordered..]
+                    .iter()
+                    .product::<usize>();
+                steps * passes().sum::<usize>()
+            }
+            Launch::Serial => rows * passes().sum::<usize>(),
         }
     }
 }
@@ -186,13 +206,14 @@ pub fn emit(p: &KernelProgram, layout: &Layout) -> Wgsl {
     let mut seen: HashMap<String, usize> = HashMap::new();
     let mut kernels = Vec::new();
     for k in &p.kernels {
-        let ((text, at, workgroups), work) = match &k.body {
+        let ((text, at, workgroups), work, turns) = match &k.body {
             KernelBody::Loop(l) => {
                 let launch = launch(&p, &addr, l);
                 let (text, at) = text::kernel(&p, &addr, l, launch);
-                ((text, at, launch.workgroups(l)), launch.work(l))
+                let work = (launch.work(l), launch.turns(l));
+                ((text, at, launch.workgroups(l)), work.0, work.1)
             }
-            KernelBody::Gemm(g) => (gemm::kernel(&p, &addr, g), g.work()),
+            KernelBody::Gemm(g) => (gemm::kernel(&p, &addr, g), g.work(), g.k.div_ceil(4)),
             KernelBody::Conv(_) => unreachable!("only the CPU target has them"),
             KernelBody::Fetch(_) | KernelBody::Attention(_) | KernelBody::Masked(_) => {
                 unreachable!("only a step for CUDA has these")
@@ -206,6 +227,7 @@ pub fn emit(p: &KernelProgram, layout: &Layout) -> Wgsl {
             pipeline,
             workgroups,
             work: work as u64,
+            turns: turns as u64,
             at,
         });
     }
