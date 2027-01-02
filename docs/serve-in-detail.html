@@ -30,7 +30,7 @@ try { look(localStorage.getItem("guides-look")); } catch {}</script>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="guides.css">
 <script src="guides.js" defer></script>
-<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "LLM server settings, JSON schema rules and memory", "description": "What a request to your own LLM server can set, which JSON schema rules work, how memory is counted and why the next question on a long prompt starts faster.", "url": "https://ambujone.github.io/frugl/serve-in-detail.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/serve-in-detail.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T09:06:26Z", "dateModified": "2027-01-01T02:19:48+07:00", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "LLM server settings, JSON schema rules and memory", "item": "https://ambujone.github.io/frugl/serve-in-detail.html"}]}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "LLM server settings, JSON schema rules and memory", "description": "What a request to your own LLM server can set, which JSON schema rules work, how memory is counted and why the next question on a long prompt starts faster.", "url": "https://ambujone.github.io/frugl/serve-in-detail.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/serve-in-detail.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T09:06:26Z", "dateModified": "2027-01-02T11:44:54+07:00", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "LLM server settings, JSON schema rules and memory", "item": "https://ambujone.github.io/frugl/serve-in-detail.html"}]}]}</script>
 </head>
 <body>
 <a class="skip" href="#text">Go to the text</a>
@@ -242,8 +242,8 @@ enough memory is left:</p>
 <li>a context of 32768 or more</li>
 <li>any context of a model whose experts wait in the computer's memory, since each chunk copies and unpacks an expert only once</li>
 </ul>
-<p><strong>The first long prompt.</strong> Qwen4 looks up each token in an n-gram table of 20 GB in its files. On Linux and
-with <a href="install.html#the-newest-code">the newest code</a> a long prompt asks the disk for all its rows at once, and they come while the model
+<p><strong>The first long prompt.</strong> Qwen4 looks up each token in an n-gram table of 20 GB in its files. On Linux
+a long prompt asks the disk for all its rows at once, and they come while the model
 computes.</p>
 <p><strong>On an NVIDIA card</strong> one kernel per layer reads the attention of the prompt on the tensor cores and keeps the scores in the
 GPU's registers. It needs 272 MiB beside the weights and the cache in place of 551 MiB. It rounds the queries and the output
@@ -259,7 +259,7 @@ of the softmax to f16. With a Qwen3 0.6B model in q4 on a Tesla T4 the answer st
 <a href="serve.html"><span>Guide before</span><strong>Serve it as an API</strong></a>
 </nav>
 <footer>
-<p>Last change on <time datetime="2027-01-01T02:19:48+07:00">1 January 2027</time>. <a href="serve-in-detail.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/serve-in-detail.md">correct it on GitHub</a>.</p>
+<p>Last change on <time datetime="2027-01-02T11:44:54+07:00">2 January 2027</time>. <a href="serve-in-detail.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/serve-in-detail.md">correct it on GitHub</a>.</p>
 <p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
 </main>
