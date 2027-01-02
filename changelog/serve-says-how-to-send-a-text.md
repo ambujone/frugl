@@ -1,0 +1,1 @@
+- `frugl serve` says it if the model learned each text by itself, as an older message in the same conversation changes the answer.

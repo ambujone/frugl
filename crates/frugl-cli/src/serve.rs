@@ -2891,13 +2891,21 @@ fn keep_chats(
 
 /// A command that asks `program` if `frugl new` wrote it.
 fn job_lines(program: &Path, port: u16) -> Option<String> {
-    let note = job_system(program).map_or(String::new(), |file| {
+    let mut note = job_system(program).map_or(String::new(), |file| {
         format!(
             "a request without a system message gets the one in {}, as the model learned with \
              it\n",
             file.display()
         )
     });
+    if let Some(columns) = crate::folder::Columns::beside(&program.display().to_string()) {
+        note += "it learned each text by itself, so start a new conversation for each one\n";
+        if columns.text.len() > 1 {
+            let lines = columns.text.iter().map(|n| (n, "..."));
+            let shape = crate::folder::Columns::named(lines);
+            note += &format!("a text has these lines, as in the table:\n{shape}\n");
+        }
+    }
     let body = "{\"messages\": [{\"role\": \"user\", \"content\": \"YOUR TEXT\"}], \
                 \"temperature\": 0}";
     program.ends_with("job.frugl").then(|| {

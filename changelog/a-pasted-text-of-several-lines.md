@@ -1,0 +1,1 @@
+- `frugl chat` says so if you paste a text of several lines, as each line gets an answer of its own.
