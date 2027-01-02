@@ -1,0 +1,1 @@
+- `frugl score --test` and `frugl predict` say which columns of your table they read if the folder of your model has no `columns.json`, as those of older versions.

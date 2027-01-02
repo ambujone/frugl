@@ -658,6 +658,18 @@ pub fn failures(rows: &[(usize, Vec<String>)]) -> Vec<(usize, usize)> {
     rows.iter().enumerate().flat_map(of).collect()
 }
 
+/// The line of `rows` that has the name `wanted` of a column if `names` may be a title
+/// above it, which fills fewer cells. Only a few lines can be above the names, so a
+/// later one is a row. In a table with one column the word has to be just that name.
+pub fn names_below(names: &[String], rows: &[(usize, Vec<String>)], wanted: &str) -> Option<usize> {
+    let mut first = (rows.iter().take(TITLES)).filter(|_| !names.iter().any(|n| same(n, wanted)));
+    let is = |cells: &[String]| match cells {
+        [one] => one.trim() == wanted,
+        _ => filled(names) < filled(cells) && cells.iter().any(|c| same(c, wanted)),
+    };
+    Some(first.find(|r| is(&r.1))?.0)
+}
+
 /// The column whose name is in `list`: the one with the first name of it or
 /// else the only one of the others. `None` if two could be it. Never one of
 /// `not`.
@@ -681,6 +693,11 @@ fn is_code(cell: &str) -> bool {
     let letters = cell.chars().filter(|c| c.is_alphabetic()).count();
     let link = !cell.contains(' ') && (cell.contains("://") || cell.contains('@'));
     letters <= digits || link
+}
+
+/// Where the names of the columns of `sheet` are in its rows.
+pub fn names_of(sheet: &Sheet) -> usize {
+    names_at(&sheet.records[..sheet.records.len().min(LOOK)])
 }
 
 /// The sheet of `bytes` if they are an Excel file.

@@ -12,6 +12,7 @@ use crate::predicted::{predicted, prune};
 use crate::program::program_dir;
 use crate::right::{fields, label_tokens, meaning, reply_tokens};
 use crate::sample::{SAMPLE_ROWS, open_params, reply_rows, with_logits};
+use crate::xlsx::Sheet;
 use crate::{file_error, list, score, shell_arg, table};
 use frugl_front::Module;
 use frugl_ir::{DType, Node, NodeId, Op, Output};
@@ -76,7 +77,13 @@ impl Texts {
                 .collect();
             bytes = String::from_utf16_lossy(&wide).into_bytes();
         }
-        let mut texts = Texts::read(file, read_text(file, &bytes)?, column, learned, added)?;
+        let mut texts = match table::sheet(&bytes) {
+            Some(sheet) => {
+                let sheet = sheet.map_err(|e| format!("{file}: {e}"))?;
+                Texts::of_sheet(file, sheet, column, learned, added)?
+            }
+            None => Texts::read(file, read_text(file, &bytes)?, column, learned, added)?,
+        };
         in_files(
             Path::new(file),
             texts.rows.iter_mut().map(|r| (r.0, &mut r.2)),
@@ -88,7 +95,8 @@ impl Texts {
         Ok(texts)
     }
 
-    /// Those of the text files in the folder `dir`, in the order of their names.
+    /// Those of the text files in the folder `dir` and in the folders inside it, in the
+    /// order of their names.
     fn files(dir: &Path, column: Option<&str>, added: &[&str]) -> Result<Texts, String> {
         let shown = dir.display();
         if column.is_some() {
@@ -123,6 +131,64 @@ impl Texts {
             end: "\n",
             rows: rows.collect::<Result<_, String>>()?,
         })
+    }
+
+    /// Those of the `sheet` of the Excel file `name`, as [`Texts::read`] gives those of a
+    /// table. What comes out is a CSV file.
+    fn of_sheet(
+        name: &str,
+        sheet: Sheet,
+        column: Option<&str>,
+        learned: Option<&Columns>,
+        added: &[&str],
+    ) -> Result<Texts, String> {
+        if let Some(&(at, line)) = sheet.open.first() {
+            return Err(format!("{name}: {}", crate::xlsx::no_result(at, line)));
+        }
+        // A sheet with one column has no titles to tell from its texts.
+        let named = |r: &datafile::Record| {
+            let is = |n: &String| match column {
+                Some(column) => table::same(n, column),
+                None => is_known(n, learned),
+            };
+            r.1.iter().any(is)
+        };
+        let guess = match sheet.records.iter().all(|r| table::filled(&r.1) < 2) {
+            true => 0,
+            false => table::names_of(&sheet),
+        };
+        let above = sheet.records[..guess].iter().position(named);
+        let above = above.unwrap_or(guess);
+        let first = (sheet.records.get(above)).map_or(0, |r| *r.0.start());
+        let remarks = table::Remarks::of_sheet(&sheet).below(first);
+        let mut all: Vec<(usize, Vec<String>)> = (sheet.records.into_iter())
+            .map(|(at, cells, _)| (*at.start(), cells))
+            .collect();
+        // A person sees the value of merged cells in each of them.
+        for (c, first, last) in sheet.merged {
+            let from = all.partition_point(|r| r.0 < first);
+            let value = all
+                .get(from)
+                .filter(|r| r.0 == first)
+                .and_then(|r| r.1.get(c).cloned());
+            // The names of the columns stay names.
+            let Some(value) = value.filter(|_| from > above) else {
+                continue;
+            };
+            for (_, cells) in all[from + 1..].iter_mut().take_while(|r| r.0 <= last) {
+                if cells[c].is_empty() {
+                    cells[c].clone_from(&value);
+                }
+            }
+        }
+        let form = Form {
+            sep: ',',
+            end: "\n",
+            says: String::new(),
+            above,
+            remarks,
+        };
+        Texts::of_rows(name, all, form, column, learned, added)
     }
 
     /// Those of the file `name` with the content `text`, in the column `column`
@@ -164,14 +230,11 @@ impl Texts {
             let more = |sep, s| if first(s) > first(sep) { s } else { sep };
             [';', '\t'].into_iter().fold(',', more)
         });
-        let known = |n: &str| {
-            let mut all = TEXTS.into_iter().chain(learned.map(|l| &l.text[0][..]));
-            all.any(|t| n.trim().eq_ignore_ascii_case(t))
-        };
+        let known = |n: &str| is_known(n, learned);
         // The names may be below a title or have bars between them.
         let texts = |cells: &[String]| {
             let is = |n: &String| match column {
-                Some(column) => n.trim().eq_ignore_ascii_case(column),
+                Some(column) => table::same(n, column),
                 None => known(n),
             };
             cells.iter().any(is)
@@ -209,16 +272,58 @@ impl Texts {
                 Quotes::Inside => return Err(format!("{name} line {line}: {INSIDE}")),
             }
         }
+        let says = named.map_or(String::new(), |c| format!("sep={c}{end}"));
+        let form = Form {
+            sep,
+            end,
+            says,
+            above,
+            remarks: table::Remarks::default(),
+        };
+        Texts::of_rows(name, all, form, column, learned, added)
+    }
+
+    /// Those in the rows `all` of the file `name`, which come with their lines.
+    fn of_rows(
+        name: &str,
+        mut all: Vec<(usize, Vec<String>)>,
+        form: Form,
+        column: Option<&str>,
+        learned: Option<&Columns>,
+        added: &[&str],
+    ) -> Result<Texts, String> {
+        let Form {
+            sep,
+            end,
+            says,
+            above,
+            mut remarks,
+        } = form;
         if all.is_empty() {
             return Err(format!("{name} is empty"));
         }
+        let alone = above == 0 && all[0].1.len() == 1;
+        let known = |n: &str| is_known(n, learned);
         let titles: Vec<(usize, Vec<String>)> = all.drain(..above).collect();
         // Several words are a text and no name.
         let is_text = |n: &str| !known(n) && n.split_whitespace().count() > 2;
-        let (at, names) = match alone && column.is_none() && is_text(&all[0].1[0]) {
+        let no_name = alone && column.is_none() && is_text(&all[0].1[0]);
+        let (at, names) = match no_name {
             true => (1, vec!["text".to_string()]),
             false => all.remove(0),
         };
+        let wanted = column.or(learned.map(|l| &l.text[0][..])).unwrap_or("text");
+        let above = if no_name { &[] } else { &names[..] };
+        if let Some(line) = table::names_below(above, &all, wanted) {
+            return Err(format!(
+                "{name} has the name {wanted:?} on line {line} and another text above it that may \
+                 name the columns. Take out the lines above line {line}{}",
+                match alone {
+                    true => ", or save the file as .txt if all its lines are texts",
+                    false => "",
+                }
+            ));
+        }
         if alone && column.is_none() && !known(&names[0]) {
             eprintln!(
                 "note: the first line of {name}, {:?}, counts as the name of the column. If it is a \
@@ -240,6 +345,13 @@ impl Texts {
                 text_column(name, &names, column, l.map(|l| &l.text[0][..]))?
             }
         };
+        if learned.is_none() && column.is_none() && names.len() > 1 {
+            eprintln!(
+                "note: the model does not say which column it learned, so the texts of {name} are \
+                 those in {:?}. --text NAME takes another one",
+                names[text_at]
+            );
+        }
         if let Some(again) = added.iter().find(|a| names.iter().any(|n| n.trim() == **a)) {
             return Err(format!(
                 "{name} already has a column {again:?}. Give it another name or take it out"
@@ -261,26 +373,65 @@ impl Texts {
                 called(sep)
             ));
         }
-        let says = named.map_or(String::new(), |c| format!("sep={c}{end}"));
+        let texts = (all.iter()).map(|(line, cells)| (*line, &*cells[text_at]));
+        for said in table::odd_texts(texts.clone()) {
+            eprintln!("note: {name}: {said}");
+        }
+        // The table that comes out keeps such cells.
+        let fails = table::failures(&all);
+        let cell = |&(i, c): &(usize, usize)| (c, all[i].0, all[i].1[c].clone());
+        let read = several.clone().unwrap_or(vec![text_at]);
+        remarks.failed = fails.iter().map(cell).collect();
+        for said in remarks.say(&read) {
+            eprintln!("note: {name}: {said}");
+        }
+        let fails: HashSet<(usize, usize)> = fails.into_iter().collect();
         let titles: String = titles.iter().map(|t| row(&t.1, &[], sep, end)).collect();
         Ok(Texts {
             head: format!("{says}{titles}{}", row(&names, added, sep, end)),
             sep,
             end,
             rows: (all.into_iter())
-                .map(|(line, cells)| {
+                .enumerate()
+                .map(|(i, (line, cells))| {
+                    let value = |&c: &usize| match fails.contains(&(i, c)) {
+                        true => "",
+                        false => &cells[c][..],
+                    };
                     let text = match (&several, learned) {
-                        (Some(all), Some(l)) => {
-                            let cells = all.iter().map(|&c| &cells[c][..]);
-                            Columns::named(l.text.iter().zip(cells))
+                        // Errors alone ask nothing.
+                        (Some(all), _)
+                            if all.iter().all(|c| value(c).trim().is_empty())
+                                && all.iter().any(|c| fails.contains(&(i, *c))) =>
+                        {
+                            String::new()
                         }
-                        _ => cells[text_at].trim().to_string(),
+                        (Some(all), Some(l)) => {
+                            Columns::named(l.text.iter().zip(all.iter().map(value)))
+                        }
+                        _ => value(&text_at).trim().to_string(),
                     };
                     (line, cells, text)
                 })
                 .collect(),
         })
     }
+}
+
+/// How a table is written: what cuts its cells and ends its lines, the line that names
+/// `sep`, how many rows are above the names of the columns and what to say of it.
+struct Form {
+    sep: char,
+    end: &'static str,
+    says: String,
+    above: usize,
+    remarks: table::Remarks,
+}
+
+/// Whether the name `n` of a column says that it has the texts.
+fn is_known(n: &str, learned: Option<&Columns>) -> bool {
+    let mut all = TEXTS.into_iter().chain(learned.map(|l| &l.text[0][..]));
+    all.any(|t| table::same(n, t))
 }
 
 /// What a folder of texts has, with the names in it, which have a `/` after each folder
@@ -356,7 +507,7 @@ fn text_column(
             (0..names.len()).filter(|&c| same(shown[c])).collect()
         };
         let mut all = match &all(&|c| c == n)[..] {
-            [] => all(&|c| c.eq_ignore_ascii_case(n)),
+            [] => all(&|c| table::same(c, n)),
             exact => exact.to_vec(),
         };
         match all.len() {
@@ -967,6 +1118,101 @@ mod tests {
         let t = Texts::read(name, text, column, None, &[COLUMN])?;
         let rows = t.rows.iter().map(|r| row(&r.1, &["x"], t.sep, t.end));
         Ok(t.head.clone() + &rows.collect::<String>())
+    }
+
+    /// The sheet that `frugl new` learned from gives its answers too, with the lines of
+    /// Excel, the value of merged cells in each row and no formula that failed.
+    #[test]
+    fn an_excel_file_comes_out_as_a_table() {
+        let row = |line: usize, cells: [&str; 3]| {
+            let cells = cells.map(String::from).to_vec();
+            (line..=line, cells, Quotes::Good)
+        };
+        let sheet = Sheet {
+            name: "Jan".into(),
+            path: String::new(),
+            others: vec!["Feb".into()],
+            records: vec![
+                row(1, ["Mails of May", "", ""]),
+                row(3, ["Team", "text", "to"]),
+                row(4, ["a", "Hi, you", "x"]),
+                row(5, ["", "#N/A", "y"]),
+                row(8, ["b", "Bye", "z"]),
+            ],
+            merged: vec![(0, 4, 5)],
+            hidden: vec![8],
+            unseen: Vec::new(),
+            struck: Vec::new(),
+            open: Vec::new(),
+        };
+        let t = Texts::of_sheet("t.xlsx", sheet, None, None, &["predicted"]).unwrap();
+        assert_eq!(t.head, "Mails of May,,\nTeam,text,to,predicted\n");
+        let rows: Vec<_> = t
+            .rows
+            .iter()
+            .map(|r| (r.0, &r.1[0][..], &r.2[..]))
+            .collect();
+        assert_eq!(rows, [(4, "a", "Hi, you"), (5, "a", ""), (8, "b", "Bye")]);
+        // A sheet of texts alone has no titles above them, with a name or without.
+        let texts = |first: &str, n: usize| {
+            let record = |i: usize| {
+                let cell = if i == 1 {
+                    first.to_string()
+                } else {
+                    format!("mail {i}")
+                };
+                (i..=i, vec![cell], Quotes::Good)
+            };
+            let sheet = Sheet {
+                name: "Jan".into(),
+                path: String::new(),
+                others: Vec::new(),
+                records: (1..=n).map(record).collect(),
+                merged: Vec::new(),
+                hidden: Vec::new(),
+                unseen: Vec::new(),
+                struck: Vec::new(),
+                open: Vec::new(),
+            };
+            Texts::of_sheet("t.xlsx", sheet, None, None, &[])
+                .unwrap()
+                .rows
+                .len()
+        };
+        assert_eq!([texts("text", 2), texts("text", 31)], [1, 30]);
+        assert_eq!(texts("Where is my parcel now?", 5), 5);
+        // The names of the columns come below a title that may be one too.
+        let wrong = |text: &str, learned: &Columns| {
+            Texts::read("t.csv", text, None, Some(learned), &[])
+                .err()
+                .unwrap_or_default()
+        };
+        let one = Columns {
+            text: vec!["text".into()],
+            labels: vec!["label".into()],
+        };
+        for text in ["Review,\ntext,label\na,b\n", "Mails of last May\ntext\na\n"] {
+            assert!(wrong(text, &one).contains("\"text\" on line 2"), "{text}");
+        }
+        // A text may be that word.
+        for text in [
+            "message,type\nWhere,Text\nRefund,Image\n",
+            "Where is it now\nText\nRefund me\n",
+        ] {
+            assert_eq!(wrong(text, &one), "", "{text}");
+        }
+        // An error of Excel is no value in any of the columns, and a tag is one.
+        let two = Columns {
+            text: vec!["subject".into(), "body".into()],
+            labels: Vec::new(),
+        };
+        let read = |text: &str, learned: &Columns| -> Vec<String> {
+            let t = Texts::read("t.csv", text, None, Some(learned), &[]).unwrap();
+            t.rows.into_iter().map(|r| r.2).collect()
+        };
+        let all = read("subject,body\nhi,#N/A\nhi,\n#N/A,#N/A\n", &two);
+        assert_eq!((&all[0], &all[2][..]), (&all[1], ""));
+        assert_eq!(read("text\n#NV\n#CA\n", &one), ["#NV", "#CA"]);
     }
 
     /// A folder of texts gives a row for each file. The answers of `--job

@@ -49,6 +49,7 @@ frugl chat mail
 `frugl predict` answers a whole file of new texts, one on each line or a table, and writes it with one
 more column. A model of fields also gives a column for each. A new
 table may have its columns in any order: frugl takes those with the names that you gave to `frugl new`. `frugl score` asks about the rows that it kept back and counts the right answers.
+With [the newest code](install.md#the-newest-code) both read your Excel file too.
 
 ## Let it answer alone when it is sure
 

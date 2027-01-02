@@ -621,8 +621,8 @@ options for score:
   --test FILE                  the questions with their right answers
                                (default: the program's `val` source): a
                                .jsonl file of conversations that end with
-                               the right answer or a .csv file with a
-                               question and its answer in each row, or for
+                               the right answer or a table (CSV or Excel)
+                               with a question and its answer in each row, or for
                                a model that
                                learned from text a .txt file with a
                                question and its answer on each line
@@ -679,8 +679,8 @@ options for score:
   this prints its loss on the `val` text next to that of a table of
   letter pairs.
 options for predict:
-  TEXTS                        a table (CSV) whose first line names its
-                               columns or a .txt file with a text on each
+  TEXTS                        a table (CSV or Excel) whose first line names
+                               its columns or a .txt file with a text on each
                                line
   --text COLUMN                the column with the texts (default: the only
                                one, or one with a name such as text,

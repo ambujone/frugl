@@ -1,0 +1,1 @@
+- Give `frugl predict` and `frugl score --test` your Excel file: they read the same sheet, dates and merged cells as `frugl new`, so you need not save it as CSV first.
