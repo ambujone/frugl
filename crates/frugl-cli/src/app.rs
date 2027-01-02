@@ -999,7 +999,7 @@ impl App {
             false => "null".into(),
         };
         format!(
-            r#"{{"id":{},"name":{},"about":{},"size":{},"bytes":{},"downloaded":{},"fits":{fits},"checking":{},"room":{},"found":{found},"page":{},"tokens":{},"base":{},"gguf":{}}}"#,
+            r#"{{"id":{},"name":{},"about":{},"size":{},"bytes":{},"downloaded":{},"fits":{fits},"checking":{},"room":{},"found":{found},"page":{},"tokens":{},"base":{},"gguf":{},"trouble":{}}}"#,
             quote(&m.id),
             quote(&m.name),
             quote(&about),
@@ -1012,6 +1012,8 @@ impl App {
             link(refusal.is_some_and(|r| r.locked), "settings/tokens"),
             (refusal.and_then(|r| r.base.as_ref())).map_or("null".into(), |b| quote(b)),
             known(m.gguf),
+            // Why nothing is known of a model of the list.
+            (refusal.filter(|_| !found)).map_or("null".into(), |r| quote(&check::plain(&r.text))),
         )
     }
 

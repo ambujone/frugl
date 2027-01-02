@@ -23,7 +23,7 @@ async function ask(path, { each, ...options } = {}) {
   try {
     answer = await fetch(path, { ...options, headers: { "X-Frugl-Token": token } });
   } catch {
-    throw Object.assign(new Error("frugl app has stopped. Start it again with the command frugl app."), { gone: true });
+    throw Object.assign(new Error("frugl has stopped. Open it again the way you opened it before. Then this page goes on by itself."), { gone: true });
   }
   if (each && answer.ok) return readStream(answer.body, each);
   const body = await answer.json();
@@ -178,8 +178,8 @@ function showExamples() {
   const e = now.examples;
   $("given").hidden = !e;
   if (!e) return;
-  let text = "Read " + count(e.train + e.kept, "example", "examples") + " from " + e.name + ". "
-    + "The model learns from " + e.train + ". The other " + e.kept + " are kept aside as a test.";
+  let text = "Read " + count(e.train + e.kept, "row", "rows") + " from " + e.name + ". "
+    + "The AI learns from " + e.train + ". The other " + e.kept + " are kept aside to test it.";
   const key = JSON.stringify(e);
   if ($("given").dataset.key === key) return;
   $("given").dataset.key = key;
@@ -200,9 +200,9 @@ function showTable() {
   if ($("table").dataset.key === key) return;
   $("table").dataset.key = key;
   const chosen = t.answer !== null, reads = quoted(t.question.map((c) => t.columns[c]));
-  $("table-what").textContent = chosen ? "The model reads " + reads + " and fills in " + quoted([t.columns[t.answer]]) + "."
-    : "Click the column you want filled in.";
-  $("table-how").textContent = !chosen ? "Such as the category of each row. The model learns it from the rows that have it."
+  $("table-what").textContent = chosen ? "The AI reads " + reads + " and fills in " + quoted([t.columns[t.answer]]) + "."
+    : "Click the column that the AI should learn to fill in.";
+  $("table-how").textContent = !chosen ? "It is the one that you fill in by hand, such as the category of each row. The AI learns it from the rows that have it. Your file stays as it is."
     : (t.asked ? "Press Read on another column to add it or to take it out."
       : reads + " has the most text. Press Read on another column to use that one.") + " Click a name to fill in that column.";
   const kind = (c) => c === t.answer ? "fills" : t.question.includes(c) ? "reads" : "";
@@ -217,7 +217,7 @@ function showTable() {
     read.setAttribute("aria-pressed", t.question.includes(c));
     read.setAttribute("aria-label", "Read " + name);
     read.addEventListener("click", () => readToo(c));
-    return el("th", { scope: "col", className: kind(c) }, fill, c === t.answer ? el("span", { className: "read" }, "Fill in") : read);
+    return el("th", { scope: "col", className: kind(c) }, fill, !chosen ? "" : c === t.answer ? el("span", { className: "read" }, "Fill in") : read);
   })));
   $("cells").replaceChildren(...t.rows.map((row) => el("tr", {}, ...row.map((text, c) => {
     const cell = el("td", { className: kind(c) }, el("span", {}, text));
@@ -226,12 +226,12 @@ function showTable() {
   }))));
   // The buttons are new, so the one that was pressed gets the focus back.
   if (at) $("heads").querySelector("[data-at=" + at + "]")?.focus({ preventScroll: true });
-  const turn = el("button", { type: "button", className: "link", disabled: busy }, t.named ? "It is a row" : "It has the names");
+  const turn = el("button", { type: "button", className: "link", disabled: busy }, t.named ? "No, line " + t.first + " is a row like the others" : "No, line " + t.first + " has the names");
   turn.addEventListener("click", () => choose({ named: !t.named }));
   $("table-more").replaceChildren("These are the first " + t.rows.length + " of " + count(t.of, "row", "rows") + ". Line " + t.first
     + (t.named ? " has the names of the columns. " : " counts as a row, so the columns have numbers. "), turn);
   $("table-bad").hidden = !t.problems.length;
-  $("table-bad").replaceChildren(el("b", {}, "The model cannot learn from these columns yet."), ...t.problems.map((line) => el("p", {}, line)));
+  $("table-bad").replaceChildren(el("b", {}, "The AI cannot learn from these columns yet."), ...t.problems.map((line) => el("p", {}, line)));
 }
 
 /** Tells the server the columns, or if the first line has their names. */
@@ -313,39 +313,75 @@ function time(seconds) {
 // What frugl cannot do with some models, which the page says before the training and not after it.
 const NOT_OLLAMA = "frugl cannot write this kind of model for Ollama yet. You can talk to it here and in a terminal.";
 
+/** How large a download is and how long it takes at 50 and at 10 megabits a second. */
+function download(bytes) {
+  const minutes = (speed) => Math.max(1, Math.round(bytes * 8 / speed / 6e7));
+  const [fast, slow] = [minutes(50), minutes(10)];
+  return "It has " + Math.round(bytes / 1e6) + " MB. That takes " + (fast === slow ? "about " + fast : fast + " to " + slow)
+    + (slow === 1 ? " minute" : " minutes") + " on most home connections.";
+}
+
+// When the download began and how much was there then, for the time that it still takes.
+let from = null;
+
+function downloadLeft(r) {
+  const t = performance.now() / 1000;
+  if (from?.dir !== r.dir) from = { dir: r.dir, t, have: r.have };
+  if (from.last !== r.have) [from.last, from.since] = [r.have, t];
+  const got = r.have - from.have, took = t - from.t;
+  from.stuck = t - from.since > 15;
+  return from.stuck ? null : got > 0 && took > 3 ? (1 - r.have) * took / got : null;
+}
+
+// Whether the page asked for the first model by itself.
+let looked = false;
+
 function showReady() {
-  const m = choice(), e = now.examples;
+  const m = choice(), e = now.examples, first = now.models[0];
+  // Nothing goes to the internet before there are rows to learn from.
+  if (e && !m && !looked) {
+    looked = true;
+    pick(first.id);
+  }
+  $("try").hidden = !(e && !m && first.trouble);
+  $("go").hidden = !$("try").hidden;
   $("go").disabled = !(m?.fits && e);
-  let plan = "Pick a model and give it examples first.";
-  if (m?.fits === null) plan = "frugl still checks if " + m.name + " can train here.";
+  let plan = "Choose a spreadsheet or try one of ours first.";
+  if (e && m?.fits === null) plan = "frugl still checks if " + m.name + " fits on this computer.";
   else if (m && e) {
-    plan = m.name + " learns from " + count(e.train, "example", "examples") + ". ";
-    plan += m.downloaded ? "It is on this computer already." : "First frugl downloads " + m.size + " from Hugging Face.";
+    plan = "An AI that can already read, " + m.name + ", learns your column from " + count(e.train, "row", "rows") + ". ";
+    plan += m.downloaded ? "It is on this computer already."
+      : "First frugl gets it from the internet, once. " + download(m.bytes);
+    plan += " How long the learning takes shows after its first steps.";
     if (m.gguf === false) plan += " " + NOT_OLLAMA;
-  } else if (now.table) plan = "Click the column you want filled in first. It is in the table above.";
-  else if (m) plan = "Give it examples first. Then you can train " + m.name + ".";
+  } else if (e && first.trouble) plan = first.trouble;
+  else if (e && first.fits === null) plan = "frugl asks huggingface.co how large the AI is.";
+  else if (e) plan = "No AI here fits in the memory of this computer. Close other programs and open frugl again.";
+  else if (now.table) plan = "First click the column that the AI should learn. It is in the table above.";
   $("plan").textContent = plan;
+  $("back").hidden = now.run?.phase !== "done";
 }
 
 function showRun() {
   const r = now.run, busy = running(), here = r && !closed;
-  $("ready").hidden = here;
+  $("ready").hidden = $("give").hidden = here;
   $("run").hidden = !here;
   for (const input of [$("file"), ...own]) input.disabled = busy;
   if (!here) {
     $("saved").hidden = true;
     return showReady();
   }
-  const started = r.step > 0, last = r.step === r.steps;
+  const started = r.step > 0, last = r.step === r.steps || r.phase === "done" && !r.keep;
   const states = {
-    download: ["Downloading " + r.name + " (" + r.size + ")", "It stays on this computer, so this happens once."],
+    download: ["Getting an AI that can already read from the internet (" + r.size + ")", "It stays on this computer, so this happens once."],
     prepare: ["Getting ready", ""],
-    train: !started ? ["Getting ready", "frugl builds the program that trains this model. The first time takes longer."]
+    train: !started ? ["Getting ready", "The first time takes longer."]
       : last || r.keep ? ["Saving what it learned", ""]
-      : ["Training " + r.name, "You can close this page and come back. Keep the computer awake and the terminal window open."],
-    test: ["Saved. Now it answers the questions kept aside", "It answers each one twice: as it was before the training and as it is now."],
-    done: [last ? "Done. " + r.name + " learned from the examples." : "Stopped after " + r.step + " of " + r.steps + " steps. It kept what it learned.", ""],
-    stopped: ["Stopped. This run kept nothing.", "Your examples are still here."],
+      : ["It learns from your rows", "You can do something else meanwhile. " + (now.clicked ? "If you close this page open frugl again to come back. " : "")
+        + "If the computer goes to sleep the learning goes on when it wakes up."],
+    test: ["It learned. Now it answers the rows kept aside", "It answers each one twice: as it was before and as it is now. Your AI is saved already."],
+    done: ["Your AI is ready", (last ? "It learned from " : "You stopped it early. It kept what it learned from ") + r.examples + "."],
+    stopped: ["Stopped. This time it kept nothing.", "Your spreadsheet is still here."],
     failed: ["This did not work.", r.error],
   };
   const [title, more] = states[r.phase];
@@ -358,13 +394,12 @@ function showRun() {
   $("progress").hidden = !busy;
   $("bar").style.width = 100 * part + "%";
   $("progress").setAttribute("aria-valuenow", Math.round(100 * part));
-  // The curve is for the wait. After it the answers say more.
-  const place = $(r.phase === "done" ? "went" : "live");
-  if ($("curve").parentElement !== place) place.append($("curve"));
   $("curve").hidden = !r.loss.length && !r.kept.length;
-  $("step").textContent = r.step + " of " + r.steps;
-  $("progress-now").hidden = !busy;
-  $("left").textContent = r.left === null ? "..." : time(r.left);
+  const left = r.phase === "download" ? downloadLeft(r) : r.left;
+  if (r.phase === "download" && from.stuck) $("state-more").textContent = "Nothing came for a while. Is this computer online? It goes on by itself once it is.";
+  $("step").textContent = Math.floor(100 * part) + "%";
+  $("progress-now").hidden = !(r.phase === "download" || r.phase === "train" && started && !last && !r.keep);
+  $("left").textContent = left === null ? "..." : time(left);
   $("note").hidden = !r.note;
   $("note").textContent = r.note;
   $("saved").hidden = r.phase !== "done";
@@ -373,9 +408,11 @@ function showRun() {
   asking &&= r.phase === "train" && !last && !r.keep;
   $("ask").hidden = !asking;
   $("stop").hidden = !busy || asking || (r.keep && r.phase === "train" && !r.waits);
-  $("stop").textContent = r.phase === "test" ? "Skip the test" : "Stop";
+  $("stop").textContent = r.phase === "test" ? "Skip this" : "Stop";
+  $("again").textContent = r.phase === "done" ? "Teach it again or teach another one" : "Try again";
   showResult(r);
   showChat(r);
+  showWhole(r);
   showSaved(r);
   $("again").hidden = busy || saving();
   draw(r);
@@ -389,6 +426,8 @@ function showChat(r) {
     [chat, chatDir] = [[], r.dir];
     $("say-more").textContent = "";
     $("talk-title").textContent = r.asks.length ? "Try it on a new row" : "Talk to it here";
+    $("send").textContent = r.asks.length ? "Fill in" : "Send";
+    $("fill-what").textContent = "";
     $("message").hidden = $("message").disabled = r.asks.length > 0;
     $("asks").hidden = !r.asks.length;
     $("asks").replaceChildren(...r.asks.map((name) => el("label", {}, name, el("input", { type: "text", autocomplete: "off" }))));
@@ -401,7 +440,8 @@ function showChat(r) {
   chat.forEach((m, i) => {
     const line = box.children[i] || box.appendChild(el("p"));
     line.className = m.role;
-    if (line.textContent !== m.content) line.textContent = m.content;
+    const text = m.role === "assistant" && m.content && r.asks.length && r.fills ? r.fills + ": " + m.content : m.content;
+    if (line.textContent !== text) line.textContent = text;
   });
 }
 
@@ -420,7 +460,7 @@ $("say").addEventListener("submit", async (e) => {
   waiting = true;
   $("message").value = "";
   fields.forEach((f) => { f.value = ""; });
-  $("say-more").textContent = first ? "The first answer takes longer. The model has to start." : "";
+  $("say-more").textContent = first ? "The first answer takes longer. The AI has to start." : "";
   showChat(r);
   const each = (text) => {
     $("say-more").textContent = "";
@@ -430,7 +470,7 @@ $("say").addEventListener("submit", async (e) => {
   };
   try {
     await ask("/api/chat", { method: "POST", body: JSON.stringify({ messages: asked }), each });
-    $("say-more").textContent = reply.content ? "" : "The model answered with nothing.";
+    $("say-more").textContent = reply.content ? "" : "The AI answered with nothing.";
   } catch (error) {
     // The message goes back to where it was typed.
     if (chat === mine) chat = before;
@@ -447,6 +487,49 @@ $("over").addEventListener("click", () => {
   (now.run.asks.length ? $("asks").querySelector("input") : $("message")).focus();
 });
 
+// Whether a whole table is being filled in.
+let filling = false;
+
+/** A whole table: the one that the AI learned from or another one. */
+function showWhole(r) {
+  $("whole").hidden = !r.asks.length || !r.fills;
+  if ($("whole").hidden) return;
+  $("whole-how").textContent = "You get a new Excel file with one more column, \"" + r.fills + " (AI)\". Your own file stays as it is. Rows without a "
+    + r.fills + " are fine. The column " + quoted(r.asks) + " has to be there.";
+  $("fill-given").hidden = !r.given;
+  $("fill-given").textContent = filling ? "Filling in" : "Fill in " + r.given;
+  $("fill-given").disabled = $("fill-file").disabled = filling || waiting || saving();
+}
+
+async function fillWhole(name, file) {
+  filling = true;
+  $("fill-what").className = "";
+  $("fill-what").textContent = "Your AI fills in " + name + ". Many rows take a few minutes.";
+  show();
+  try {
+    const answer = await fetch("/api/fill", { method: "POST", headers: { "X-Frugl-Token": token }, body: new Blob([name.replace(/\s/g, " "), "\n", file]) });
+    if (!answer.ok) throw new Error((await answer.json()).error);
+    const to = name.replace(/\.\w+$/, "") + " filled in.xlsx", link = el("a", { href: URL.createObjectURL(await answer.blob()), download: to });
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+    $("fill-what").className = "good";
+    $("fill-what").textContent = "Done. \"" + to + "\" is with your downloads.";
+    now = await ask("/api/state");
+    if (now.run.left_out) $("fill-what").append(" These lines are not in it. " + now.run.left_out);
+  } catch (e) {
+    $("fill-what").className = "bad";
+    $("fill-what").textContent = e.message;
+  }
+  filling = false;
+  show();
+}
+$("fill-given").addEventListener("click", () => fillWhole(now.run.given, ""));
+$("fill-file").addEventListener("change", (e) => {
+  const file = e.target.files[0];
+  e.target.value = "";
+  if (file) fillWhole(file.name, file);
+});
+
 // The folder of the run that the name of the copies is for, and why the server did not take the name.
 let nameDir = null, saveBad = "";
 
@@ -457,7 +540,7 @@ function showSaved(r) {
     $("name").value = r.save_as;
   }
   const copy = r.saved, mine = r.ollama, bad = saveBad || copy?.error || mine?.error;
-  $("keep-how").textContent = "Save the model to a folder of its own. Then it works without this page. "
+  $("keep-how").textContent = "Save your AI to a folder of its own. Then it works without this page. "
     + (r.gguf === false ? NOT_OLLAMA : "Or use it in Ollama. That is a free program that runs models on your own computer.");
   $("name").disabled = $("save-go").disabled = $("ollama-go").disabled = saving();
   $("save-go").textContent = copy?.phase === "working" ? "Saving" : "Save to a folder";
@@ -507,25 +590,26 @@ $("folder-show").addEventListener("click", () => askSave("/api/show", {}));
 // Whether the page lists all the answers of the test, and how many it lists at first.
 let all = false;
 const FIRST = 3;
+const MORE = "Give it more rows or start from a larger AI.";
 
 /** What the training changed: a score if answers are right or wrong, or else the error on the examples kept aside. */
 function showResult(r) {
   const score = r.compare?.score, first = r.kept[0], last = r.kept.at(-1);
   $("result").hidden = r.phase !== "done" || !(r.compare || r.kept.length > 1);
   if ($("result").hidden) return;
-  let before, after, when = "after", more, why = "";
+  let before, after, when = "now", more, why = "";
   if (score) {
-    $("result-what").textContent = "Right answers to " + score.of + " questions it has not seen";
+    $("result-what").textContent = "Right answers on " + score.of + " rows it has not seen";
     [before, after] = [score.before, score.after].map((n) => n + " of " + score.of);
     more = "Right means the same answer as yours. Capitals do not count. Always answering \"" + score.common + "\" would get " + score.always + ". ";
-    if (score.after <= score.before) more += "This run did not help. Give it more examples or try a larger model.";
-    else if (score.after <= score.always) more += "The model is no better than that yet. Give it more examples or try a larger model.";
+    if (score.after <= score.before) more += "This did not help. " + MORE;
+    else if (score.after <= score.always) more += "The AI is no better than that yet. " + MORE;
     // Without this a low number before looks like a broken model.
     const words = (text) => text.trim().split(/\s+/).length;
     const longest = Math.max(...r.compare.rows.map((a) => words(a.right)));
     const sentences = r.compare.rows.filter((a) => !a.beforeRight && words(a.before) > longest).length;
     if (2 * sentences > score.of) {
-      why = "Before the training it mostly answered in sentences and only the same answer counts as right. That is why the first number is "
+      why = "Before it learned it mostly answered in sentences and only the same answer counts as right. That is why the first number is "
         + (score.before ? "low." : "0.");
     }
   } else if (r.kept.length > 1) {
@@ -536,7 +620,7 @@ function showResult(r) {
     if (last[0] !== r.step) when = "at step " + last[0];
     more = last[1] < first[1]
       ? "Lower is better. This says how far its answers are from yours."
-      : "Lower is better, so this run did not help. Give it more examples or try a larger model.";
+      : "Lower is better, so this did not help. " + MORE;
   }
   $("result-why").hidden = !why;
   $("result-why").textContent = why;
@@ -554,10 +638,12 @@ function showAnswers(r) {
   $("compare").hidden = !c;
   if (!c) return;
   $("all").hidden = all || c.rows.length <= FIRST;
-  $("compare-more").textContent = "The model did not learn from these. They come in the order of the file."
+  $("compare-more").textContent = "It did not learn from these. " + (c.score ? "Those that it still gets wrong come first." : "They come in the order of the file.")
     + (c.few ? " There are too few of them for a score." : "");
   $("all").textContent = "Show all " + c.rows.length;
-  const rows = all ? c.rows : c.rows.slice(0, FIRST);
+  // The wrong ones say more, so they come first.
+  const sorted = c.score ? [...c.rows].sort((a, b) => a.afterRight - b.afterRight) : c.rows;
+  const rows = all ? sorted : sorted.slice(0, FIRST);
   const key = r.dir + rows.length;
   if ($("answers").dataset.key === key) return;
   $("answers").dataset.key = key;
@@ -565,11 +651,12 @@ function showAnswers(r) {
     el("dd", { className: right === null ? "" : right ? "right" : "wrong" }, text || "(no answer)",
       ...(right === null ? [] : [el("span", { className: "hide" }, right ? " (right)" : " (wrong)")])));
   $("answers").replaceChildren(...rows.map((a) => el("article", {}, el("p", {}, a.question),
-    el("dl", {}, reply("Before", a.before, a.beforeRight), reply("After", a.after, a.afterRight), reply("Your answer", a.right, null)))));
+    el("dl", {}, reply("Before it learned", a.before, a.beforeRight), reply("Now", a.after, a.afterRight), reply("Your answer", a.right, null)))));
 }
 
 /** The error at each step: a line for the examples it learns from and dots for those kept aside. */
 function draw(r) {
+  $("loss").textContent = r.kept.length ? r.kept.at(-1)[1].toFixed(2) : "...";
   const c = $("plot"), ratio = devicePixelRatio || 1, w = c.clientWidth, h = c.clientHeight;
   if (!w) return;
   c.width = w * ratio;
@@ -608,7 +695,6 @@ function draw(r) {
     weight = 0.85 * weight + 0.15;
     return [step, mean / weight];
   });
-  $("loss").textContent = smooth.length ? smooth.at(-1)[1].toFixed(2) : "...";
   line(r.loss, "--soft", 1.5);
   line(smooth, "--s2", 3);
   g.fillStyle = color("--s1");
@@ -617,6 +703,7 @@ function draw(r) {
   }
 }
 
+$("try").addEventListener("click", () => pick(now.models[0].id));
 $("go").addEventListener("click", async () => {
   $("go").disabled = true;
   $("go-bad").hidden = true;
@@ -655,6 +742,18 @@ $("all").addEventListener("click", () => {
 $("again").addEventListener("click", () => {
   closed = true;
   show();
+  $("give").scrollIntoView({ block: "start" });
+});
+$("back").addEventListener("click", () => {
+  closed = false;
+  show();
+});
+$("quit").addEventListener("click", async () => {
+  if ((running() || saving() || filling) && !confirm("Your AI is not ready yet. Stop all the same?")) return;
+  clearTimeout(timer);
+  await ask("/api/quit", { method: "POST" }).catch(() => {});
+  clearTimeout(timer);
+  document.querySelector("main").replaceChildren(el("p", { className: "alert", role: "alert" }, "frugl has stopped and nothing of it runs any more. You can close this page. What you taught is still there when you open frugl again."));
 });
 for (const b of document.querySelectorAll("[data-copy]")) {
   b.addEventListener("click", async () => {
@@ -686,6 +785,8 @@ function show() {
   showExamples();
   showRun();
   $("dir").textContent = now.dir;
+  $("running").textContent = now.clicked ? "frugl runs on this computer and only this computer can open this page. When you close the page frugl stops by itself after five minutes."
+    : "frugl runs on this computer and only this computer can open this page.";
 }
 
 let timer;

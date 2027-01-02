@@ -13,8 +13,8 @@
 <header class="hero">
 <div class="wrap">
   <p class="brand"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2.5" y="9" width="7.5" height="14" rx="1.6" fill="#3f8fe8"/><rect x="11" y="9" width="9" height="14" rx="1.6" fill="#f47230"/><rect x="21" y="9" width="4.5" height="14" rx="1.6" fill="#00b894"/><rect x="27.3" y="5" width="2.2" height="22" rx="1.1" fill="#ffffff"/></svg>frugl</p>
-  <h1>Teach an AI model with your own examples</h1>
-  <p class="lede">It all happens on this computer. Your examples are not uploaded.</p>
+  <h1>Teach an AI to fill in your spreadsheet</h1>
+  <p class="lede">It all happens on this computer. Your spreadsheet is not uploaded and you need no account.</p>
 </div>
 </header>
 
@@ -22,39 +22,15 @@
 <p class="alert" id="alert" role="alert" hidden></p>
 <noscript><p class="alert">This page needs JavaScript.</p></noscript>
 
-<section class="card" id="pick" aria-labelledby="pick-title">
-  <h2 id="pick-title"><span class="num">1</span>Pick a model</h2>
-  <p class="sub">Each one already knows how to chat. Your examples teach it how you want it to answer.</p>
-  <fieldset class="models" id="models">
-    <legend class="hide">Model</legend>
-  </fieldset>
-  <form class="find" id="find">
-    <label for="words">Or find another one on Hugging Face</label>
-    <div class="row">
-      <input type="search" id="words" placeholder="Type a name or paste a link" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="300">
-      <button class="button" type="submit" id="search">Search</button>
-    </div>
-    <p class="muted">Only what you type here goes to Hugging Face. Your examples stay on this computer.</p>
-  </form>
-  <p class="bad" id="find-bad" role="alert" hidden></p>
-  <div id="hits" hidden>
-    <p class="muted" id="hits-what" role="status"></p>
-    <ul class="hits" id="hits-all"></ul>
-  </div>
-  <fieldset class="models" id="found" aria-live="polite">
-    <legend class="hide">Models you found</legend>
-  </fieldset>
-</section>
-
 <section class="card" id="give" aria-labelledby="give-title">
-  <h2 id="give-title"><span class="num">2</span>Give it examples</h2>
-  <p class="sub">Drop in your spreadsheet, click the column you want filled in, and train. At least 10 rows and a few hundred work better.</p>
+  <h2 id="give-title"><span class="num">1</span>Your spreadsheet</h2>
+  <p class="sub">Take one with a column that you fill in by hand, such as the kind of each request. The AI learns it from the rows that you have filled in. It needs at least 10 of them and a few hundred work better.</p>
   <div class="drop" id="drop">
     <p class="actions">
-      <label class="button">Choose a file<input class="hide" type="file" id="file" accept=".csv,.tsv,.xlsx,.txt,.jsonl,.json"></label>
+      <label class="button primary">Choose a spreadsheet<input class="hide" type="file" id="file" accept=".csv,.tsv,.xlsx,.txt,.jsonl,.json"></label>
     </p>
     <p class="muted">Or drop the file here.</p>
-    <p class="own">No file yet? Try one of ours:</p>
+    <p class="own">No spreadsheet at hand? Try one of ours:</p>
     <p class="actions">
       <button class="button" type="button" data-own="requests">Sort requests</button>
       <button class="button" type="button" data-own="pirates">Talk like a pirate</button>
@@ -80,52 +56,66 @@
     <pre>Date,Description,Amount,Category
 2026-03-02,Train to Berlin,89.00,Travel
 2026-03-04,"Lunch, two guests",41.50,Meals</pre>
-    <p>Or a JSONL file with one chat on each line, as for OpenAI's chat models:</p>
+    <p>Or, to teach it how to chat, a JSONL file with one chat on each line, as for OpenAI's chat models:</p>
     <pre>{"messages": [{"role": "user", "content": "Where is my order?"}, {"role": "assistant", "content": "It left our shop on Monday."}]}</pre>
   </details>
 </section>
 
 <section class="card" id="train" aria-labelledby="train-title">
-  <h2 id="train-title"><span class="num">3</span>Train it</h2>
+  <h2 id="train-title"><span class="num">2</span>Teach it</h2>
   <div id="ready">
     <p class="sub" id="plan"></p>
-    <p class="actions"><button class="button primary" type="button" id="go" disabled>Train the model</button></p>
+    <p class="actions"><button class="button primary" type="button" id="go" disabled>Teach the AI</button><button class="button primary" type="button" id="try" hidden>Try again</button><button class="button" type="button" id="back" hidden>Back to the AI you have</button></p>
     <p class="bad" id="go-bad" role="alert" hidden></p>
+    <details id="pick">
+    <summary>Start from another AI</summary>
+    <p class="sub" id="pick-what">Each of these can already read and write. Your rows teach it your column. A larger one makes fewer mistakes and takes longer. Are your rows not in English? Then take one whose name starts with Qwen.</p>
+  <fieldset class="models" id="models">
+    <legend class="hide">Model</legend>
+  </fieldset>
+  <form class="find" id="find">
+    <label for="words">Or find another one on Hugging Face</label>
+    <div class="row">
+      <input type="search" id="words" placeholder="Type a name or paste a link" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="300">
+      <button class="button" type="submit" id="search">Search</button>
+    </div>
+    <p class="muted">Only what you type here goes to Hugging Face. Your examples stay on this computer.</p>
+  </form>
+  <p class="bad" id="find-bad" role="alert" hidden></p>
+  <div id="hits" hidden>
+    <p class="muted" id="hits-what" role="status"></p>
+    <ul class="hits" id="hits-all"></ul>
+  </div>
+  <fieldset class="models" id="found" aria-live="polite">
+    <legend class="hide">Models you found</legend>
+  </fieldset>
+    </details>
   </div>
   <div id="run" hidden>
     <p class="state" id="state" role="status"></p>
     <p class="muted" id="state-more"></p>
     <p class="muted" id="state-ollama" hidden></p>
     <div class="progress" id="progress" role="progressbar" aria-label="Progress" aria-valuemin="0" aria-valuemax="100"><i id="bar"></i></div>
+    <div class="three" id="progress-now" hidden>
+      <p><b id="step"></b><span>done</span></p>
+      <p><b id="left"></b><span>time left</span></p>
+    </div>
     <div id="result" hidden>
       <div class="result">
         <h3 id="result-what"></h3>
         <div class="three">
-          <p><b id="before"></b><span>before</span></p>
-          <p><b id="after"></b><span id="after-what">after</span></p>
+          <p><b id="before"></b><span>before it learned</span></p>
+          <p><b id="after"></b><span id="after-what">now</span></p>
         </div>
         <p class="muted" id="result-more"></p>
         <p class="muted" id="result-why" hidden></p>
       </div>
       <div id="compare" hidden>
-        <h3>The same questions before and after</h3>
+        <h3>What it answers</h3>
         <p class="muted" id="compare-more"></p>
         <div id="answers"></div>
         <p class="actions"><button class="button" type="button" id="all"></button></p>
       </div>
-    </div>
-    <div id="live">
-    <div id="curve" hidden>
-      <div class="three" id="progress-now">
-        <p><b id="step"></b><span>steps</span></p>
-        <p><b id="left"></b><span>time left</span></p>
-        <p><b id="loss"></b><span>error</span></p>
-      </div>
-      <h3>How far its answers are from yours</h3>
-      <canvas id="plot" role="img" aria-label="A curve of the error at each step. It falls as the model learns."></canvas>
-      <p class="key"><span class="learns">on the examples it learns from, as an average</span><span class="kept">on the examples kept aside</span></p>
-      <p class="muted">Lower is better. A curve that goes up and down a little is normal.</p>
-    </div>
     </div>
     <p class="note" id="note" hidden></p>
     <div class="ask" id="ask" hidden>
@@ -133,18 +123,18 @@
       <p class="actions">
         <button class="button" type="button" id="keep">Keep what it learned</button>
         <button class="button" type="button" id="throw">Throw it away</button>
-        <button class="button" type="button" id="on">Go on training</button>
+        <button class="button" type="button" id="on">Go on</button>
       </p>
     </div>
     <p class="actions">
       <button class="button" type="button" id="stop">Stop</button>
-      <button class="button" type="button" id="again">Train another one</button>
+      <button class="button" type="button" id="again">Teach it again or teach another one</button>
     </p>
   </div>
 </section>
 
 <section class="card" id="saved" aria-labelledby="saved-title" hidden>
-  <h2 id="saved-title"><span class="num">4</span>Use it</h2>
+  <h2 id="saved-title"><span class="num">3</span>Use it</h2>
   <h3 id="talk-title">Talk to it here</h3>
   <div class="talk" id="talk" role="log" aria-label="Chat" hidden></div>
   <form class="say" id="say">
@@ -154,8 +144,18 @@
     <button class="button" type="button" id="over" hidden>Start over</button>
   </form>
   <p class="muted" id="say-more" role="status"></p>
-  <div id="keep-it">
-    <h3>Keep it</h3>
+  <div id="whole" hidden>
+    <h3>Fill in a whole spreadsheet</h3>
+    <p class="muted" id="whole-how"></p>
+    <p class="actions">
+      <button class="button" type="button" id="fill-given"></button>
+      <label class="button" id="fill-label">Choose a spreadsheet<input class="hide" type="file" id="fill-file" accept=".csv,.tsv,.xlsx"></label>
+    </p>
+    <p id="fill-what" role="status"></p>
+  </div>
+  <p class="muted" id="remembers">frugl remembers this AI. Open frugl again and it is here.</p>
+  <details id="keep-it">
+    <summary>Use it in other programs</summary>
     <p id="keep-how"></p>
     <form class="say" id="save">
       <label for="name">Name</label>
@@ -178,16 +178,24 @@
       <p class="muted">The file for Ollama is in this folder:</p>
       <pre id="ollama-dir"></pre>
     </div>
-  </div>
+  </details>
   <details id="went">
     <summary>How the training went</summary>
-    <p>Your examples, what the model learned and all that frugl printed are in this folder:</p>
+    <p>Your examples, what the AI learned and all that frugl printed are in this folder:</p>
     <pre id="saved-dir"></pre>
+    <div id="curve" hidden>
+      <h3>How far its answers are from yours</h3>
+      <canvas id="plot" role="img" aria-label="A curve of the error at each step. It falls as the model learns."></canvas>
+      <p class="key"><span class="learns">on the examples it learns from, as an average</span><span class="kept">on the examples kept aside</span></p>
+      <p class="muted">Lower is better. The last one is <b id="loss"></b>. A curve that goes up and down a little is normal.</p>
+    </div>
   </details>
 </section>
 
 <footer>
-  <p>Runs are kept in <b id="dir"></b>. frugl never deletes your files.</p>
+  <p id="running"></p>
+  <p class="actions"><button class="button" type="button" id="quit">Stop frugl</button></p>
+  <p>All it makes is in the folder <b id="dir"></b>. frugl never deletes your files.</p>
 </footer>
 </main>
 </body>
