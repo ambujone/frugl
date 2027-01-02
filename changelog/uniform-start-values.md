@@ -1,1 +1,1 @@
-- A param can start from `uniform(a)`, any value from `-a` to `a` alike.
+- A param can start from `uniform(a)`, any value from `-a` to `a` alike. `uniform` is now a builtin name, so a function or `const` of your own with that name needs another one.

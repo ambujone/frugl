@@ -239,7 +239,6 @@ pub(crate) fn without_int8(mut e: FitError) -> FitError {
     e
 }
 
-/// Whether the state `name` is one that a `state NAME: TYPE` line declares.
 /// Whether `s` only carries a value between the graphs of one step, which writes
 /// it before it reads it.
 pub(crate) fn is_carried(s: &StateInfo) -> bool {
@@ -252,6 +251,7 @@ pub(crate) fn unsaved(s: &StateInfo) -> bool {
     frugl_autodiff::is_sum(s) || is_carried(s)
 }
 
+/// Whether the state `name` is one that a `state NAME: TYPE` line declares.
 pub(crate) fn is_own(name: &str) -> bool {
     !name.contains('.')
 }

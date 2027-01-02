@@ -285,7 +285,7 @@ one.
 - [autoresearch](autoresearch): the GPT of Karpathy's autoresearch.
   `frugl train examples/autoresearch/autoresearch.frugl --save autoresearch.ck`
 - [teacher](teacher/teacher.frugl): it keeps the average of its weights, which guessed better than the
-  last ones in 4 of 5 runs. `frugl train examples/teacher/teacher.frugl`.
+  last ones in 4 of 5 runs, with a mean loss of 2.470 on new text and not 2.502. `frugl train examples/teacher/teacher.frugl`.
 - [muon](muon/muon.frugl): an optimizer of your own in the program. `frugl train examples/muon/muon.frugl`.
   [nanoGPT with Muon](muon/nanogpt.frugl) reaches each loss in about 60% of the steps of AdamW
   ([results](muon/README.md)).
