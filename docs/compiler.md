@@ -366,10 +366,10 @@ C on Linux, 64 KB on other systems or 512 KB for Metal and CUDA, and one
 `cc` per core compiles them at the same time, at most 6 (`FRUGL_JOBS`
 sets how many). With Accelerate or the portable GEMM one more file
 defines the GEMMs of `frugl_rt.h` for all of them, so each part compiles
-only its own functions. With a library such as OpenBLAS each part holds
-its own calls of the library, and the dot products of `frugl_rt.h` if it
-has a matmul of few rows or of bf16, q8 or q4 weights. One more `cc`
-links them into the library.
+only its own functions. So it does with a library such as OpenBLAS if the
+step has matmuls of bf16, q8 or q4 weights. A part with a matmul of few rows
+keeps its own GEMMs there. Without such weights each part holds its own calls
+of the library. One more `cc` links them into the library.
 
 ### Without a C compiler
 

@@ -1,0 +1,1 @@
+- The first step of a LoRA comes sooner on a computer with OpenBLAS: `cc` compiles the products with frozen weights once and not in every part.
