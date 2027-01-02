@@ -57,6 +57,7 @@ unsafe extern "system" {
     fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
     fn TerminateJobObject(job: *mut c_void, code: u32) -> i32;
     fn GenerateConsoleCtrlEvent(event: u32, group: u32) -> i32;
+    fn GetConsoleProcessList(list: *mut u32, len: u32) -> u32;
 }
 
 #[link(name = "bcrypt")]
@@ -82,6 +83,14 @@ pub fn lock(file: &File, shared: bool, wait: bool) -> Option<bool> {
     }
     let e = std::io::Error::last_os_error().raw_os_error();
     (e == Some(ERROR_LOCK_VIOLATION)).then_some(false)
+}
+
+/// Whether the window of this process opened for it alone, as after a double click. In
+/// a terminal the shell has the window too.
+pub fn has_own_window() -> bool {
+    let mut list = [0u32; 2];
+    // SAFETY: `list` has room for two numbers.
+    unsafe { GetConsoleProcessList(list.as_mut_ptr(), 2) == 1 }
 }
 
 /// The bytes of memory of this computer.
