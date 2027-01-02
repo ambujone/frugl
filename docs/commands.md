@@ -18,6 +18,7 @@
 | train | `frugl train` | [Fine-tune on your chats](fine-tune-on-your-chats.md) |
 | check a training that somebody else did | `frugl audit` | [Check a training](check-a-training.md) |
 | see how a training goes | `frugl status` | [Stop and go on](stop-and-go-on.md) |
+| train a PyTorch model in less memory | `import frugl` in your script | [Train a PyTorch model](pytorch.md) |
 | find the slow lines of a program | `frugl train --profile` | [below](#where-the-time-of-a-step-goes) |
 | test what it learned | `frugl score` | [Did it learn?](did-it-learn.md) |
 | see if a new version is better | `frugl score NEW --last OLD` | [Keep your AI up to date](keep-your-ai-up-to-date.md) |

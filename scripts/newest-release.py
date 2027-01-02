@@ -37,6 +37,7 @@ NEWER = [
     ("docs/language.md", "x > 0.0 and x < 1.0", "and, or and not on tensors"),
     ("docs/language.md", "state     teacher = model", "state, update, let, log and step in a train block"),
     ("docs/openai-fine-tuning-file.md", "frugl score my-tool-ai", "a score for tool calls"),
+    ("docs/pytorch.md", "python train.py", "import frugl"),
     ("docs/teach-your-data.md", "frugl new calls.jsonl", "live call logs"),
     ("docs/train-in-a-web-page.md", "python3 examples/tab/start.py", "weights on the disk of the visitor"),
     ("docs/train-on-your-spreadsheet.md", "Better on the whole test", "the line that says Better, Not better or Cannot tell yet"),

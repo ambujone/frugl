@@ -14,6 +14,7 @@
 | know if one model fits your graphics card, or make it fit | [Will it fit on your GPU?](will-it-fit.md) |
 | call your model from your app | [Use your own LLM in your app](use-your-llm-in-your-app.md) |
 | teach or use a model in Ollama | [Fine-tune a model in Ollama](run-your-model-in-ollama.md) |
+| train your PyTorch model in less memory | [Train a PyTorch model in less memory](pytorch.md) |
 | write your own loss | [Write your own loss function](write-your-own-loss.md) |
 
 A command that names `examples/` runs in the folder that [holds it](install.md#get-the-examples). All others run in any folder.

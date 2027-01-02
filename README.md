@@ -145,6 +145,8 @@ disk. [Copy the command](docs/newest-models.md#talk-to-35-billion-parameters-on-
   AI on all 500. A program that only counts words gets 281 right.
 - **35 billion parameters:** [every round of the
   test](https://github.com/ambujone/frugl/blob/main/bench/expert-cache/MARKS.md#result-of-part-3-pass).
+- **Your PyTorch script:** two lines train it in the memory that you give it. A small GPT took 1.6 GiB
+  in place of 3.6 with the same losses. [Try it](docs/pytorch.md).
 - **Memory against PyTorch:** GPT-2 124M trained in 1,904 MiB on a Tesla T4 and in 2,564 MiB with
   PyTorch 2.16. Both used batch 4x64 and ended at the same loss. [See the
   test](docs/benchmarks.md#against-pytorch-on-a-tesla-t4).

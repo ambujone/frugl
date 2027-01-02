@@ -1,0 +1,1 @@
+- Train your PyTorch model in the memory that you give it. Write `import frugl` and `model = frugl.compile(model, budget="2GiB")` into your script and frugl says before the first step what it will take. A small GPT took 1.6 GiB in place of 3.6 with the same losses. [Try it](../docs/pytorch.md).
