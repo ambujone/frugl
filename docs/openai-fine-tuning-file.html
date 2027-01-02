@@ -30,7 +30,7 @@ try { look(localStorage.getItem("guides-look")); } catch {}</script>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="guides.css">
 <script src="guides.js" defer></script>
-<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Use your OpenAI fine-tuning file to train a model that you own", "description": "OpenAI ended self-serve fine-tuning. Use the same JSONL file to train a small model that you own and call it as you call OpenAI. Free and open source.", "url": "https://ambujone.github.io/frugl/openai-fine-tuning-file.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/openai-fine-tuning-file.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T16:03:37+07:00", "dateModified": "2027-01-01T22:42:30+07:00", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Use your OpenAI fine-tuning file to train a model that you own", "item": "https://ambujone.github.io/frugl/openai-fine-tuning-file.html"}]}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Use your OpenAI fine-tuning file to train a model that you own", "description": "OpenAI ended self-serve fine-tuning. Use the same JSONL file to train a small model that you own and call it as you call OpenAI. Free and open source.", "url": "https://ambujone.github.io/frugl/openai-fine-tuning-file.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/openai-fine-tuning-file.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T16:03:37+07:00", "dateModified": "2027-01-02T12:29:55+07:00", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Use your OpenAI fine-tuning file to train a model that you own", "item": "https://ambujone.github.io/frugl/openai-fine-tuning-file.html"}]}]}</script>
 </head>
 <body>
 <a class="skip" href="#text">Go to the text</a>
@@ -104,7 +104,7 @@ leave those lines out.</p>
 <tr><td>the role <code>developer</code></td><td>write <code>system</code></td></tr>
 <tr><td><code>content</code> as a list of text parts</td><td>write the text as one string</td></tr>
 <tr><td>images</td><td><a href="teach-your-data.html#train-on-your-scanned-pages">train on them</a> with a Qwen 3.5 model</td></tr>
-<tr><td><code>tools</code>, <code>tool_calls</code> or the role <code>tool</code></td><td>add <code>--model Qwen/Qwen3-0.6B</code> to learn <a href="fine-tune-on-your-chats.html#chats-with-tools">the calls</a>. <code>frugl score</code> counts a call as right when it has the same tool and the same arguments</td></tr>
+<tr><td><code>tools</code>, <code>tool_calls</code> or the role <code>tool</code></td><td>add <code>--model Qwen/Qwen3-0.6B</code> to learn <a href="fine-tune-on-your-chats.html#chats-with-tools">the calls</a>. <code>frugl score my-tool-ai</code> counts a call as right when it has the same tool and the same arguments. This needs <a href="install.html#the-newest-code">the newest code</a></td></tr>
 <tr><td><code>preferred_output</code> (a preference file)</td><td>run the <code>jq</code> command in the error, which keeps the preferred replies, or <a href="preferences.html#training-on-preferences-dpo">train on the pairs with DPO</a></td></tr>
 </tbody></table></div>
 <p>If an OpenAI model wrote replies in your file check
@@ -115,7 +115,7 @@ output for.</p>
 <a href="run-your-model-in-ollama.html"><span>Guide before</span><strong>A model in Ollama</strong></a>
 </nav>
 <footer>
-<p>Last change on <time datetime="2027-01-01T22:42:30+07:00">1 January 2027</time>. <a href="openai-fine-tuning-file.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/openai-fine-tuning-file.md">correct it on GitHub</a>.</p>
+<p>Last change on <time datetime="2027-01-02T12:29:55+07:00">2 January 2027</time>. <a href="openai-fine-tuning-file.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/openai-fine-tuning-file.md">correct it on GitHub</a>.</p>
 <p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
 </main>
