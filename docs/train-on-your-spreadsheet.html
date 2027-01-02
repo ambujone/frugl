@@ -30,7 +30,7 @@ try { look(localStorage.getItem("guides-look")); } catch {}</script>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="guides.css">
 <script src="guides.js" defer></script>
-<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Fine-tune an LLM on your Excel or CSV file", "description": "Fine-tune an LLM on an Excel or CSV file on your own computer. Pick the job, copy two commands or click through it and see the score on rows it never saw.", "url": "https://ambujone.github.io/frugl/train-on-your-spreadsheet.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/train-on-your-spreadsheet.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-26T09:30:01Z", "dateModified": "2027-01-02T12:29:55+07:00", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Fine-tune an LLM on your Excel or CSV file", "item": "https://ambujone.github.io/frugl/train-on-your-spreadsheet.html"}]}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Fine-tune an LLM on your Excel or CSV file", "description": "Fine-tune an LLM on an Excel or CSV file on your own computer. Pick the job, copy two commands or click through it and see the score on rows it never saw.", "url": "https://ambujone.github.io/frugl/train-on-your-spreadsheet.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/train-on-your-spreadsheet.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-26T09:30:01Z", "dateModified": "2027-01-02T07:13:15Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Fine-tune an LLM on your Excel or CSV file", "item": "https://ambujone.github.io/frugl/train-on-your-spreadsheet.html"}]}]}</script>
 </head>
 <body>
 <a class="skip" href="#text">Go to the text</a>
@@ -106,7 +106,8 @@ numbers</a>.</p>
 </b></code></pre></div>
 <p><code>frugl predict</code> answers a whole file of new texts, one on each line or a table, and writes it with one
 more column. A model of fields also gives a column for each. A new
-table may have its columns in any order: frugl takes those with the names that you gave to <code>frugl new</code>. <code>frugl score</code> asks about the rows that it kept back and counts the right answers.</p>
+table may have its columns in any order: frugl takes those with the names that you gave to <code>frugl new</code>. <code>frugl score</code> asks about the rows that it kept back and counts the right answers.
+With <a href="install.html#the-newest-code">the newest code</a> both read your Excel file too.</p>
 <h2 id="let-it-answer-alone-when-it-is-sure">Let it answer alone when it is sure <a class="at" href="#let-it-answer-alone-when-it-is-sure" aria-label="Link to this part"></a></h2>
 <p><strong>frugl needs about 900 rows to let your AI answer alone when it is sure.</strong> A promise of 5
 wrong answers in 100 takes 90 kept rows without a
@@ -205,8 +206,9 @@ words, such as customers with a plan and a fee, go to
 <a href="train-on-numbers.html#from-a-csv-table-to-a-model">From a CSV table to a model</a>.</p>
 <p>The first three jobs teach SmolLM2-135M-Instruct (269 MB) with LoRA. <code>--model</code>
 takes another model's id or directory. The model learns with the instruction in
-<code>system.txt</code> of the folder. <code>frugl predict</code> and <code>frugl chat</code> give it that one, so
-an app of your own has to send it too.</p>
+<code>system.txt</code> of the folder. <code>frugl predict</code> and <code>frugl chat</code> give it that one. With
+<a href="install.html#the-newest-code">the newest code</a> <code>frugl serve</code> and <a href="export.html">each export</a> do so too and your
+app sends only the text. Before that it sends <code>system.txt</code> as the system message.</p>
 <p><strong>Stop and go on.</strong> Ctrl-C, or <code>kill</code> for a run with <code>--detach</code>, ends the training and
 saves what the model learned. With <code>--save FILE.ck</code> frugl prints the
 command that trains the rest.</p>
@@ -221,7 +223,7 @@ answers</a>.</p>
 <a href="commands.html"><span>Guide before</span><strong>All commands</strong></a>
 </nav>
 <footer>
-<p>Last change on <time datetime="2027-01-02T12:29:55+07:00">2 January 2027</time>. <a href="train-on-your-spreadsheet.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/train-on-your-spreadsheet.md">correct it on GitHub</a>.</p>
+<p>Last change on <time datetime="2027-01-02T07:13:15Z">2 January 2027</time>. <a href="train-on-your-spreadsheet.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/train-on-your-spreadsheet.md">correct it on GitHub</a>.</p>
 <p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
 </main>
