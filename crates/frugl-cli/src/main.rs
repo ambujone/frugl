@@ -29,6 +29,8 @@ mod build;
 mod chat;
 mod chip;
 mod choices;
+#[cfg(target_os = "linux")]
+mod curl;
 mod datafile;
 mod decided;
 mod detach;
@@ -132,6 +134,11 @@ fn end_on_closed_pipe() {
 fn main() -> ExitCode {
     #[cfg(unix)]
     set_signals();
+    #[cfg(target_os = "linux")]
+    if std::env::args_os().nth(1).is_some_and(|a| a == "curl") {
+        let args: Vec<_> = std::env::args_os().skip(2).collect();
+        return ExitCode::from(curl::command(&args));
+    }
     quiet_print_errors();
     detach::adopt();
     let args: Vec<String> = std::env::args().skip(1).collect();

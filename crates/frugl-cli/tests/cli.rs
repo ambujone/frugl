@@ -11140,13 +11140,14 @@ fn a_forgotten_file_is_named_with_what_to_do() {
     let rows = (0..30).map(|i| format!("ping {i},a\nsea {i},b\n"));
     let table = format!("text,label\n{}", rows.collect::<String>());
     std::fs::write(dir.join("data.csv"), table).unwrap();
-    // No curl is on this PATH.
+    // No curl is on this PATH, and nothing answers a frugl that finds its library.
     let run = |command: &str| {
         let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
             .args(command.split_whitespace())
             .current_dir(&dir)
             .env("PATH", dir.join("nothing"))
             .env("XDG_CACHE_HOME", dir.join("cache"))
+            .env("HF_ENDPOINT", "http://127.0.0.1:9")
             .env_remove("HF_HUB_OFFLINE")
             .env_remove("HF_HOME")
             .env_remove("HF_HUB_CACHE")
@@ -11170,10 +11171,7 @@ fn a_forgotten_file_is_named_with_what_to_do() {
     let new = "new data.csv --job labels --steps 1 -o ai --model";
     // Windows has a curl that it finds without the PATH.
     if cfg!(unix) {
-        fails(
-            &format!("{new} some/model"),
-            "With internet: install curl and run this again.\n",
-        );
+        fails(&format!("{new} some/model"), " and run this again.");
     }
     fails(
         &format!("{new} ./modle"),
@@ -12415,6 +12413,27 @@ fn app_trains_a_model_that_the_user_found() {
     assert!(!app.send("GET", "/api/state", "").1.contains("hf_secret"));
     drop(app);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A fresh Ubuntu desktop has the library of curl and not its command, nor a C compiler.
+#[cfg(target_os = "linux")]
+#[test]
+fn app_downloads_without_the_command_curl() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-app-nocurl-{}", std::process::id()));
+    tiny_chat_model(&dir);
+    let (url, log) = fake_hub(&dir.join("model"));
+    let app = AppServer::start_with(&dir, "2", &url, Some("hf_secret"), false);
+    app.train_model("owner/tiny");
+    let before = ["download", "prepare", "train", "test"];
+    let state = app.wait(|s| !before.contains(&phase(s)));
+    assert_eq!(phase(&state), "done", "{state:?}");
+    // The token goes with the files as it does with the command.
+    let asked = log.lock().unwrap().clone();
+    let weights = asked.iter().find(|r| r.contains("model.safetensors"));
+    assert!(weights.is_some_and(|r| r.contains("token")), "{asked:?}");
+    let none = app.look("owner/none").0;
+    assert!(text_of(&none, "room").contains("no public model with the name owner/none"));
+    app.end(&dir);
 }
 
 /// The page says why it cannot train a model and what to do, and the pick

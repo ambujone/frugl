@@ -1209,7 +1209,7 @@ impl Hub {
                 "HF_HUB_OFFLINE is set, so frugl downloads nothing".into(),
             ));
         }
-        let mut c = Command::new("curl");
+        let mut c = curl_command();
         // Without --globoff a file name with [1-9] or {a,b} is many URLs.
         c.args(["--location", "--silent", "--show-error", "--globoff"])
             .args(["--connect-timeout", "30"])
@@ -1655,6 +1655,28 @@ impl Hub {
             .wait_with_output()
             .map_err(|e| format!("curl: {}", frugl_train::io_message(&e)))
     }
+}
+
+/// Starts `curl`, or frugl itself as `curl` on a Linux desktop that has only its
+/// library.
+fn curl_command() -> Command {
+    #[cfg(target_os = "linux")]
+    {
+        static OWN: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+        let own = OWN.get_or_init(|| {
+            let asked = (Command::new("curl").arg("--version"))
+                .stdin(Stdio::null())
+                .output();
+            let gone = asked.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+            (gone && crate::curl::is_here()).then(|| std::env::current_exe().ok())?
+        });
+        if let Some(own) = own {
+            let mut c = Command::new(own);
+            c.arg("curl");
+            return c;
+        }
+    }
+    Command::new("curl")
 }
 
 /// The message of curl's error on `stderr`, without its `curl: (N)`.
