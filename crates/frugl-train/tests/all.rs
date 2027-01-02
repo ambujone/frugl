@@ -44,6 +44,7 @@ mod cuda;
 mod designs;
 mod devices;
 mod dory2;
+mod doubt;
 mod dpo;
 mod dropout;
 mod families;

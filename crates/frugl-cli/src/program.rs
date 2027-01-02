@@ -62,12 +62,16 @@ pub fn forward(cmd: &str, path: &str) -> Result<Graph, String> {
 }
 
 /// Prints the warnings of the compiler for program `m`, read from `src` at
-/// `path`, and warns if its model sees what it has to guess.
+/// `path`, and warns if its model sees what it has to guess or cannot learn
+/// what it should.
 pub fn warn(path: &str, src: &str, m: &Module) {
     for d in &m.warnings {
         eprint!("{}", d.render_warning(path, src));
     }
     if let Some(d) = frugl_train::peek(m, src) {
+        eprint!("{}", d.render_warning(path, src));
+    }
+    for d in frugl_train::doubts(m) {
         eprint!("{}", d.render_warning(path, src));
     }
 }
