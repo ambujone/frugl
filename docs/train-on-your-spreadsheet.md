@@ -82,6 +82,8 @@ frugl train mail2
 frugl score mail2 --last mail
 ```
 
+The last line of this needs [the newest code](install.md#the-newest-code):
+
 ```
 Next to the last version in mail: 28 of 40 right now and 20 before
 Old mistakes: 10 fixed and 10 still there. New mistakes: 2.
