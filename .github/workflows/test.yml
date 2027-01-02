@@ -478,7 +478,7 @@ jobs:
         env:
           FRUGL_REQUIRE_VULKAN: 1
       # What `frugl export --torch` writes has to give frugl's numbers in
-      # PyTorch.
+      # PyTorch and `import frugl` those of PyTorch.
       - name: Install PyTorch for the CPU
         if: ${{ !cancelled() }}
         run: |
@@ -486,7 +486,8 @@ jobs:
           "$RUNNER_TEMP/torch/bin/pip" install --quiet torch==2.16.0 --index-url https://download.pytorch.org/whl/cpu
           "$RUNNER_TEMP/torch/bin/pip" install --quiet numpy==2.5.5 safetensors==0.8.0
       - if: ${{ !cancelled() }}
-        run: cargo-nextest nextest run $TESTS -E 'test(/^to_torch::/)'
+        # `import frugl` runs the command, which has to lie where it was built.
+        run: cargo-nextest nextest run $TESTS --extract-to . --extract-overwrite -E 'test(/^to_torch::/) + binary(pytorch)'
         env:
           FRUGL_PYTHON: ${{ runner.temp }}/torch/bin/python
           FRUGL_REQUIRE_TORCH: 1
