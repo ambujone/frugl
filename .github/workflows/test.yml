@@ -58,27 +58,32 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: echo "passed=$(scripts/ci-macos-passed.sh || echo false)" >> "$GITHUB_OUTPUT"
 
-  # Free macOS runners are scarce, so the full suite runs there in one job,
-  # only at night, by hand and before a release. metal.yml has the tests with
-  # Metal for pull requests. scripts/ci-macos-passed.sh looks for this name.
+  # Free macOS runners are scarce, so the full suite runs there only at night, by
+  # hand and before a release. Three Macs run a third each. metal.yml has the tests
+  # with Metal for pull requests. scripts/ci-macos-passed.sh looks for the three names.
   macos:
-    name: test (macos-latest, 1, 1)
+    name: test (macos-latest, ${{ matrix.part }}, ${{ strategy.job-total }})
     needs: macos-passed
     if: >-
       ${{ !cancelled() && needs.macos-passed.outputs.passed != 'true' &&
       (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.ref_type == 'tag') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
     runs-on: macos-latest
-    timeout-minutes: 60
+    timeout-minutes: 40
     env:
       CCACHE_DIR: ${{ github.workspace }}/target/ccache
-      CCACHE_MAXSIZE: 400M
+      CCACHE_MAXSIZE: 150M
     steps:
       - uses: actions/checkout@v4
+      # Each part keeps only what its own tests compile.
       - uses: actions/cache/restore@v4
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: cc-macos-latest-1-1-newest
-          restore-keys: cc-macos-latest-1-1-
+          key: cc-macos-latest-3-${{ matrix.part }}-newest
+          restore-keys: cc-macos-latest-3-${{ matrix.part }}-
       - name: Install ccache
         run: scripts/ci-install-ccache.sh
       - uses: dtolnay/rust-toolchain@stable
@@ -87,15 +92,20 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
-      - run: cargo fmt --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - if: matrix.part == 1
+        run: cargo fmt --check
+      - if: matrix.part == 1
+        run: cargo clippy --workspace --all-targets -- -D warnings
       # Fail instead of skipping the tests that need `cc` or a Metal device if
-      # the runner lacks them.
-      - run: cargo nextest run --profile ci --workspace --no-fail-fast
+      # the runner lacks them. The name of a test decides its part, so a new test
+      # moves no other and the parts keep what ccache has for them.
+      - run: cargo nextest run --profile ci --workspace --no-fail-fast --partition "hash:$PART"
         env:
           FRUGL_REQUIRE_TOOLS: 1
+          PART: ${{ matrix.part }}/${{ strategy.job-total }}
       # nextest does not run doc tests.
-      - run: cargo test --workspace --doc
+      - if: matrix.part == 1
+        run: cargo test --workspace --doc
       - if: ${{ !cancelled() }}
         run: ccache --show-stats
       # One failed test does not cost the pull requests what cc compiled.
@@ -103,7 +113,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: cc-macos-latest-1-1-${{ github.run_id }}-${{ github.run_attempt }}
+          key: cc-macos-latest-3-${{ matrix.part }}-${{ github.run_id }}-${{ github.run_attempt }}
 
   # Before a merge: what does this pull request need?
   plan:
