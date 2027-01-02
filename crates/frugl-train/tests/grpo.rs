@@ -217,7 +217,16 @@ fn tied_groups_add_only_their_targets() {
             (sum, "/ max(sum(batch.mask), 1.0);"),
             ("  steps ", "  clip_grad_norm 0.01;\n  steps "),
         ],
+        // The log has a mean over all batches, so each of them runs whole.
+        [
+            (sum, "/ 50.0;"),
+            (
+                "  steps ",
+                "  let squares = sum(batch.adv ** 2);\n  log squares;\n  steps ",
+            ),
+        ],
     ];
+    let named = |l: &[Log]| l.iter().map(|l| l.named.clone()).collect::<Vec<_>>();
     for (i, edits) in programs.iter().enumerate() {
         let m = program(edits);
         let (cut, _, a) = trainer(&format!("tied{i}"), &m, true);
@@ -228,6 +237,7 @@ fn tied_groups_add_only_their_targets() {
                 .any(|l| l.tokens > 0 && !l.grpo.as_ref().unwrap().tied.is_empty())
         );
         assert_eq!(told(&logs), told(&want), "{edits:?}");
+        assert_eq!(named(&logs), named(&want), "{edits:?}");
         assert_eq!(x.env.params, y.env.params, "{edits:?}");
         assert_eq!(x.env.states, y.env.states, "{edits:?}");
         for dir in [a, b] {

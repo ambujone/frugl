@@ -76,57 +76,25 @@ impl Trainer {
             for j in 1..=self.accumulate {
                 let before = at.clone();
                 let batch = self.next_batch(&mut at);
-                let g = self.bind(env, seed, step, (j, j as f64), &batch)?;
-                let ends = ends(g);
-                let mut found = None;
-                let vals = eval_while(g, env, |vals| {
-                    go()?;
-                    let i = vals.len() - 1;
-                    if let Op::Param(p) = g.nodes[i].op
-                        && !vals[i].data.iter().all(finite)
-                    {
-                        return Err(format!(
-                            "`{}` was NaN or infinite before step {step}, so an earlier step broke \
-                             it",
-                            g.params[p as usize].name
-                        ));
+                let rows = (&before, &at, &batch);
+                let checked = |g: &Graph, env: &mut Env<F>| {
+                    self.checked(g, env, step, rows, (losses, k), src, go)
+                };
+                if self.when.runs(step) {
+                    let g = self.bind(env, seed, step, (j, j as f64), &batch)?;
+                    if let Some(found) = checked(g, env)? {
+                        return Ok(found);
                     }
-                    // A state may hold an infinity on purpose from its start.
-                    let kept = |s: Option<NodeId>| {
-                        (s.and_then(|s| vals.get(s.index())))
-                            .is_some_and(|v| !v.data.iter().all(finite))
-                    };
-                    let breaks = ends[i].is_some_and(|before| !kept(before));
-                    if breaks {
-                        found = vals[i].data.iter().position(|x| !finite(x));
-                    }
-                    Ok(found.is_none())
-                })
-                .map_err(|e| e.0)?;
-                if let Some(at_) = found {
-                    let batch_at = batch_axes(g, self.shape[0]);
-                    let end = NodeId(vals.len() as u32 - 1);
-                    let (node, at_) = origin(g, &vals, &batch_at, end, at_);
-                    let what = match vals[node.index()].data[at_].to_f64().is_nan() {
-                        true => "NaN",
-                        false => "infinite",
-                    };
-                    let b = Broken {
-                        step,
-                        node,
-                        at: at_,
-                        what,
-                    };
-                    let rows = (&before, &at, &batch);
-                    return Ok(self.report(g, &vals, &b, rows, losses, k, src));
                 }
-                for u in &g.updates {
-                    let name = match u.target {
-                        Persistent::Param(i) => &g.params[i as usize].name,
-                        Persistent::State(i) => &g.states[i as usize].name,
-                    };
-                    let v = vals[u.value.index()].clone();
-                    env.set(g, name, v).map_err(|e| e.0)?;
+                if j < self.accumulate {
+                    continue;
+                }
+                for p in self.parts.iter().filter(|p| p.runs(step)) {
+                    if let Some(found) =
+                        self.on_part(p, env, (step, seed), Some(&batch), checked)?
+                    {
+                        return Ok(found);
+                    }
                 }
             }
         }
@@ -138,11 +106,82 @@ impl Trainer {
         ))
     }
 
+    /// Runs `g`, a graph of step `step`, on `env` and gives the diagnostic of
+    /// the first value of it that breaks.
+    #[allow(clippy::too_many_arguments)]
+    fn checked<F: Float>(
+        &self,
+        g: &Graph,
+        env: &mut Env<F>,
+        step: u64,
+        rows: (&Batches, &Batches, &Inputs),
+        (losses, k): (&[f64], u64),
+        src: &str,
+        go: &dyn Fn() -> Result<(), String>,
+    ) -> Result<Option<Diagnostic>, String> {
+        let ends = ends(g);
+        let mut found = None;
+        let vals = eval_while(g, env, |vals| {
+            go()?;
+            let i = vals.len() - 1;
+            if let Op::Param(p) = g.nodes[i].op
+                && !vals[i].data.iter().all(finite)
+            {
+                return Err(format!(
+                    "`{}` was NaN or infinite before step {step}, so an earlier step broke \
+                             it",
+                    g.params[p as usize].name
+                ));
+            }
+            // A state may hold an infinity on purpose from its start.
+            let kept = |s: Option<NodeId>| {
+                (s.and_then(|s| vals.get(s.index()))).is_some_and(|v| !v.data.iter().all(finite))
+            };
+            let breaks = ends[i].is_some_and(|before| !kept(before));
+            if breaks {
+                found = vals[i].data.iter().position(|x| !finite(x));
+            }
+            Ok(found.is_none())
+        })
+        .map_err(|e| e.0)?;
+        if let Some(at_) = found {
+            let batch_at = batch_axes(g, self.shape[0]);
+            let end = NodeId(vals.len() as u32 - 1);
+            let (node, at_) = origin(g, &vals, &batch_at, end, at_);
+            let what = match vals[node.index()].data[at_].to_f64().is_nan() {
+                true => "NaN",
+                false => "infinite",
+            };
+            let b = Broken {
+                step,
+                node,
+                at: at_,
+                what,
+            };
+            return Ok(Some(self.report(g, &vals, &b, rows, losses, k, src)));
+        }
+        for u in &g.updates {
+            let name = match u.target {
+                Persistent::Param(i) => &g.params[i as usize].name,
+                Persistent::State(i) => &g.states[i as usize].name,
+            };
+            let v = vals[u.value.index()].clone();
+            env.set(g, name, v).map_err(|e| e.0)?;
+        }
+        Ok(None)
+    }
+
     /// About how long [`Trainer::explain`] takes for the steps after `from`
     /// up to `k` and how many bytes of values it holds at once.
     pub fn explain_cost<F: Float>(&self, from: u64, k: u64) -> (Duration, u64) {
         let batches = (k - from).saturating_mul(self.accumulate as u64);
-        let flops = frugl_plan::flops(&self.step) as f64 * batches as f64;
+        let more = self
+            .parts
+            .iter()
+            .map(|p| frugl_plan::flops(&p.graph))
+            .sum::<u64>();
+        let flops =
+            frugl_plan::flops(&self.step) as f64 * batches as f64 + more as f64 * (k - from) as f64;
         let elems = (self.step.nodes.iter()).fold(0u64, |sum, n| {
             sum.saturating_add(
                 n.ty.shape

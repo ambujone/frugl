@@ -13,7 +13,11 @@ impl Trainer {
         budget: Option<u64>,
         target: Target,
     ) -> Result<Fit, FitError> {
-        self.plans(step, target)?.fit(budget, self.host_memory)
+        let fit = self.plans(step, target)?.fit(budget, self.host_memory);
+        match self.parts.is_empty() {
+            true => fit,
+            false => fit.map_err(parts::without_int8),
+        }
     }
 
     /// Plans `step` for one budget after another. Each plan is that of

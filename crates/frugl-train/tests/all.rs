@@ -81,6 +81,7 @@ mod nanogpt;
 mod nemotron;
 mod new_design;
 mod pairs;
+mod parts;
 mod peek;
 mod pieces;
 mod profile;

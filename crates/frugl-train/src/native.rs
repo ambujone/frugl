@@ -33,6 +33,7 @@ use crate::kv::{CLASSES, Cache, DRAW as DRAWN, PICKED, SORTED as SORTS, UNIFORM}
 use crate::learned::{Base, Learned};
 use crate::nvrtc::Nvrtc;
 use crate::own;
+use crate::parts::{self, Named, is_own};
 use crate::pictures::{self, INPUTS, Placed, Shown};
 use crate::profile::{Clock, Spent, WatchFn};
 use crate::rows::Replies;
@@ -657,6 +658,9 @@ pub struct RunPlan {
     /// Bytes of the working memory of evaluation and of the update of
     /// several devices.
     pub eval_bytes: u64,
+    /// The most bytes of the working memory of a further graph of the step and
+    /// which one of [`Trainer::parts`] it is, or 0 without one.
+    pub part_bytes: (u64, usize),
     /// Bytes of the KV cache and the working memory of the models that write
     /// text, or 0 if the run writes none.
     pub text_bytes: u64,
@@ -672,7 +676,8 @@ impl RunPlan {
     /// The bytes that the run asks for, as [`frugl_plan::Fit::total_bytes`]
     /// counts them for the step alone.
     pub fn total_bytes(&self) -> u64 {
-        let work = [self.eval_bytes, self.text_bytes, self.rows_bytes];
+        let part = self.part_bytes.0;
+        let work = [self.eval_bytes, part, self.text_bytes, self.rows_bytes];
         let work = work.into_iter().fold(self.step_bytes, u64::max);
         self.persistent_bytes + work + self.outside
     }
@@ -762,8 +767,9 @@ struct Models {
 const STEP: &str = "frugl_train_step";
 /// The steps for short rows, the step of `T` tokens that computes only the
 /// logits that count and the one for groups that teach nothing (see
-/// [`Trainer::add_short_steps`]).
-const CUTS: [&str; crate::short::MOST + 2] = [
+/// [`Trainer::add_short_steps`]), or the further graphs of a step (see
+/// [`Trainer::parts`]). A program has only one of both kinds.
+const CUTS: [&str; crate::parts::MOST] = [
     "frugl_train_cut1",
     "frugl_train_cut2",
     "frugl_train_cut3",
@@ -774,6 +780,12 @@ const CUTS: [&str; crate::short::MOST + 2] = [
     "frugl_train_cut8",
     "frugl_train_cut9",
     "frugl_train_cut10",
+    "frugl_train_cut11",
+    "frugl_train_cut12",
+    "frugl_train_cut13",
+    "frugl_train_cut14",
+    "frugl_train_cut15",
+    "frugl_train_cut16",
 ];
 const FWD: &str = "frugl_train_fwd";
 /// The step and the forward model of the second card of a [`Split`].
@@ -970,6 +982,9 @@ impl Trainer {
             return Err(format!(
                 "the `step` of optimizer `{o}` declares the type of its param and the {name} backend does not run such a step yet, train with --backend c or --backend cuda"
             ));
+        }
+        if !self.parts.is_empty() && (self.devices > 1 || self.split.is_some() || self.two_parts) {
+            return Err("a step with `state` or several `step` blocks trains on one device".into());
         }
         check_device(device)?;
         let target = device.step_target(self.f16_matmuls);
@@ -1227,7 +1242,13 @@ impl Trainer {
             };
             models.iter().map(bytes).max().unwrap_or(0)
         };
-        let mut eval: Vec<_> = others.short.iter().chain(&others.update).collect();
+        // They are either the steps for short rows or the further graphs.
+        let (parts, short) = match self.parts.is_empty() {
+            true => (&[][..], &others.short[..]),
+            false => (&others.short[..], &[][..]),
+        };
+        let parts = (parts.iter().enumerate()).map(|(i, p)| (most(&[p]), i));
+        let mut eval: Vec<_> = short.iter().chain(&others.update).collect();
         let mut text: Vec<_> = others.kv.iter().flatten().collect();
         // Without a KV cache the text comes from the model that evaluates.
         match text.is_empty() && writes {
@@ -1244,11 +1265,13 @@ impl Trainer {
             persistent_bytes: at.persistent_bytes,
             step_bytes: at.transient_bytes.max(fit.plan.layout.transient_bytes),
             eval_bytes: most(&eval),
+            part_bytes: parts.max_by_key(|p| p.0).unwrap_or_default(),
             text_bytes: most(&text),
             rows_bytes: most(&row_models),
             outside: wide.fold(fit.outside, u64::max),
         };
-        let work = [run.eval_bytes, run.text_bytes, run.rows_bytes];
+        let part = run.part_bytes.0;
+        let work = [run.eval_bytes, part, run.text_bytes, run.rows_bytes];
         let work = work.into_iter().fold(run.step_bytes, u64::max);
         frugl_ir::sum_bytes([run.persistent_bytes, work, run.outside])?;
         Ok(run)
@@ -1265,7 +1288,9 @@ impl Trainer {
         let grpo = self.grpo.is_some();
         let step = (&fit.program, &fit.plan.layout);
         let run = self.run_beside(&fit, step, grpo.then_some(1.into()), grpo)?;
-        let least = run.eval_bytes.max(run.text_bytes).max(run.rows_bytes);
+        let least = (run.eval_bytes.max(run.part_bytes.0))
+            .max(run.text_bytes)
+            .max(run.rows_bytes);
         Ok((least, run.outside))
     }
 
@@ -1291,6 +1316,13 @@ impl Trainer {
                 Ok(Cow::Owned(frugl_plan::rewrite(&batch, &[], target)))
             }
         }
+    }
+
+    /// The graphs that have the params and the states of the step: those for
+    /// short rows or the further graphs of the step.
+    fn same_states(&self) -> Vec<&Graph> {
+        let short = self.short.iter().map(|(_, g)| g);
+        short.chain(self.parts.iter().map(|p| &p.graph)).collect()
     }
 
     /// The other models of a run whose training step is `graph`, scheduled
@@ -1360,7 +1392,7 @@ impl Trainer {
         }
         let fwd = inside(fwd)?;
         let mut short = Vec::new();
-        let plans = frugl_plan::each(&self.short, |(_, g)| {
+        let plans = frugl_plan::each(&self.same_states(), |g| {
             planned(&*self.batch_part(g, steps)?, steps, &waiting)
         });
         for planned in plans {
@@ -1982,6 +2014,7 @@ impl Trainer {
         params: Params,
         seed: u64,
     ) -> Result<Rc<Arena>, String> {
+        self.check_states(&params)?;
         let arena = Rc::new(Arena::new(sampler.arena_bytes)?);
         let (name, inputs) = sampler_names(&sampler.models)[0];
         let p = &sampler.models[0];
@@ -1993,6 +2026,18 @@ impl Trainer {
                 Persistent::State(_) => None,
             })
             .collect();
+        let mut params = params;
+        for s in self.logit_states() {
+            // A model with a KV cache keeps other states, which start empty.
+            let at =
+                (p.persistent.iter().skip(all.len())).position(|&b| p.buffer(b).name == s.name);
+            let i = at.ok_or_else(|| format!("internal error: no state `{}`", s.name))?;
+            let x = match params.take_state(&s.name, &s.ty.shape)? {
+                Some(x) => x.into_data()?.into_f32(),
+                None => frugl_interp::init_tensor::<f32>(&s.ty, &s.init, 0).data,
+            };
+            m.write(p, all.len() + i, &x)?;
+        }
         let bytes: u64 = m.persistent[..all.len()].iter().map(|&n| n as u64).sum();
         // Weights that stay in their files are not rounded.
         let cache = sampler.cache.as_deref().filter(|_| !p.keeps_experts());
@@ -2126,6 +2171,7 @@ impl Trainer {
         let mut stored = start.as_ref().map(on_disk).transpose()?.flatten();
         let mut engine = self.native(c, o.seed, stored.as_ref())?;
         let scale = start.as_ref().and_then(|s| s.scale);
+        let mut copies = Vec::new();
         if start.is_none() {
             engine.draw(o.seed)?;
         }
@@ -2175,7 +2221,23 @@ impl Trainer {
                     f.finish()?;
                     continue;
                 }
-                if !start.resumes() && *init == Init::Zeros {
+                let own = match p {
+                    Persistent::State(k) => is_own(&self.step.states[k as usize].name),
+                    Persistent::Param(_) => false,
+                };
+                // Those of the file come after the start of the others, below.
+                if let Persistent::State(k) = p
+                    && !start.resumes()
+                    && self.is_copy(k)
+                {
+                    let name = &self.step.states[k as usize].name;
+                    if start.params.has_state(name) {
+                        let t = self.start_value::<f32>(&mut start, p, ty, init)?;
+                        copies.push((i, t.data));
+                    }
+                    continue;
+                }
+                if !start.resumes() && *init == Init::Zeros && !own {
                     // The arena is new, so it holds zeros.
                     continue;
                 }
@@ -2202,6 +2264,8 @@ impl Trainer {
             let steps = std::iter::once(&mut o.step).chain(&mut o.short);
             steps.chain(&mut o.update)
         });
+        // The further graphs of a step get the values of theirs as they run.
+        let short = short.iter_mut().filter(|_| self.parts.is_empty());
         let steps = (std::iter::once(step).chain(short).chain(update)).chain(others);
         for (name, v) in steps.flat_map(|m| m.scalar_names.iter().zip(&mut m.scalars)) {
             match self.values.iter().find(|x| x.0 == *name) {
@@ -2217,6 +2281,12 @@ impl Trainer {
         }
         if self.two_parts {
             engine.cut_in_parts(&o, done)?;
+        }
+        if done == 0 {
+            engine.parts(0, None)?;
+            for (i, x) in copies {
+                engine.write(i, &x)?;
+            }
         }
         let wall = Instant::now();
         let (losses, times, failed) = self.train(&mut engine, &o, done, log)?;
@@ -2334,6 +2404,8 @@ impl Trainer {
             arena,
             tokens: TokenBuffers::new(self.shape[0] * self.shape[1]),
             seed,
+            named: Named::default(),
+            last: f64::NAN,
             others,
             rounds: 0,
             timed: (0, 0),
@@ -4777,9 +4849,12 @@ struct Native<'a> {
     t: &'a Trainer,
     c: &'a Compiled,
     step: Model<'a>,
-    /// The steps for short rows, which run on the params and states of
-    /// `step`.
+    /// The steps for short rows or the further graphs of the step, which run
+    /// on the params and states of `step`.
     short: Vec<Model<'a>>,
+    named: Named,
+    /// The last loss of `step`.
+    last: f64,
     /// The update of a step on several devices.
     update: Option<Model<'a>>,
     fwd: Model<'a>,
@@ -5528,6 +5603,46 @@ impl Native<'_> {
     }
 }
 
+/// Adds the outputs `logged` of `g` to `named`, as `model` of `g` left them.
+fn name_outputs(named: &mut Named, model: &Model, g: &Graph, logged: Vec<(usize, String)>) {
+    for (i, name) in logged {
+        let output = &g.outputs[i].name;
+        if let Some(at) = model.outputs.iter().position(|o| o.0 == *output) {
+            named.add(name, model.output_data(at)[0].into());
+        }
+    }
+}
+
+impl Native<'_> {
+    /// Runs the further graphs of step `k` on `inputs`, in order, or for step 0
+    /// what a new run does before its first step.
+    fn parts(&mut self, k: u64, inputs: Option<&Inputs>) -> Result<(), String> {
+        let t = self.t;
+        for (p, model) in t.parts.iter().zip(&mut self.short) {
+            if !p.runs(k) {
+                continue;
+            }
+            for (name, v) in p.scalars(k, self.seed) {
+                model.set(name, v as f32);
+            }
+            match inputs.filter(|_| !p.graph.inputs.is_empty()) {
+                Some(inputs) => {
+                    let beside = t.input_beside(inputs)?;
+                    let counted = match inputs {
+                        Inputs::Tokens(batch, _) => replies::of_batch(&p.graph, batch)?,
+                        Inputs::Columns(_) => Vec::new(),
+                    };
+                    self.tokens.run(model, inputs, &counted, &beside)?
+                }
+                None => model.run(&[])?,
+            };
+            let logged = parts::logged(&p.graph, Some(&p.name));
+            name_outputs(&mut self.named, model, &p.graph, logged);
+        }
+        Ok(())
+    }
+}
+
 impl Engine for Native<'_> {
     fn write(&mut self, saves: &Saves, path: &Path, step: u64) -> Result<(), String> {
         match saves {
@@ -5538,13 +5653,28 @@ impl Engine for Native<'_> {
     }
 
     fn is_broken(&mut self) -> bool {
-        self.any_broken(trained_at(&self.t.step))
+        let mut at = trained_at(&self.t.step);
+        // The graphs declare the same params, each with slices of its own.
+        for p in &self.t.parts {
+            at.extend(trained_at(&p.graph));
+        }
+        at.sort_unstable();
+        at.dedup();
+        self.any_broken(at)
+    }
+
+    fn named(&mut self) -> Vec<(String, f64)> {
+        self.named.take()
     }
 
     fn step(&mut self, k: u64, j: usize, micro: f64, inputs: &Inputs) -> Result<f64, String> {
         let (t, seed) = (self.t, self.seed);
         if self.c.second.is_some() {
             return self.step_split(k, j, inputs);
+        }
+        if !t.when.runs(k) {
+            self.parts(k, Some(inputs))?;
+            return Ok(self.last);
         }
         let (last, steps) = &mut self.timed;
         if *last != k {
@@ -5573,9 +5703,18 @@ impl Engine for Native<'_> {
             // that fails takes as long as one that does not.
             match (&ran, self.step.scale()) {
                 (Err(e), Some(s)) if e == GRAD_TOO_LARGE && s > 1.0 => self.set_scale(s / 2.0),
-                _ => return ran,
+                _ => {
+                    self.last = ran?;
+                    break;
+                }
             }
         }
+        let logged = parts::logged(&t.step, None);
+        name_outputs(&mut self.named, &self.step, &t.step, logged);
+        if micro == t.accumulate as f64 {
+            self.parts(k, Some(inputs))?;
+        }
+        Ok(self.last)
     }
 
     fn devices(&self) -> usize {
@@ -5729,7 +5868,7 @@ impl NativeRun<'_> {
             t, c, step, short, ..
         } = &self.engine;
         let steps = self.engine.timed.1.saturating_sub(1).max(1);
-        let short = (short.iter().zip(&c.short)).zip(t.short.iter().map(|s| &s.1));
+        let short = (short.iter().zip(&c.short)).zip(t.same_states());
         std::iter::once(((step, &c.step), &t.step))
             .chain(short)
             .filter_map(|((m, p), g)| Some(m.clock.as_ref()?.0.spent(p, g, steps)))

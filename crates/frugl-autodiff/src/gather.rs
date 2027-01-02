@@ -18,11 +18,20 @@ pub struct StepOptions {
     /// them to the params that train. A param that param split makes from
     /// a slice of `P` is frozen with `P`.
     pub frozen: Vec<String>,
+    /// The params, by name, that this step leaves to another one. As `frozen`,
+    /// but they are stored like the params that train.
+    pub kept: Vec<String>,
     /// Scale the gradients down so that their global norm, the square root
     /// of the sum of squares over every param, is at most this, as
     /// PyTorch's `clip_grad_norm_` does: by `max / (norm + 1e-6)` when
     /// that is below 1.
     pub clip_grad_norm: Option<f64>,
+    /// Groups of params, by name, that are clipped by the norm of their own
+    /// gradients, each with the largest one. `clip_grad_norm` is for the others.
+    pub clips: Vec<(f64, Vec<String>)>,
+    /// The name of an output for the global norm of all gradients as they were
+    /// before the clip.
+    pub grad_norm: Option<String>,
     /// The number of batches that one optimizer step reads. With more than
     /// one, the step graph is run once for each batch.
     pub accumulate: u64,
@@ -36,7 +45,10 @@ impl Default for StepOptions {
     fn default() -> StepOptions {
         StepOptions {
             frozen: Vec::new(),
+            kept: Vec::new(),
             clip_grad_norm: None,
+            clips: Vec::new(),
+            grad_norm: None,
             accumulate: 1,
             rest: false,
         }
@@ -177,15 +189,39 @@ pub(crate) fn gather(
             *d = cast(&mut e, mean, &ty);
         }
     }
-    if let Some(max) = o.clip_grad_norm
-        && !ds.is_empty()
-    {
+    let roots: Vec<u32> = (step.grads.iter())
+        .map(|&(p, _)| crate::optim::root(e.g, p))
+        .collect();
+    // The gradients of each group, those that no `clips` names last.
+    let mut groups: Vec<(Option<f64>, Vec<usize>)> =
+        o.clips.iter().map(|c| (Some(c.0), Vec::new())).collect();
+    groups.push((o.clip_grad_norm, Vec::new()));
+    for (i, &p) in roots.iter().enumerate() {
+        let name = &e.g.params[p as usize].name;
+        let k = o.clips.iter().position(|c| c.1.contains(name));
+        groups[k.unwrap_or(o.clips.len())].1.push(i);
+    }
+    let mut all = None;
+    for (max, members) in groups {
+        if members.is_empty() || max.is_none() && o.grad_norm.is_none() {
+            continue;
+        }
         e.origin = update_origin("update");
-        let squares: Vec<NodeId> = ds.iter().map(|&d| sum_squares(&mut e, d)).collect();
+        let squares: Vec<NodeId> = members
+            .iter()
+            .map(|&i| sum_squares(&mut e, ds[i]))
+            .collect();
         let total = squares
             .into_iter()
             .reduce(|a, b| e.add(a, b))
             .expect("there is a gradient");
+        if o.grad_norm.is_some() {
+            all = Some(match all {
+                Some(all) => e.add(all, total),
+                None => total,
+            });
+        }
+        let Some(max) = max else { continue };
         let norm = e.un(UnaryOp::Sqrt, total);
         let eps = e.konst(1e-6, &f32s);
         let den = e.add(norm, eps);
@@ -193,13 +229,18 @@ pub(crate) fn gather(
         let coef = e.div(max, den);
         let one = e.konst(1.0, &f32s);
         let scale = e.bin(BinaryOp::Min, coef, one);
-        for (d, &(p, _)) in ds.iter_mut().zip(&step.grads) {
-            let ty = e.ty(*d);
-            let name = e.g.params[p as usize].name.clone();
+        for i in members {
+            let ty = e.ty(ds[i]);
+            let name = e.g.params[step.grads[i].0 as usize].name.clone();
             e.origin = update_origin(&format!("update/{name}"));
             let s = splat(&mut e, scale, &ty);
-            *d = e.mul(*d, s);
+            ds[i] = e.mul(ds[i], s);
         }
+    }
+    if let (Some(name), Some(all)) = (&o.grad_norm, all) {
+        e.origin = update_origin("update");
+        let norm = e.un(UnaryOp::Sqrt, all);
+        e.g.add_output(name, norm);
     }
     Ok((ds, last))
 }

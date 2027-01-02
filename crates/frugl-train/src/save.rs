@@ -229,11 +229,13 @@ impl Trainer {
     /// it. The optimizer state does not count, since an infinity there can
     /// leave the params as they should be.
     pub fn is_broken<F: Float>(&self, env: &Env<F>) -> bool {
-        let g = &self.step;
-        trained(g).any(|p| {
-            env.get(g, Leaf::Param(p))
-                .is_ok_and(|v| v.data.iter().any(|v| !(v.to_f64() as f32).is_finite()))
-        })
+        let bad = |g: &Graph| {
+            trained(g).any(|p| {
+                env.get(g, Leaf::Param(p))
+                    .is_ok_and(|v| v.data.iter().any(|v| !(v.to_f64() as f32).is_finite()))
+            })
+        };
+        bad(&self.step) || self.parts.iter().any(|p| bad(&p.graph))
     }
 
     /// The first optimizer state that is NaN or infinite. With AdamW

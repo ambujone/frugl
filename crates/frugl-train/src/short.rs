@@ -24,6 +24,7 @@
 
 use crate::grpo::reply_budget;
 use crate::kv::reshape_axis;
+use crate::parts::{GRAD_NORM, logged};
 use crate::{ADV, MASK, REWARD, Source, Trainer, replies, step_options};
 use frugl_autodiff::{build_template_step_with, count_of_batch};
 use frugl_front::Module;
@@ -115,7 +116,7 @@ impl Trainer {
     /// The evaluation on lines or conversations computes only the tokens up to
     /// the end of the longest one, and the logits where the loss counts.
     ///
-    /// Nothing changes for other data and for the runs of an agent, whose rows
+    /// Nothing changes for a step of several graphs, for other data and for the runs of an agent, whose rows
     /// hold any number of replies. Rows of nearly the same length and
     /// a program that needs all `T` positions (see [`first`]) get no steps
     /// for short rows.
@@ -126,6 +127,10 @@ impl Trainer {
         steps: u64,
     ) -> Result<Vec<usize>, String> {
         let [b, t] = self.shape;
+        // The further graphs of a step read whole rows.
+        if !self.parts.is_empty() {
+            return Ok(vec![t]);
+        }
         // Where the rows end, the most positions that count in a batch whose
         // rows end by a length, and the inputs that are 0 in padding.
         type Most<'a> = Box<dyn Fn(usize) -> usize + 'a>;
@@ -284,6 +289,8 @@ impl Trainer {
         if self.grpo.is_some()
             && self.accumulate > 1
             && self.ties_teach_nothing()
+            // The log has the mean of each `let` over all batches.
+            && (logged(&self.step, None).iter()).all(|(_, n)| n == GRAD_NORM)
             && !self.step.scalars.iter().any(|s| s.name == dropout::SEED)
             && let Some(g) = count_of_batch(&self.step)?
         {
@@ -752,6 +759,22 @@ mod tests {
                     "{rows:?}"
                 );
             }
+        }
+    }
+
+    /// The further graphs of a step read rows of `T` tokens, so a program with a
+    /// copy of the model has no steps for short rows.
+    #[test]
+    fn a_step_of_several_graphs_reads_whole_rows() {
+        let text: String = (1..=40)
+            .map(|n| format!("{} > a\n", "b".repeat(n)))
+            .collect();
+        let copy = "  state ema = model;\n  update ema = 0.9 * ema + 0.1 * model;\n  steps ";
+        for (m, short) in [(module(&[]), true), (module(&[("  steps ", copy)]), false)] {
+            let mut t = Trainer::from_texts(&m, &[&text]).unwrap();
+            let fit = t.fit(None).unwrap();
+            let lengths = t.add_short_steps(&m, &fit, u64::MAX).unwrap();
+            assert_eq!((lengths.len() > 1, !t.short.is_empty()), (short, short));
         }
     }
 }

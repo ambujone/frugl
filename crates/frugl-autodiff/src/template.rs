@@ -86,7 +86,8 @@ pub fn build_template_step_with(
         .iter()
         .map(|(_, t)| vec![None; t.nodes.len()])
         .collect();
-    let mut step = differentiate(fwd, loss, &o.frozen)?;
+    let still = [&o.frozen[..], &o.kept].concat();
+    let mut step = differentiate(fwd, loss, &still)?;
     let (ds, last) = gather(&mut step, loss, o)?;
     for (&(p, _), d) in step.grads.iter().zip(ds) {
         let g = &step.graph;
