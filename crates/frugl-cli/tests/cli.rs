@@ -12082,12 +12082,12 @@ echo "$@" >> "$0.log"
         "{text}"
     );
     // The next start has the model again. It fills in the table that it learned from, or
-    // another one with the same column, as an Excel file that the page reads.
+    // another one with the same column, as a file that the page reads.
     drop(app);
     let app = AppServer::start(&dir, "6");
     let state = app.wait(|_| true);
     assert_eq!(phase(&state), "done", "{state:?}");
-    for (table, rows) in [("my.csv\n", 20), ("new.csv\nping 1\u{fc}\nping 2\n", 2)] {
+    for (table, rows) in [("\n", 20), ("new.csv\nping 1\u{fc}\nping 2\n", 2)] {
         let (status, file) = app.send_bytes("POST", "/api/fill", table.as_bytes());
         assert_eq!(status, 200, "{}", String::from_utf8_lossy(&file));
         // Only empty cells are filled in. What the user wrote stays.
@@ -12095,21 +12095,22 @@ echo "$@" >> "$0.log"
         let run = state.get("run").unwrap();
         let filled = run.get("filled").and_then(Json::as_u64);
         assert_eq!(filled, Some(if rows == 2 { 2 } else { 0 }), "{run:?}");
-        let file = [&b"filled.xlsx\n"[..], &file].concat();
-        let (status, text) = app.send_bytes("POST", "/api/examples", &file);
-        let text = String::from_utf8(text).unwrap();
-        // They are too few to train on.
         if rows == 2 {
-            assert!(status == 400 && text.contains("There are 2 rows"), "{text}");
+            let text = String::from_utf8(file).unwrap();
+            assert!(text.starts_with("\u{feff}ping 1\u{fc},"), "{text}");
+            assert_eq!(text.matches(",filled in\n").count(), 2, "{text}");
             continue;
         }
+        let file = [&b"filled.csv\n"[..], &file].concat();
+        let (status, text) = app.send_bytes("POST", "/api/examples", &file);
+        let text = String::from_utf8(text).unwrap();
         assert_eq!(status, 200, "{text}");
         let state = Json::parse(text.as_bytes()).unwrap();
         let table = state.get("table").unwrap();
         let text = format!("{:?}", table.get("columns").unwrap());
-        // The table had no names, so the line with "Column 1" looks like a row.
+        // The table has no names, so the new column has none.
         assert!(text.contains("Column 3"), "{text}");
-        assert_eq!(table.get("of").and_then(Json::as_u64), Some(rows + 1));
+        assert_eq!(table.get("of").and_then(Json::as_u64), Some(rows));
     }
     app.end(&dir);
 }
@@ -12203,6 +12204,19 @@ fn a_double_click_opens_a_page_for_this_computer_only() {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
     }
+    // Another person on this computer gets a page of their own.
+    let mut theirs = click()
+        .env("HOME", &dir)
+        .env("USERPROFILE", &dir)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let out = std::io::BufReader::new(theirs.stdout.take().unwrap());
+    let line = (out.lines().map(Result::unwrap)).find(|l| l.contains("http://127.0.0.1:"));
+    theirs.kill().unwrap();
+    theirs.wait().unwrap();
+    let line = line.unwrap();
+    assert!(!line.contains("already") && !line.contains(url), "{line}");
     let answer = ask("POST /api/quit", &format!("{host}{token}"));
     assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
     assert!(first.wait().unwrap().success());

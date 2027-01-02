@@ -67,8 +67,8 @@ pub struct Run {
     pub given: Option<String>,
     /// Whether the model fills in a table now.
     pub filling: bool,
-    /// What is wrong with the lines that the last table it filled in has no rows for.
-    pub left_out: String,
+    /// What to know of how the last table that it filled in was read.
+    pub notes: String,
     /// How many cells of that table it filled in and where it would write something else.
     pub filled: usize,
     pub other: usize,
@@ -239,7 +239,7 @@ pub fn start(app: &'static App, model: usize) -> Result<(), HttpError> {
             .filter(|_| examples.columns.is_some())
             .map(|f| f.0.clone()),
         filling: false,
-        left_out: String::new(),
+        notes: String::new(),
         filled: 0,
         other: 0,
         phase: Phase::Prepare,
@@ -367,7 +367,7 @@ pub fn last(app: &App) {
             fills: text("fills")?,
             given: text("given").filter(|g| !g.is_empty()),
             filling: false,
-            left_out: String::new(),
+            notes: String::new(),
             filled: 0,
             other: 0,
             phase: Phase::Done,
@@ -784,7 +784,7 @@ mod tests {
             fills: String::new(),
             given: None,
             filling: false,
-            left_out: String::new(),
+            notes: String::new(),
             filled: 0,
             other: 0,
             phase: Phase::Train,
