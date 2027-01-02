@@ -334,6 +334,9 @@ fn narrow(d: DType, words: &str, scales: &str, j: &str) -> String {
             2 * d.block(),
             d.block()
         ),
+        DType::Fp4 => scaled(format!(
+            "frugl_fp4(word({words} + {j} / 32 * 4 + {j} % 16 / 4), {j})"
+        )),
         DType::F32 | DType::I32 => unreachable!("{d} fills a word"),
     }
 }

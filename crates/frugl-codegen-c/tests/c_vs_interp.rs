@@ -511,6 +511,21 @@ fn ternary_weights() {
     });
 }
 
+/// As [`quantized_weights`], with the q4 weights of that graph in fp4.
+#[test]
+fn fp4_weights() {
+    check(Case {
+        name: "fp4",
+        src: include_str!("graphs/quant.fgir")
+            .replace("q4[", "fp4[")
+            .leak(),
+        steps: 2,
+        seed: 3,
+        int_bounds: &[("idx", 7)],
+        scalars: &[],
+    });
+}
+
 /// With a CBLAS library the dot products of q8 and of f32 weights use
 /// AVX2 where the compiler has it. They give the same bytes as the plain C.
 #[test]
@@ -523,13 +538,18 @@ fn dot_products_have_the_same_bits_with_avx2() {
         eprintln!("avx2: skipped, this CPU has no AVX2");
         return;
     }
+    let fp4 = include_str!("graphs/quant.fgir").replace("q4[", "fp4[");
     let graphs = [
-        ("q8_avx2", include_str!("graphs/quant.fgir")),
-        ("ternary_avx2", include_str!("graphs/ternary.fgir")),
-        ("f32_avx2", include_str!("graphs/few_rows.fgir")),
+        ("q8_avx2", include_str!("graphs/quant.fgir").to_string()),
+        (
+            "ternary_avx2",
+            include_str!("graphs/ternary.fgir").to_string(),
+        ),
+        ("fp4_avx2", fp4),
+        ("f32_avx2", include_str!("graphs/few_rows.fgir").to_string()),
     ];
     for (name, src) in graphs {
-        let g = text::parse(src).unwrap();
+        let g = text::parse(&src).unwrap();
         let mut p = schedule(&g).unwrap();
         frugl_plan::update_in_place(&mut p);
         let layout = frugl_plan::plan(&p).layout;
@@ -2419,10 +2439,10 @@ fn few_rows_of_f32_skip_the_library() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// Calls the GEMMs of f32, bf16, q8, q4 and ternary weights with 7 rows of A, which
+/// Calls the GEMMs of f32, bf16, q8, q4, ternary and fp4 weights with 7 rows of A, which
 /// run four rows at once and then one at a time, and with each row alone.
 /// Fails unless each row of C has the same bits both times, with and
-/// without alpha and beta. The rows of q8 and q4 end in half a block.
+/// without alpha and beta. The rows of quantized weights end in half a block.
 const FEW_ROWS_C: &str = r#"
 #include "frugl_rt.h"
 enum { M = 7, N = 21, K = 37, QK = 80, QLD = 96 };
@@ -2454,7 +2474,7 @@ int main(void)
         bq[i] = (uint8_t)((i * 31) % 251);
     for (i = 0; i < N * QLD / 32; i++)
         bs[i] = frugl_bf16_store(0.01f + (float)(i % 7) * 0.001f);
-    for (kind = 0; kind < 5; kind++) {
+    for (kind = 0; kind < 6; kind++) {
         int lda = kind < 2 ? K : QLD;
         for (pass = 0; pass < 2; pass++) {
             float alpha = pass ? 0.75f : 1.0f, beta = pass ? 0.5f : 0.0f;
@@ -3603,7 +3623,7 @@ int main(void)
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// A product with bf16, q8, q4 or ternary weights that the pool splits for a library
+/// A product with bf16, q8, q4, ternary or fp4 weights that the pool splits for a library
 /// widens runs of rows of B of at most 4 MiB and gives the library each run
 /// once for each block of rows of C. Under 64 rows of C for each of several
 /// threads, and runs of under 64 rows of B that are not all of B, stay in
@@ -3659,7 +3679,7 @@ int main(void)
     for (i = 0; i < B / FRUGL_QBLOCK + 1; i++)
         scales[i] = frugl_bf16_store(0.01f + (float)(i % 7) * 0.003f);
     for (s = 0; s < 9; s++)
-        for (kind = 0; kind < 4; kind++)
+        for (kind = 0; kind < 5; kind++)
             for (ta = 0; ta < 2; ta++)
                 for (tb = 0; tb < 2; tb++) {
                     int m = cases[s][0], n = cases[s][1], k = cases[s][2], ldc = n + 3;
@@ -3669,7 +3689,8 @@ int main(void)
                         wide[i] = kind == 0   ? frugl_bf16_load(half[i])
                                   : kind == 1 ? frugl_q8_at(codes, scales, i)
                                   : kind == 2 ? frugl_q4_at(codes, scales, i)
-                                              : frugl_ternary_at(codes, scales, i);
+                                  : kind == 3 ? frugl_ternary_at(codes, scales, i)
+                                              : frugl_fp4_at(codes, scales, i);
                     for (i = 0; i < m * ldc; i++)
                         c[i] = 7.0f;
                     calls = 0;
@@ -3739,7 +3760,7 @@ int main(void)
 }
 
 /// With a CBLAS library and FMA the products of a prompt, 9 to 256 rows of C
-/// with a transposed B in bf16, q8, q4 or ternary, run without the library, and so do
+/// with a transposed B in bf16, q8, q4, ternary or fp4, run without the library, and so do
 /// those of more rows, in the GEMM that packs the weights. Each is the product
 /// of the widened weights, with an alpha and a beta, for sizes that end inside
 /// a vector, a loop and a block. It writes nothing past a row of C. 1 and 3
@@ -3793,7 +3814,7 @@ int main(void)
     for (i = 0; i < N * LDB / FRUGL_QBLOCK; i++)
         scales[i] = frugl_bf16_store(0.01f + (float)(i % 7) * 0.003f);
     for (s = 0; s < SIZES; s++)
-        for (kind = 0; kind < 4; kind++)
+        for (kind = 0; kind < 5; kind++)
             for (p = 0; p < 2; p++) {
                 int m = cases[s][0], n = cases[s][1], k = cases[s][2], ldc = n + 3;
                 int ldb = (k + FRUGL_QBLOCK - 1) / FRUGL_QBLOCK * FRUGL_QBLOCK;
@@ -3802,7 +3823,8 @@ int main(void)
                     wide[i] = kind == 0   ? frugl_bf16_load(half[i])
                               : kind == 1 ? frugl_q8_at(codes, scales, i)
                               : kind == 2 ? frugl_q4_at(codes, scales, i)
-                                          : frugl_ternary_at(codes, scales, i);
+                              : kind == 3 ? frugl_ternary_at(codes, scales, i)
+                                          : frugl_fp4_at(codes, scales, i);
                 calls = 0;
                 product(kind, NULL, m, n, k, ldb, beta, one);
                 product(kind, &pool, m, n, k, ldb, beta, c);
@@ -3920,7 +3942,7 @@ int main(void)
     /* Matrix 5 is picked by most batches, matrix 6 by one and matrix 2 by none. */
     for (p = 0; p < BATCH; p++)
         ix[2 * p] = p == 40 ? 6 : p % 3 ? 5 : p % 2 ? 4 : p / 6 % 2 ? 0 : 3 - 2 * (p % 4 == 0);
-    for (kind = 0; kind < 5; kind++)
+    for (kind = 0; kind < 6; kind++)
         for (way = 0; way < 8; way++)
             for (m = 1; m <= M; m++)
                 for (on = 0; on < 2; on++) {
@@ -3940,7 +3962,8 @@ int main(void)
                                               : kind == 1 ? frugl_bf16_load(half[at])
                                               : kind == 2 ? frugl_q8_at(codes, scales, at)
                                               : kind == 3 ? frugl_q4_at(codes, scales, at)
-                                                          : frugl_ternary_at(codes, scales, at);
+                                              : kind == 4 ? frugl_ternary_at(codes, scales, at)
+                                                          : frugl_fp4_at(codes, scales, at);
                                     float u = a[p * M * LD + (ta ? l * M + r : r * LD + l)];
                                     sum = sum + 2.0f * u * v;
                                 }
@@ -4205,8 +4228,8 @@ int main(void)
 /// which the C backend's own kernels leave at 1 and 0: each element of C
 /// starts from beta * C and adds the products in the order of k. With a
 /// beta of 0 it does not read C, and it writes nothing past a row of C. The
-/// sizes end inside a panel, a tile and a packed block. B is f32, bf16, q8 or
-/// q4. The bits are the same on a pool, with the vectors of this processor, without memory to pack in and
+/// sizes end inside a panel, a tile and a packed block. B is f32, bf16, q8, q4,
+/// ternary or fp4. The bits are the same on a pool, with the vectors of this processor, without memory to pack in and
 /// with a malloc that has one block, as in a web page.
 #[test]
 fn portable_gemm_with_alpha_and_beta() {
@@ -4228,7 +4251,7 @@ static float a[LD * LD], b[LD * LD], wide[LD * LD], c[LD * ROWS], want[LD * ROWS
 static uint16_t half[LD * LD], scales[LD * LD / FRUGL_QBLOCK];
 static uint8_t codes[LD * LD];
 
-/* C = al * op(A) * op(B) + be * C with B as f32, bf16, q8, q4 or ternary,
+/* C = al * op(A) * op(B) + be * C with B as f32, bf16, q8, q4, ternary or fp4,
    on the pool or without it. */
 static void product(int kind, frugl_pool *on, int ta, int tb, int m, int n, int k, float al,
                     float be)
@@ -4266,13 +4289,14 @@ int main(void)
     }
     for (i = 0; i < LD * LD / FRUGL_QBLOCK; i++)
         scales[i] = frugl_bf16_store(0.01f + (float)(i % 7) * 0.003f);
-    for (kind = 0; kind < 5; kind++) {
+    for (kind = 0; kind < 6; kind++) {
         for (i = 0; i < LD * LD; i++)
             wide[i] = kind == 0   ? b[i]
                       : kind == 1 ? frugl_bf16_load(half[i])
                       : kind == 2 ? frugl_q8_at(codes, scales, i)
                       : kind == 3 ? frugl_q4_at(codes, scales, i)
-                                  : frugl_ternary_at(codes, scales, i);
+                      : kind == 4 ? frugl_ternary_at(codes, scales, i)
+                                  : frugl_fp4_at(codes, scales, i);
         for (s = 0; s < SIZES; s++)
             for (t = 0; t < 8; t++)
                 for (p = 0; p < 9; p++) {
@@ -4328,7 +4352,7 @@ int main(void)
 }
 
 /// A few rows times a B that is not transposed have the bits of the dot products
-/// of the same columns, for B in bf16, q8, q4 and ternary and sizes that end inside a
+/// of the same columns, for B in bf16, q8, q4, ternary and fp4 and sizes that end inside a
 /// block and a run of columns.
 #[test]
 fn rows_of_an_untransposed_product_have_the_bits_of_dot_products() {
@@ -4353,7 +4377,7 @@ int main(void)
     }
     for (i = 0; i < LD * LD / FRUGL_QBLOCK; i++)
         scales[i] = frugl_bf16_store(0.01f + (float)(i % 7) * 0.003f);
-    for (kind = 0; kind < 4; kind++)
+    for (kind = 0; kind < 5; kind++)
         for (ta = 0; ta < 2; ta++)
             for (s = 0; s < 6; s++) {
                 int m = size[s][0], lo = size[s][1], hi = size[s][2], k = size[s][3];
@@ -4362,7 +4386,7 @@ int main(void)
                 if (kind == 0)
                     g.bh = half;
                 else
-                    g.bq = codes, g.bs = scales, g.bits = 16 >> kind;
+                    frugl_gemm_quantized(&g, kind - 1, codes, scales);
                 for (i = 0; i < 8 * LD; i++)
                     c[i] = 7.0f;
                 frugl_bf16_add_rows(&g, lo, hi);

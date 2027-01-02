@@ -3,7 +3,7 @@
 
 use crate::gemm::Product;
 use crate::value::{Loads, Mem, bf16, f16};
-use frugl_ir::{DType, QBLOCK};
+use frugl_ir::{DType, QBLOCK, fp4_code};
 use std::cell::Cell;
 use std::ffi::c_int;
 use std::ops::Range;
@@ -188,6 +188,12 @@ unsafe fn dot_of_blocks(
                 let codes = *b.data.add(at * LANES).cast::<[u8; LANES]>();
                 for r in 0..LANES {
                     let [x, y] = [codes[r] & 15, codes[r] >> 4].map(|q| (q as i32 - 8) as f32);
+                    part[r] = low[r] * x + high[r] * y;
+                }
+            } else if b.dtype == DType::Fp4 {
+                let codes = *b.data.add(at * LANES).cast::<[u8; LANES]>();
+                for r in 0..LANES {
+                    let [x, y] = [codes[r] & 15, codes[r] >> 4].map(|q| fp4_code(q) as f32);
                     part[r] = low[r] * x + high[r] * y;
                 }
             } else {
@@ -512,15 +518,21 @@ mod tests {
             DType::Q8,
             DType::Q4,
             DType::Ternary,
+            DType::Fp4,
         ];
         for (dtype, b_at, ta) in types
             .iter()
             .flat_map(|t| [(t, 0, false), (t, 32, true), (t, 5, false)])
         {
             let a: Vec<f32> = (0..lda * k).map(|i| (i * 5 % 7) as f32 - 3.0).collect();
+            // For fp4 a number is a code of 4 bits, which picks its value.
             let codes: Vec<i32> = (0..b_at + ldb * n)
-                .map(|i| (i * 3 % 13) as i32 - 7)
+                .map(|i| match dtype {
+                    DType::Fp4 => (i * 3 % 16) as i32,
+                    _ => (i * 3 % 13) as i32 - 7,
+                })
                 .collect();
+            let zero = if *dtype == DType::Fp4 { 0 } else { 8 };
             let half = |v: i32| frugl_interp::to_bf16(v as f32);
             let mut data: Vec<u8> = match dtype {
                 DType::BF16 => codes.iter().flat_map(|&v| half(v).to_ne_bytes()).collect(),
@@ -539,7 +551,7 @@ mod tests {
                     let mut b = vec![0; codes.len().next_multiple_of(QBLOCK) / 2];
                     for (i, v) in codes.iter().enumerate() {
                         let shift = if i % QBLOCK < LANES { 0 } else { 4 };
-                        b[i / QBLOCK * LANES + i % LANES] |= ((v + 8) as u8) << shift;
+                        b[i / QBLOCK * LANES + i % LANES] |= ((v + zero) as u8) << shift;
                     }
                     b
                 }

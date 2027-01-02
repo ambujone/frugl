@@ -8,8 +8,8 @@
 #![cfg(unix)]
 
 use frugl_codegen_c::{CC, LOOP_FLAGS, RUNTIME};
-use frugl_interp::{Float, dequantize, round_to, tanh_f32};
-use frugl_ir::DType;
+use frugl_interp::{Float, dequantize, quantize, round_to, tanh_f32};
+use frugl_ir::{DType, QBLOCK};
 use std::ffi::{CString, c_char, c_int, c_void};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -103,22 +103,25 @@ fn function(lib: *mut c_void, name: &str) -> *mut c_void {
     f
 }
 
-/// The value of a q8 or q4 weight is decided by its code and its scale.
+/// The value of a q8, q4 or fp4 weight is decided by its code and its scale.
 #[test]
 fn every_code_and_scale_has_the_interpreters_bits() {
     type Load = unsafe extern "C" fn(*const u8, *mut f32);
-    // The 256 bytes are every q8 code and every pair of q4 codes.
+    // The 256 bytes are every q8 code and every pair of q4 or fp4 codes.
     let src = "void q8(const uint8_t *p, float *y) {
 for (int i = 0; i < 256; i++) y[i] = frugl_q8_load(p, 256, i);\n}
 void q4(const uint8_t *p, float *y) {
 for (int i = 0; i < 512; i++) y[i] = frugl_q4_load(p, 256, i);\n}
 void ternary(const uint8_t *p, float *y) {
-for (int i = 0; i < 1024; i++) y[i] = frugl_ternary_load(p, 256, i);\n}\n";
+for (int i = 0; i < 1024; i++) y[i] = frugl_ternary_load(p, 256, i);\n}
+void fp4(const uint8_t *p, float *y) {
+for (int i = 0; i < 512; i++) y[i] = frugl_fp4_load(p, 256, i);\n}\n";
     let lib = library("code", src);
     let types = [
         (DType::Q8, "q8", 256),
         (DType::Q4, "q4", 512),
         (DType::Ternary, "ternary", 1024),
+        (DType::Fp4, "fp4", 512),
     ];
     for (dtype, name, n) in types {
         // SAFETY: the function has this type.
@@ -138,6 +141,37 @@ for (int i = 0; i < 1024; i++) y[i] = frugl_ternary_load(p, 256, i);\n}\n";
                     "{name} {i} times {scale:#x} is {y:e} in C and {want:e} here"
                 );
             }
+        }
+    }
+}
+
+/// The runtime quantizes blocks to fp4 as the interpreter does: for every
+/// largest value that bf16 holds, with the numbers next to it and with others
+/// of any size, NaN and infinities.
+#[test]
+fn quantizing_to_fp4_has_the_interpreters_bits() {
+    type Store = unsafe extern "C" fn(*const f32, *mut u8);
+    let src = "void store(const float *x, uint8_t *p) { frugl_fp4_store(x, p, 16, 0); }\n";
+    let lib = library("store", src);
+    // SAFETY: the function has this type.
+    let store = unsafe { std::mem::transmute::<*mut c_void, Store>(function(lib, "store")) };
+    let mut seed = 1u32;
+    for top in 0..=u16::MAX {
+        for near in [0u32.wrapping_sub(1), 0, 1] {
+            let top = f32::from_bits((u32::from(top) << 16).wrapping_add(near));
+            let x: [f32; QBLOCK] = std::array::from_fn(|i| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                match i {
+                    9 => top,
+                    // Often a number of any size, else one below the largest.
+                    20 if seed >> 30 == 0 => f32::from_bits(seed.rotate_left(9)),
+                    _ => top * ((seed >> 8) as f32 / 8_388_608.0 - 1.0),
+                }
+            });
+            let mut bytes = [0u8; 18];
+            // SAFETY: a block has 32 values and 18 bytes.
+            unsafe { store(x.as_ptr(), bytes.as_mut_ptr()) };
+            assert_eq!(bytes[..], quantize(DType::Fp4, &x), "{x:?}");
         }
     }
 }

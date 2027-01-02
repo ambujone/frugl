@@ -264,6 +264,7 @@ fn y(g: &Gemm, e: &str) -> String {
         DType::Q8 => format!("frugl_q8_at(b, bs, {e})"),
         DType::Q4 => format!("frugl_q4_at(b, bs, {e})"),
         DType::Ternary => format!("frugl_ternary_at(b, bs, {e})"),
+        DType::Fp4 => format!("frugl_fp4_at(b, bs, {e})"),
         _ => format!("b[{e}]"),
     }
 }
@@ -759,8 +760,8 @@ fn shared(g: &Gemm, lanes: usize) -> usize {
 /// the cache, so B is loaded first: with A first q8 decode of Qwen3-0.6B
 /// on a T4 takes 9% longer. The codes of a block start at a multiple of
 /// 16 bytes, since a buffer starts at one of [`frugl_sched::ALIGN`] and a
-/// block has 16 bytes of codes in q4 and 32 in q8 and ternary. A q4 block keeps code
-/// `r` in the low half of byte `r` and code `r + 16` in the high half.
+/// block has 16 bytes of codes in q4 and fp4 and 32 in q8 and ternary. A q4 or fp4
+/// block keeps code `r` in the low half of byte `r` and code `r + 16` in the high half.
 fn block_sums(w: &mut String, addr: &[u64], g: &Gemm, lanes: usize, share: usize, pad: &str) {
     const WORD: [&str; 4] = ["x", "y", "z", "w"];
     let size = g.b.dtype.block();
@@ -844,6 +845,10 @@ fn block_sums(w: &mut String, addr: &[u64], g: &Gemm, lanes: usize, share: usize
         }
         for r in 0..size {
             let y = match g.b.dtype {
+                DType::Fp4 => {
+                    let (r, bit) = (r % (QBLOCK / 2), r / (QBLOCK / 2) * 4);
+                    format!("(float)frugl_fp4_code((int)({} & 15u))", byte(r, bit))
+                }
                 DType::Q4 if r < QBLOCK / 2 => format!("(float)((int)({} & 15u) - 8)", byte(r, 0)),
                 DType::Q4 => format!("(float)((int)({} & 15u) - 8)", byte(r - QBLOCK / 2, 4)),
                 DType::Ternary => format!("(float)((int)({} & 3u) - 1)", byte(r / 4, r % 4 * 2)),

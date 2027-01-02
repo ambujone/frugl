@@ -1560,10 +1560,12 @@ static inline void frugl_cuda_gemm_f16(frugl_cuda_model *m, int ta, int tb, long
 #endif
 
 /* Element i of a B in bf16 (q = 0), q8 (q = 1), q4 (q = 2), f32 (q = 3),
- * f16 (q = 4) or ternary (q = 5) whose codes, or values, start at b and whose scales start at
+ * f16 (q = 4), ternary (q = 5) or fp4 (q = 6) whose codes, or values, start at b and whose scales start at
  * s. */
 FRUGL_FN float frugl_cuda_narrow_at(int q, const uint8_t *b, const uint16_t *s, long i)
 {
+    if (q == 6)
+        return frugl_fp4_at(b, s, i);
     if (q == 5)
         return frugl_ternary_at(b, s, i);
     if (q == 4)
@@ -1630,13 +1632,18 @@ FRUGL_CUDA_KERNEL void frugl_cuda_widen_k(int half, int q, const uint8_t *b, con
     }
 }
 
-/* frugl_cuda_widen_k for a B in q4 to f16 at its own scale, whose rows are
- * whole blocks of FRUGL_QBLOCK values. One thread widens a block: it loads
- * the codes and the scale once and stores 8 values at a time. */
-FRUGL_CUDA_KERNEL void frugl_cuda_widen_q4_k(const uint8_t *b, const uint16_t *s, long first,
-                                             long ld, frugl_u4 *w, int rows, int cols)
+/* The number that the 4 bits n stand for in q4, or with `fp4` in fp4. */
+FRUGL_FN float frugl_cuda_code(int fp4, uint32_t n)
 {
-    unsigned t = blockIdx.x * blockDim.x + threadIdx.x, each = (unsigned)cols / FRUGL_QBLOCK;
+    return (float)(fp4 ? frugl_fp4_code((int)n) : (int)n - 8);
+}
+
+/* Thread t of the two kernels below. `fp4` is a constant in each of them, so
+ * none decides at run time. */
+FRUGL_FN void frugl_cuda_widen_block(int fp4, unsigned t, const uint8_t *b, const uint16_t *s,
+                                     long first, long ld, frugl_u4 *w, int rows, int cols)
+{
+    unsigned each = (unsigned)cols / FRUGL_QBLOCK;
     if (t < (unsigned)rows * each) {
         long at = first / FRUGL_QBLOCK + frugl_cuda_at(t, each, ld / FRUGL_QBLOCK);
         frugl_u4 c = frugl_load_u4((const uint16_t *)(b + at * (FRUGL_QBLOCK / 2)));
@@ -1652,14 +1659,32 @@ FRUGL_CUDA_KERNEL void frugl_cuda_widen_q4_k(const uint8_t *b, const uint16_t *s
             FRUGL_UNROLL_ALL
             for (j = 0; j < 4; j++) {
                 uint32_t two = words[i % 2 * 2 + j / 2] >> (j % 2 * 16 + i / 2 * 4);
-                float lo = (float)((int)(two & 15) - 8) * scale;
-                float hi = (float)((int)(two >> 8 & 15) - 8) * scale;
+                float lo = frugl_cuda_code(fp4, two & 15) * scale;
+                float hi = frugl_cuda_code(fp4, two >> 8 & 15) * scale;
                 v[j] = frugl_cuda_to_f16(lo) | (uint32_t)frugl_cuda_to_f16(hi) << 16;
             }
             c.x = v[0], c.y = v[1], c.z = v[2], c.w = v[3];
             w[(long)t * 4 + i] = c;
         }
     }
+}
+
+/* frugl_cuda_widen_k for a B in q4 to f16 at its own scale, whose rows are
+ * whole blocks of FRUGL_QBLOCK values. One thread widens a block: it loads
+ * the codes and the scale once and stores 8 values at a time. */
+FRUGL_CUDA_KERNEL void frugl_cuda_widen_q4_k(const uint8_t *b, const uint16_t *s, long first,
+                                             long ld, frugl_u4 *w, int rows, int cols)
+{
+    frugl_cuda_widen_block(0, blockIdx.x * blockDim.x + threadIdx.x, b, s, first, ld, w, rows,
+                           cols);
+}
+
+/* The same for a B in fp4. */
+FRUGL_CUDA_KERNEL void frugl_cuda_widen_fp4_k(const uint8_t *b, const uint16_t *s, long first,
+                                              long ld, frugl_u4 *w, int rows, int cols)
+{
+    frugl_cuda_widen_block(1, blockIdx.x * blockDim.x + threadIdx.x, b, s, first, ld, w, rows,
+                           cols);
 }
 
 /* The same for a ternary B, whose values are 0 and the scale with either
@@ -1960,6 +1985,9 @@ static inline void frugl_cuda_widen(frugl_cuda_model *m, int half, int q, const 
     else if (half == 1 && q == 5 && cols % FRUGL_QBLOCK == 0)
         FRUGL_LAUNCH(m, frugl_cuda_widen_ternary_k, (values / FRUGL_QBLOCK + 255) / 256, 256, 1,
                      (b, s, first, ld, (frugl_u4 *)w, rows, cols));
+    else if (half == 1 && q == 6 && cols % FRUGL_QBLOCK == 0)
+        FRUGL_LAUNCH(m, frugl_cuda_widen_fp4_k, (values / FRUGL_QBLOCK + 255) / 256, 256, 1,
+                     (b, s, first, ld, (frugl_u4 *)w, rows, cols));
     else
         FRUGL_LAUNCH(m, frugl_cuda_widen_k, (values + 255) / 256, 256, 1,
                      (half, q, b, s, first, ld, w, rows, cols, f, (int *)m->dev));
@@ -2014,7 +2042,7 @@ static inline void frugl_cuda_slices(frugl_cuda_model *m, int half, int q, int t
 }
 
 /* frugl_cuda_gemm with B in bf16 (q = 0), q8 (q = 1), q4 (q = 2), ternary
- * (q = 5) or, to round it to f16, f32 (q = 3), for a GEMM that no GEMV
+ * (q = 5), fp4 (q = 6) or, to round it to f16, f32 (q = 3), for a GEMM that no GEMV
  * kernel takes: a C of many rows, or a quantized B as stored. B's first element is at byte
  * offset b, as its value or its code, and the scale of its block at byte
  * offset s. cuBLAS has no GEMM of an f32 A and a narrow B, so B is
@@ -2025,7 +2053,7 @@ static inline void frugl_cuda_slices(frugl_cuda_model *m, int half, int q, int t
  *
  * B is widened to f32, or with `half` to f16 and A rounded to f16. The sums
  * stay in f32, and the tensor cores of a GPU compute them several times as
- * fast as a GEMM in f32. The 11 bits of f16 hold a bf16 value and a q4 or
+ * fast as a GEMM in f32. The 11 bits of f16 hold a bf16 value and a q4, fp4 or
  * ternary code times its scale but not a value of A, so each product is off by up to
  * 2^-12 of its size. A q8 code times its scale needs up to 15 bits and is
  * rounded too, which doubles that. With `half` 1 B keeps its scale: weights

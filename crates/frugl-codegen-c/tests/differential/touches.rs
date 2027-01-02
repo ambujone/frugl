@@ -52,7 +52,7 @@ impl Bytes<'_> {
         let block = buf.dtype.block();
         match buf.dtype {
             DType::Q8 => bytes(i, 1),
-            DType::Q4 => bytes(i / block * (block / 2) + i % (block / 2), 1),
+            DType::Q4 | DType::Fp4 => bytes(i / block * (block / 2) + i % (block / 2), 1),
             DType::Ternary => bytes(i / 4, 1),
             d => return bytes(i * d.size(), d.size()),
         }

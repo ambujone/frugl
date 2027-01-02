@@ -511,27 +511,61 @@ fn ternary_weights() {
     }
 }
 
+/// `src` with its q4 weights in fp4.
+fn in_fp4(src: &str) -> &'static str {
+    src.replace("q4[", "fp4[").leak()
+}
+
+/// As [`quantized_weights`] with fp4 in place of q4.
+#[test]
+fn fp4_weights() {
+    check(Case {
+        name: "fp4",
+        src: in_fp4(include_str!(
+            "../../frugl-codegen-c/tests/graphs/quant.fgir"
+        )),
+        steps: 2,
+        seed: 3,
+        int_bounds: &[("idx", 7)],
+        scalars: &[],
+    });
+}
+
 /// The same with A and B rounded to f16 for cuBLAS, as a prompt is read. A
 /// training step keeps a q8 B in f32.
 #[test]
 fn quantized_weights_in_f16() {
     let src = include_str!("../../frugl-codegen-c/tests/graphs/quant.fgir");
+    weights_in_f16("quant_f16", src, 2);
+}
+
+/// So does one in fp4, whose kernel that unpacks it is that of q4 with another
+/// constant.
+#[test]
+fn fp4_weights_in_f16() {
+    let src = include_str!("../../frugl-codegen-c/tests/graphs/quant.fgir");
+    weights_in_f16("fp4_f16", in_fp4(src), 6);
+}
+
+/// Checks `src`, whose weights are in q8 and in the dtype that the runtime
+/// calls `other`.
+fn weights_in_f16(name: &'static str, src: &'static str, other: usize) {
     let count = |widen, call: &str| {
         let p = schedule_for(&text::parse(src).unwrap(), Target::Cuda).unwrap();
-        let files = emit_with(&p, &Layout::no_reuse(&p), &options("quant_f16"), widen);
+        let files = emit_with(&p, &Layout::no_reuse(&p), &options(name), widen);
         let mut files = files.unwrap().files.into_iter();
         let cu = files.find(|f| f.0.ends_with(".cu")).unwrap().1;
         cu.matches(&format!("    frugl_cuda_gemm_narrow(m_, {call}, "))
             .count()
     };
-    for q in [1, 2] {
+    for q in [1, other] {
         let step = if q == 1 { 0 } else { 1 };
         let gemms = count(Widen::F16, &format!("1, {q}"));
         assert!(gemms > 0);
         assert_eq!(count(Widen::F16Step, &format!("{step}, {q}")), gemms);
     }
     let case = Case {
-        name: "quant_f16",
+        name,
         src,
         steps: 2,
         seed: 3,
@@ -643,7 +677,7 @@ fn f16_weights() {
 /// small and large values keep as many bits as others.
 #[test]
 fn matmuls_share_an_activation_of_any_size_in_f16() {
-    for frozen in ["f16", "bf16", "q4"] {
+    for frozen in ["f16", "bf16", "q4", "fp4"] {
         for (size, by) in [("small", "2e-9"), ("mid", "1.0"), ("large", "2e9")] {
             let src: &str = format!(
                 "param f: {frozen}[12,32] = normal(0.1)\n\
@@ -1015,6 +1049,31 @@ fn quantized_matrix_vector_products() {
     let n = check_for(
         Case {
             name: "quant_rows",
+            src,
+            steps: 2,
+            seed: 5,
+            int_bounds: &[],
+            scalars: &[],
+        },
+        Target::Cuda,
+        GEMM_TOL,
+    );
+    assert_eq!(n.gemm, 10);
+}
+
+/// The same with fp4 in place of q4, whose products are not whole numbers.
+#[test]
+fn fp4_matrix_vector_products() {
+    let src = in_fp4(include_str!("graphs/quant_rows.fgir"));
+    let p = schedule_for(&text::parse(src).unwrap(), Target::Cuda).unwrap();
+    let layout = frugl_plan::plan(&p).layout;
+    let files = emit(&p, &layout, &options("fp4_rows")).unwrap().files;
+    let (_, cu) = files.iter().find(|(f, _)| f == "fp4_rows.cu").unwrap();
+    assert!(!cu.contains("frugl_cuda_gemm_narrow(") && !cu.contains("frugl_cuda_q4_dot("));
+    assert!(cu.contains("(float)frugl_fp4_code((int)(y0.x >> 4 & 15u))"));
+    let n = check_for(
+        Case {
+            name: "fp4_rows",
             src,
             steps: 2,
             seed: 5,

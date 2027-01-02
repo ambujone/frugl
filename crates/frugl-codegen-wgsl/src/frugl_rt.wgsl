@@ -182,6 +182,14 @@ fn frugl_q4(w: u32, j: i32) -> i32 {
   return i32((w >> k) & 15u) - 8;
 }
 
+// The high bit of a code is the sign and the others pick one of 0, 1, 2, 3, 4,
+// 6, 8 and 12.
+fn frugl_fp4(w: u32, j: i32) -> i32 {
+  let n = w >> (u32(j & 3) * 8u + u32((j >> 4u) & 1) * 4u);
+  let v = i32((0xc8643210u >> ((n & 7u) * 4u)) & 15u);
+  return select(v, -v, (n & 8u) != 0u);
+}
+
 fn frugl_bf16(w: u32, j: i32) -> f32 {
   return bitcast<f32>(((w >> (u32(j & 1) * 16u)) & 0xffffu) << 16u);
 }

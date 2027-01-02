@@ -166,6 +166,7 @@ fn dtype_enum(d: DType) -> &'static str {
         DType::Q8 => "FRUGL_Q8",
         DType::Q4 => "FRUGL_Q4",
         DType::Ternary => "FRUGL_TERNARY",
+        DType::Fp4 => "FRUGL_FP4",
     }
 }
 
@@ -319,7 +320,7 @@ impl<'a> Model<'a> {
     /// matrices that they read.
     fn parallel_tiles(&self, g: &Gemm) -> bool {
         let min = match g.b.dtype {
-            DType::BF16 | DType::Q8 | DType::Q4 | DType::Ternary => PARALLEL_MIN_BF16,
+            DType::BF16 | DType::Q8 | DType::Q4 | DType::Ternary | DType::Fp4 => PARALLEL_MIN_BF16,
             _ if few_rows(g) => PARALLEL_MIN_BF16,
             _ => PARALLEL_MIN_FLOPS,
         };
@@ -1643,6 +1644,7 @@ impl<'a> Model<'a> {
                 writeln!(body, "    /* {} */", comment_safe(&buf.name)).unwrap();
                 let (block, store) = match buf.dtype {
                     DType::Ternary => ("FRUGL_TERNARY_BLOCK", "frugl_ternary_store("),
+                    DType::Fp4 => ("FRUGL_QBLOCK", "frugl_fp4_store("),
                     DType::Q4 => ("FRUGL_QBLOCK", "frugl_q_store(1, "),
                     _ => ("FRUGL_QBLOCK", "frugl_q_store(0, "),
                 };
@@ -2075,6 +2077,7 @@ fn kind_of(d: DType) -> usize {
         DType::Q8 => 2,
         DType::Q4 => 3,
         DType::Ternary => 4,
+        DType::Fp4 => 5,
         _ => 0,
     }
 }

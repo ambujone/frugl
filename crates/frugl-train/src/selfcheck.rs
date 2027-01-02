@@ -483,6 +483,9 @@ fn nearest(name: &str, dtype: DType) -> Check<()> {
                 DType::Q4 if x * top < 0.0 => top.abs() / 8.0,
                 DType::Q4 => top.abs() / 16.0,
                 DType::Ternary => top.abs() / 2.0,
+                // The scale is at most a 7th of the largest value, and the codes
+                // 8 and 12 are 4 apart.
+                DType::Fp4 => top.abs() * 2.0 / 7.0,
                 _ => 0.0,
             };
             // The scale is rounded too.
@@ -1435,7 +1438,14 @@ mod tests {
 
     #[test]
     fn every_storage_type_holds_the_nearest_value() {
-        for dtype in [DType::F32, DType::BF16, DType::F16, DType::Q8, DType::Q4] {
+        for dtype in [
+            DType::F32,
+            DType::BF16,
+            DType::F16,
+            DType::Q8,
+            DType::Q4,
+            DType::Fp4,
+        ] {
             assert_eq!(nearest("w", dtype), Ok(()));
         }
     }

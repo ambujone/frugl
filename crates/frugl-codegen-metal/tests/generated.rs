@@ -39,6 +39,25 @@ fn golden(name: &str, src: &str) {
     assert_eq!(got, want, "{file} differs, rerun with FRUGL_BLESS=1");
 }
 
+/// Metal has no text that reads fp4, so it says which param has it and what to
+/// write.
+#[test]
+fn fp4_is_refused() {
+    let src = "param up_w: fp4[64,32] = zeros\ninput x: f32[4,32]\n\
+               %x = input(x) : f32[4,32]\n%w = param(up_w) : fp4[64,32]\n\
+               %f = cast(%w) : f32[64,32]\n\
+               %y = matmul(%x, %f, tb) : f32[4,64]\noutput y = %y\n";
+    let p = schedule_for(&text::parse(src).unwrap(), Target::Gpu).unwrap();
+    let layout = plan_for(&p, Target::Gpu).layout;
+    assert_eq!(
+        emit(&p, &layout, &Options::named("m"))
+            .unwrap_err()
+            .to_string(),
+        "Metal has no kernels for `up_w` in fp4. Write `store q4 for frozen` without `fp4 for` \
+         or use `--backend c`"
+    );
+}
+
 #[test]
 fn momentum_source_is_unchanged() {
     golden("momentum", include_str!("graphs/momentum.fgir"));

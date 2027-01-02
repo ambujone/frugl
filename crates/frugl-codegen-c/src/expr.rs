@@ -12,7 +12,7 @@ pub fn storage_ty(d: DType) -> &'static str {
         DType::Bool => "uint8_t",
         DType::BF16 | DType::F16 => "uint16_t",
         DType::I8 => "int8_t",
-        DType::Q8 | DType::Q4 | DType::Ternary => "uint8_t",
+        DType::Q8 | DType::Q4 | DType::Ternary | DType::Fp4 => "uint8_t",
     }
 }
 

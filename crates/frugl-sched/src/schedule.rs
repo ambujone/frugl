@@ -30,13 +30,13 @@ impl fmt::Display for SchedError {
 impl std::error::Error for SchedError {}
 
 /// The register type used to compute on values stored as `d`. Values
-/// stored as bf16, f16, i8, q8, q4 or ternary are computed in f32: a load widens
+/// stored as bf16, f16, i8, q8, q4, ternary or fp4 are computed in f32: a load widens
 /// them exactly and a store converts with the rules of `Op::Cast`.
 pub fn compute_dtype(d: DType) -> Option<DType> {
     match d {
         DType::F32 | DType::I32 | DType::Bool => Some(d),
         DType::BF16 | DType::F16 | DType::I8 => Some(DType::F32),
-        DType::Q8 | DType::Q4 | DType::Ternary => Some(DType::F32),
+        DType::Q8 | DType::Q4 | DType::Ternary | DType::Fp4 => Some(DType::F32),
     }
 }
 
@@ -1573,7 +1573,7 @@ fn check_dtypes(g: &Graph, target: Target) -> Result<(), SchedError> {
             return unsupported(format!("`{name}`"), ty);
         }
     }
-    // Params may be stored in bf16, f16, q8 or q4 for a model that only
+    // Params may be stored in bf16, f16 or a quantized dtype for a model that only
     // reads them, such as one that samples, and in bf16 for one that trains
     // them.
     for (i, p) in g.params.iter().enumerate() {

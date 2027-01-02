@@ -284,7 +284,7 @@ impl Gen {
         let dtype = match self.rng.pick(12) {
             0 => DType::BF16,
             1 => DType::F16,
-            2 | 3 if quantizes => self.rng.of(&[DType::Q8, DType::Q4]),
+            2 | 3 if quantizes => self.rng.of(&[DType::Q8, DType::Q4, DType::Fp4]),
             4 | 5 if shape.last().is_some_and(|d| d % 128 == 0) => DType::Ternary,
             _ => DType::F32,
         };

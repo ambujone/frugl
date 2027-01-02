@@ -6466,6 +6466,7 @@ impl<'a> Model<'a> {
                 | DType::Q8
                 | DType::Q4
                 | DType::Ternary
+                | DType::Fp4
         );
         if !known || b.elems != n {
             return Err(format!(

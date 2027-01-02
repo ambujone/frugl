@@ -16,7 +16,7 @@
 //! The tolerances:
 //!
 //! - C against the interpreter has none, for any dtype. Both compute in
-//!   f32, round a bf16, f16, i8, q8 or q4 value at the same nodes and add
+//!   f32, round a bf16, f16, i8, q8, q4 or fp4 value at the same nodes and add
 //!   in the same order, so CONTRIBUTING.md asks for the same bits. A
 //!   tolerance would hide a wrong order or a missing rounding. Any NaN equals
 //!   any other, since no op shows its bits.

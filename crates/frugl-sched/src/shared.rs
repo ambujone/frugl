@@ -1,7 +1,7 @@
 //! One f16 value of each activation that frozen weights multiply, for
 //! [`Target::Cuda`](crate::Target::Cuda).
 //!
-//! A training step rounds what frozen weights in bf16, f16 or q4 multiply
+//! A training step rounds what frozen weights in bf16, f16, q4, ternary or fp4 multiply
 //! to f16 for the tensor cores of the GPU. Each such GEMM did that for
 //! itself: it read the activation once to find its largest magnitude and
 //! once to round it. The query, key and value of a layer multiply the same
@@ -389,7 +389,10 @@ fn frozen(g: &Graph, n: NodeId) -> bool {
 }
 
 fn narrow(d: DType) -> bool {
-    matches!(d, DType::F16 | DType::BF16 | DType::Q4 | DType::Ternary)
+    matches!(
+        d,
+        DType::F16 | DType::BF16 | DType::Q4 | DType::Ternary | DType::Fp4
+    )
 }
 
 /// True if `m` can read its operand `o` in f16: it is a cuBLAS call and its
